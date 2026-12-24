@@ -62,20 +62,22 @@ impl Store {
         Ok(())
     }
 
-    /// Returns every key the user has stored.
+    /// Returns the keys that a session with these settings needs, and no others.
     ///
     /// Blocks, possibly on a system prompt.
-    pub(crate) fn keys(&self) -> Keys {
-        KeySlot::ALL.into_iter().filter_map(|slot| Some((slot, self.key(slot)?))).collect()
+    pub(crate) fn keys(&self, settings: &Settings) -> Keys {
+        // Starting the session reports what is wrong with the settings.
+        let needed = settings.keys_needed().unwrap_or_default();
+        needed.into_iter().filter_map(|slot| self.key(&slot).map(|key| (slot, key))).collect()
     }
 
     /// Returns one stored key. Blocks like [`Self::keys`].
-    pub(crate) fn key(&self, slot: KeySlot) -> Option<SecretString> {
+    pub(crate) fn key(&self, slot: &KeySlot) -> Option<SecretString> {
         match self.entry(slot).and_then(|entry| entry.get_password()) {
             Ok(key) => Some(key.into()),
             Err(keyring::Error::NoEntry) => None,
             Err(error) => {
-                warn!(%error, slot = slot.account(), "could not read a key");
+                warn!(%error, slot = %slot.account(), "could not read a key");
                 None
             }
         }
@@ -84,7 +86,7 @@ impl Store {
     /// Stores a key, or removes it if `key` is `None`. Blocks like [`Self::keys`].
     pub(crate) fn set_key(
         &self,
-        slot: KeySlot,
+        slot: &KeySlot,
         key: Option<&SecretString>,
     ) -> Result<(), keyring::Error> {
         let entry = self.entry(slot)?;
@@ -97,8 +99,8 @@ impl Store {
         }
     }
 
-    fn entry(&self, slot: KeySlot) -> Result<Entry, keyring::Error> {
-        Entry::new(&self.service, slot.account())
+    fn entry(&self, slot: &KeySlot) -> Result<Entry, keyring::Error> {
+        Entry::new(&self.service, &slot.account())
     }
 }
 
@@ -119,6 +121,22 @@ mod tests {
         store.save(&settings).unwrap();
         assert!(store.exists());
         assert_eq!(store.settings(), settings);
+    }
+
+    #[test]
+    #[ignore = "uses the real keychain: cargo test -p dex -- --ignored"]
+    fn keys_are_kept_apart_by_server() {
+        let store = Store::new(Path::new("unused"), "com.druxvh.dex.test");
+        let slot = |url| KeySlot::for_url(url).unwrap();
+        let (one, other) = (slot("https://one.example/v1"), slot("https://other.example/v1"));
+        store.set_key(&one, Some(&"not-a-real-key".into())).unwrap();
+        let stored = store.key(&one).map(|key| key.expose_secret().to_owned());
+        let elsewhere = store.key(&other).is_some();
+        store.set_key(&one, None).unwrap();
+        assert_eq!(stored.as_deref(), Some("not-a-real-key"));
+        assert!(!elsewhere, "the other server has no key");
+        assert!(store.key(&one).is_none(), "removed again");
+        store.set_key(&one, None).unwrap();
     }
 
     #[test]

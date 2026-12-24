@@ -25,7 +25,9 @@ use dex_core::geometry::Rect;
 use dex_core::kill::KillSwitch;
 use dex_core::media::Frame;
 use dex_core::safety::ControlMode;
-use dex_core::settings::{Connection, InvalidSettings, KeySlot, Settings, Voice as VoiceSetting};
+use dex_core::settings::{
+    Connection, InvalidSettings, KeySlot, Settings, Transcriber, Voice as VoiceSetting,
+};
 use dex_perception::audio::{self, Audio, Heard, Speaker};
 use dex_perception::screen::ScreenCapture;
 use dex_transport::livekit::{JoinError, RoomConfig, join_as_desktop};
@@ -33,7 +35,7 @@ use dex_transport::{DesktopEnd, Uplink};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -65,6 +67,9 @@ pub enum StartError {
     /// The model or speech service cannot be used.
     #[error(transparent)]
     Service(#[from] ServiceError),
+    /// The user changed their mind while it was starting.
+    #[error("stopped before it was ready")]
+    Stopped,
 }
 
 /// State that outlives a session.
@@ -112,8 +117,12 @@ pub struct Engine {
     shared: Arc<Shared>,
     /// Where the notch is, so that its animation does not count as a screen change.
     notch: watch::Sender<Option<Rect>>,
-    /// Held while a session starts, so that two of them cannot start at once.
-    starting: tokio::sync::Mutex<()>,
+    /// The session the user asked for last. Cancelled once it is over, or not wanted any more
+    /// before it even started.
+    wanted: Mutex<Option<CancellationToken>>,
+    /// Held while a session starts, so that two of them cannot start at once. Holds the clean-up
+    /// of the previous one, which has to be done first.
+    cleanup: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Engine {
@@ -129,19 +138,63 @@ impl Engine {
         self.shared.session().is_some()
     }
 
-    /// Starts a session, replacing any that is running.
+    /// Returns whether a session is running or about to.
+    #[must_use]
+    pub fn is_wanted(&self) -> bool {
+        let wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        wanted.as_ref().is_some_and(|ended| !ended.is_cancelled())
+    }
+
+    /// Starts a session, replacing any that is running or starting.
     ///
     /// Missing permissions and devices do not stop it. Dex reports them as problems and
     /// carries on with what is left: it can always be typed to and always show captions.
     ///
     /// # Errors
     ///
-    /// Fails if the settings are incomplete or the agent cannot be reached.
+    /// Fails if the settings are incomplete or the agent cannot be reached, and returns
+    /// [`StartError::Stopped`] if [`Self::stop`] or another start came in between.
     pub async fn start(&self, settings: &Settings, keys: &Keys) -> Result<(), StartError> {
-        let _starting = self.starting.lock().await;
-        self.stop();
-        settings.validate()?;
+        let ended = CancellationToken::new();
+        self.want(Some(ended.clone()));
+        let mut cleanup = self.cleanup.lock().await;
+        if let Some(previous) = cleanup.take() {
+            // Its last events must not arrive after the first ones of the new session.
+            let _ = previous.await;
+        }
+        let started = tokio::select! {
+            biased;
+            () = ended.cancelled() => Err(StartError::Stopped),
+            started = self.begin(settings, keys, ended.clone()) => started,
+        };
+        match started {
+            Ok(session) => {
+                *cleanup = Some(session);
+                Ok(())
+            }
+            Err(error) => {
+                ended.cancel();
+                Err(error)
+            }
+        }
+    }
 
+    /// Ends whatever session was wanted before.
+    fn want(&self, session: Option<CancellationToken>) {
+        self.shared.kill.trigger();
+        let mut wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(previous) = std::mem::replace(&mut *wanted, session) {
+            previous.cancel();
+        }
+    }
+
+    async fn begin(
+        &self,
+        settings: &Settings,
+        keys: &Keys,
+        ended: CancellationToken,
+    ) -> Result<JoinHandle<()>, StartError> {
+        settings.validate()?;
         let mut loops = JoinSet::new();
         let end = match &settings.connection {
             Connection::Local => {
@@ -165,17 +218,14 @@ impl Engine {
                 .await?
             }
         };
-        self.connect(settings, end, loops).await;
+        let session = self.connect(settings, end, loops, ended).await;
         info!(remote = settings.connection != Connection::Local, "session started");
-        Ok(())
+        Ok(session)
     }
 
-    /// Ends the session. Does nothing if none is running.
+    /// Ends the session, even if it is still starting. Does nothing if there is none.
     pub fn stop(&self) {
-        self.shared.kill.trigger();
-        if let Some(session) = self.shared.session() {
-            session.ended.cancel();
-        }
+        self.want(None);
     }
 
     /// Cancels everything Dex is saying or doing, but keeps the session.
@@ -208,9 +258,17 @@ impl Engine {
         self.notch.send_replace(area);
     }
 
-    /// Starts every loop on the desktop's side.
-    async fn connect(&self, settings: &Settings, end: DesktopEnd, mut loops: JoinSet<()>) {
+    /// Starts every loop on the desktop's side, and returns the task that ends them.
+    async fn connect(
+        &self,
+        settings: &Settings,
+        end: DesktopEnd,
+        mut loops: JoinSet<()>,
+        ended: CancellationToken,
+    ) -> JoinHandle<()> {
         let shared = &self.shared;
+        let (problems, mut reported) = mpsc::unbounded_channel();
+        let problems = Problems(problems);
         let DesktopEnd { uplink, screen, messages, speech } = end;
         let remote = settings.connection != Connection::Local;
         // The scripted demo looks at nothing, so it does not get to see anything.
@@ -220,16 +278,19 @@ impl Engine {
         let speaks = settings.voice != VoiceSetting::Silent;
 
         let (voice_tx, voice_rx) = mpsc::channel(64);
-        let audio =
-            if hears || speaks { self.open_audio(hears.then_some(voice_tx)).await } else { None };
+        let audio = if hears || speaks {
+            open_audio(hears.then_some(voice_tx), &problems).await
+        } else {
+            None
+        };
         let speaker = audio.as_ref().map(|audio| audio.speaker.clone());
         let (state, shown) = watch::channel(AgentState::Idle);
         if let Some(speaker) = &speaker {
             loops.spawn(hear(Arc::clone(shared), voice_rx, uplink.clone(), speaker.clone(), shown));
         }
 
-        let capture = if sees { self.watch_screen(&screen) } else { None };
-        let desktop = if sees { self.open_desktop(settings.control) } else { None };
+        let capture = if sees { self.watch_screen(&screen, &problems) } else { None };
+        let desktop = if sees { self.open_desktop(settings.control, &problems) } else { None };
         if let Some(desktop) = &desktop {
             loops.spawn(describe(desktop.clone(), uplink.clone(), screen.subscribe()));
         }
@@ -250,12 +311,21 @@ impl Engine {
         let killer = Arc::clone(shared);
         let overrides = watch_overrides(move || killer.stop_now());
 
-        let ended = CancellationToken::new();
-        let session =
-            Session { runtime: Handle::current(), uplink, speaker: speaker.clone(), ended };
-        let ended = session.ended.clone();
+        let session = Session {
+            runtime: Handle::current(),
+            uplink,
+            speaker: speaker.clone(),
+            ended: ended.clone(),
+        };
         *shared.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
         shared.bus.publish(Event::Session { active: true });
+        // Only now, because a new session clears what the last one complained about.
+        let bus = shared.bus.clone();
+        loops.spawn(async move {
+            while let Some(message) = reported.recv().await {
+                bus.publish(Event::Problem { message });
+            }
+        });
 
         let downlink = Downlink { shared: Arc::clone(shared), acts, state, speaker, voice };
         let shared = Arc::clone(shared);
@@ -266,85 +336,94 @@ impl Engine {
                 () = ended.cancelled() => {}
                 () = downlink.run(messages, speech) => {}
             }
-            loops.shutdown().await;
             ended.cancel();
+            // If the agent is gone, nobody else stops what Dex is typing right now.
+            shared.kill.trigger();
+            loops.shutdown().await;
             shared.bus.publish(Event::State { state: AgentState::Idle });
             shared.bus.publish(Event::Session { active: false });
             info!("session ended");
-        });
+        })
     }
 
-    fn report(&self, problem: &dyn std::error::Error) {
-        warn!(%problem);
-        self.shared.bus.publish(Event::Problem { message: problem.to_string() });
-    }
-
-    async fn open_audio(&self, heard: Option<mpsc::Sender<Heard>>) -> Option<Audio> {
-        // Opening a device can block until the user answers the permission prompt.
-        let opened = tokio::task::spawn_blocking(move || audio::open(heard)).await;
-        match opened {
-            Ok(Ok(audio)) => Some(audio),
-            Ok(Err(error)) => {
-                self.report(&error);
-                None
-            }
-            Err(error) => {
-                self.report(&error);
-                None
-            }
-        }
-    }
-
-    fn watch_screen(&self, sink: &watch::Sender<Option<Frame>>) -> Option<ScreenCapture> {
-        let bus = self.shared.bus.clone();
-        let on_failure = move |error: dex_perception::screen::ScreenError| {
-            bus.publish(Event::Problem { message: error.to_string() });
-        };
+    fn watch_screen(
+        &self,
+        sink: &watch::Sender<Option<Frame>>,
+        problems: &Problems,
+    ) -> Option<ScreenCapture> {
+        let later = problems.clone();
+        let on_failure = move |error| later.report(&error);
         ScreenCapture::start(sink.clone(), self.notch.subscribe(), on_failure)
-            .inspect_err(|error| self.report(error))
+            .inspect_err(|error| problems.report(error))
             .ok()
     }
 
-    fn open_desktop(&self, mode: ControlMode) -> Option<Desktop> {
+    fn open_desktop(&self, mode: ControlMode, problems: &Problems) -> Option<Desktop> {
         match Desktop::open(self.shared.kill.clone()) {
             Ok(desktop) => Some(desktop),
             // Pointing works without the permission, so there is nothing to complain about.
             Err(_) if mode == ControlMode::Guide => None,
             Err(error) => {
-                self.report(&error);
+                problems.report(&error);
                 None
             }
         }
     }
 }
 
+/// What does not work but does not keep a session from starting either.
+#[derive(Debug, Clone)]
+struct Problems(mpsc::UnboundedSender<String>);
+
+impl Problems {
+    fn report(&self, problem: &dyn std::error::Error) {
+        warn!(%problem);
+        // Nobody listens any more once the session is over.
+        let _ = self.0.send(problem.to_string());
+    }
+}
+
+async fn open_audio(heard: Option<mpsc::Sender<Heard>>, problems: &Problems) -> Option<Audio> {
+    // Opening a device can block until the user answers the permission prompt.
+    let opened = tokio::task::spawn_blocking(move || audio::open(heard)).await;
+    match opened {
+        Ok(Ok(audio)) => Some(audio),
+        Ok(Err(error)) => {
+            problems.report(&error);
+            None
+        }
+        Err(error) => {
+            problems.report(&error);
+            None
+        }
+    }
+}
+
 /// Builds the agent that runs inside the app.
-fn agent(settings: &Settings, keys: &Keys) -> Result<Agent, ServiceError> {
-    // Saves entering the same OpenAI key twice, without sending it to anyone else.
-    let speech_key = |base_url: &str| {
-        keys.get(&KeySlot::Speech)
-            .or_else(|| {
-                let is_openai = base_url.starts_with("https://api.openai.com/");
-                keys.get(&KeySlot::Openai).filter(|_| is_openai)
-            })
-            .cloned()
-    };
+fn agent(settings: &Settings, keys: &Keys) -> Result<Agent, StartError> {
     Ok(Agent {
         model: match &settings.model {
-            Some(choice) => Model::new(choice, keys.get(&choice.provider.into()))?,
+            Some(choice) => Model::new(choice, keys.get(&choice.key_slot()?))?,
             None => Model::Demo,
         },
-        ears: settings.transcriber.as_ref().map(|transcriber| {
-            let url = &transcriber.base_url;
-            Ears::new(url, &transcriber.model, speech_key(url))
-        }),
+        ears: match &settings.transcriber {
+            Some(Transcriber { base_url, model }) => {
+                Some(Ears::new(base_url, model, key_for(keys, base_url)?))
+            }
+            None => None,
+        },
         mouth: match &settings.voice {
             VoiceSetting::Server { base_url, model, voice } => {
-                Some(Mouth::new(base_url, model, voice, speech_key(base_url)))
+                Some(Mouth::new(base_url, model, voice, key_for(keys, base_url)?))
             }
             VoiceSetting::Silent | VoiceSetting::System => None,
         },
     })
+}
+
+/// Returns the key that was entered for a server. None of the others may go there.
+fn key_for(keys: &Keys, url: &str) -> Result<Option<SecretString>, InvalidSettings> {
+    Ok(keys.get(&KeySlot::for_url(url)?).cloned())
 }
 
 /// Forwards speech to the agent, and stops everything the moment the user speaks up.
@@ -441,6 +520,71 @@ mod tests {
         while events.recv().await.unwrap() != (Event::Session { active: false }) {}
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(events.try_recv().is_err(), "nothing happens after the end");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_ends_the_old_session_before_it_begins() {
+        let engine = Engine::default();
+        let mut events = engine.bus().subscribe();
+        for _ in 0..3 {
+            engine.start(&silent(), &Keys::new()).await.unwrap();
+        }
+        engine.stop();
+        let mut active = Vec::new();
+        while active.len() < 6 {
+            if let Event::Session { active: now } = events.recv().await.unwrap() {
+                active.push(now);
+            }
+        }
+        assert_eq!(active, [true, false, true, false, true, false]);
+    }
+
+    #[tokio::test]
+    async fn nothing_goes_on_after_the_agent_is_gone() {
+        let engine = Engine::default();
+        let (desktop, agent) = dex_transport::local();
+        let ended = CancellationToken::new();
+        let session = engine.connect(&silent(), desktop, JoinSet::new(), ended).await;
+        assert!(engine.is_active());
+        let running = engine.shared.kill.generation();
+        drop(agent);
+        session.await.unwrap();
+        assert!(engine.shared.kill.is_stale(running), "whatever Dex was typing stops");
+        assert!(!engine.is_active());
+    }
+
+    #[tokio::test]
+    async fn a_session_can_be_stopped_while_it_starts() {
+        // A server that takes the connection but never answers.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", server.local_addr().unwrap());
+        let connection = Connection::Livekit { url, room: "dex".into() };
+        let settings = Settings { connection, ..silent() };
+        let keys = [KeySlot::LivekitKey, KeySlot::LivekitSecret].map(|slot| (slot, "test".into()));
+        let keys = Keys::from(keys);
+
+        let engine = Engine::default();
+        let mut events = engine.bus().subscribe();
+        let (started, ()) = tokio::join!(engine.start(&settings, &keys), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(engine.is_wanted() && !engine.is_active());
+            engine.stop();
+        });
+        assert!(matches!(started, Err(StartError::Stopped)), "{started:?}");
+        assert!(!engine.is_wanted() && !engine.is_active());
+        assert!(events.try_recv().is_err(), "nothing was ever running");
+    }
+
+    #[test]
+    fn a_key_only_goes_to_the_server_it_was_entered_for() {
+        let groq = KeySlot::for_url("https://api.groq.com/openai/v1").unwrap();
+        let keys = Keys::from([(groq, "groq-key".into()), (KeySlot::Openai, "openai-key".into())]);
+        let key = |url| {
+            key_for(&keys, url).unwrap().map(|key: SecretString| key.expose_secret().to_owned())
+        };
+        assert_eq!(key("https://api.groq.com/other").as_deref(), Some("groq-key"));
+        assert_eq!(key("https://api.openai.com/v1").as_deref(), Some("openai-key"));
+        assert_eq!(key("https://api.groq.com.evil.example/openai/v1"), None);
     }
 
     #[tokio::test]

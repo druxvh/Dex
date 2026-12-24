@@ -14,6 +14,6 @@ provider: Provider,
  */
 model: string, 
 /**
- * Server address. Required for [`Provider::Compatible`], optional elsewhere.
+ * Server address. Required for [`Provider::Compatible`], not allowed elsewhere.
  */
 base_url: string | null, };

@@ -51,15 +51,18 @@ impl Downlink {
         let mut generation = self.shared.kill.generation();
         // After an interruption, words that were already on their way are not spoken.
         let mut hushed = false;
+        let mut hush = |hushed: &mut bool, sentences: &mut Sentences| {
+            let now = self.shared.kill.generation();
+            if now != generation {
+                generation = now;
+                *hushed = true;
+                *sentences = Sentences::default();
+            }
+        };
         loop {
             tokio::select! {
                 message = messages.recv() => {
-                    let now = self.shared.kill.generation();
-                    if now != generation {
-                        generation = now;
-                        hushed = true;
-                        sentences = Sentences::default();
-                    }
+                    hush(&mut hushed, &mut sentences);
                     match message {
                         None => return,
                         Some(AgentMessage::State { state }) => {
@@ -83,7 +86,10 @@ impl Downlink {
                     }
                 }
                 Some(chunk) = speech.recv() => {
-                    if let (Voice::Received, Some(speaker)) = (&self.voice, &self.speaker) {
+                    hush(&mut hushed, &mut sentences);
+                    if let (Voice::Received, Some(speaker), false) =
+                        (&self.voice, &self.speaker, hushed)
+                    {
                         speaker.play(&chunk);
                     }
                 }

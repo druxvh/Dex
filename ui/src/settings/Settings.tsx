@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import type { KeySlot } from "../bindings/KeySlot";
 import type { Settings as Saved } from "../bindings/Settings";
 import { ipc, onEvent, type SettingsView } from "../lib/ipc";
 import { ModelSection } from "./ModelSection";
-import { Choices, Field, KeyField, Problem, Section } from "./parts";
+import { Choices, Field, KeyField, Problem, Section, useKept } from "./parts";
 import { VoiceSection } from "./VoiceSection";
 
 /** The settings window. */
@@ -11,6 +10,7 @@ export function Settings() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<Saved | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const swapConnection = useKept<Saved["connection"]>();
 
   const refresh = useCallback(
     () =>
@@ -44,17 +44,14 @@ export function Settings() {
   if (!view || !draft) return problem && <Problem>{problem}</Problem>;
 
   const change = (part: Partial<Saved>) => setDraft({ ...draft, ...part });
-  const stored = (slot: KeySlot, isStored: boolean) => {
-    const others = view.keys.filter((key) => key !== slot);
-    setView({ ...view, keys: isStored ? [...others, slot] : others });
-  };
   const changed = JSON.stringify(draft) !== JSON.stringify(view.settings);
 
   const save = async () => {
     setProblem(null);
     try {
       await ipc.saveSettings(draft);
-      setView({ ...view, settings: draft });
+      // The session may have started or ended meanwhile.
+      setView((current) => current && { ...current, settings: draft });
       return true;
     } catch (reason) {
       setProblem(String(reason));
@@ -83,13 +80,8 @@ export function Settings() {
             onOpen={() => ipc.openPermission("control")}
           />
         </Section>
-        <ModelSection
-          choice={draft.model}
-          keys={view.keys}
-          onChange={(model) => change({ model })}
-          onStored={stored}
-        />
-        <VoiceSection settings={draft} keys={view.keys} onChange={change} onStored={stored} />
+        <ModelSection choice={draft.model} onChange={(model) => change({ model })} />
+        <VoiceSection settings={draft} onChange={change} />
         <Section
           title="Control"
           hint="Press Esc twice to stop Dex at once. Moving the mouse while it acts does the same."
@@ -120,16 +112,16 @@ export function Settings() {
               { value: "local", title: "This computer", hint: "Calls the model directly." },
               { value: "livekit", title: "LiveKit room", hint: "For a separate dex-worker." },
             ]}
-            onChange={(type) =>
-              change({ connection: type === "local" ? { type } : { type, url: "", room: "dex" } })
-            }
+            onChange={(type) => {
+              const { connection } = draft;
+              const empty = type === "local" ? { type } : { type, url: "", room: "dex" };
+              change({ connection: swapConnection(connection.type, connection, type, empty) });
+            }}
           />
           {draft.connection.type === "livekit" && (
             <LivekitFields
               connection={draft.connection}
-              keys={view.keys}
               onChange={(connection) => change({ connection })}
-              onStored={stored}
             />
           )}
         </Section>
@@ -149,13 +141,8 @@ export function Settings() {
 
 type Livekit = Extract<Saved["connection"], { type: "livekit" }>;
 
-function LivekitFields(props: {
-  connection: Livekit;
-  keys: KeySlot[];
-  onChange: (connection: Livekit) => void;
-  onStored: (slot: KeySlot, stored: boolean) => void;
-}) {
-  const { connection, keys, onChange, onStored } = props;
+function LivekitFields(props: { connection: Livekit; onChange: (connection: Livekit) => void }) {
+  const { connection, onChange } = props;
   return (
     <>
       <div className="grid grid-cols-2 gap-2">
@@ -171,18 +158,8 @@ function LivekitFields(props: {
           onChange={(room) => onChange({ ...connection, room })}
         />
       </div>
-      <KeyField
-        label="LiveKit API key"
-        slot="livekit_key"
-        stored={keys.includes("livekit_key")}
-        onStored={onStored}
-      />
-      <KeyField
-        label="LiveKit API secret"
-        slot="livekit_secret"
-        stored={keys.includes("livekit_secret")}
-        onStored={onStored}
-      />
+      <KeyField label="LiveKit API key" slot="livekit_key" />
+      <KeyField label="LiveKit API secret" slot="livekit_secret" />
     </>
   );
 }

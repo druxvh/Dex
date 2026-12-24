@@ -1,7 +1,11 @@
 //! User preferences. API keys are deliberately not part of them.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+use url::{Host, Url};
 
 use crate::safety::ControlMode;
 
@@ -20,60 +24,53 @@ pub enum Provider {
 }
 
 /// Something the user can store a secret for in the OS keychain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+///
+/// Each names whoever the secret may be sent to. A server's address is part of its slot, so
+/// entering another address can never send it a key that was meant for someone else.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum KeySlot {
-    /// Key for [`Provider::Anthropic`].
+    /// Key for Anthropic.
     Anthropic,
-    /// Key for [`Provider::Openai`].
+    /// Key for `OpenAI`, for models and speech alike.
     Openai,
-    /// Key for [`Provider::Gemini`].
+    /// Key for Google's Gemini API.
     Gemini,
-    /// Key for [`Provider::Compatible`]. Local servers usually need none.
-    Compatible,
-    /// Key for the speech server.
-    Speech,
-    /// `LiveKit` API key.
+    /// Key for the server at this origin, such as `https://openrouter.ai`.
+    Server(String),
+    /// `LiveKit` API key. Only ever used on this computer, to sign a token.
     LivekitKey,
-    /// `LiveKit` API secret.
+    /// `LiveKit` API secret, used like the key.
     LivekitSecret,
 }
 
 impl KeySlot {
-    /// Every slot, in the order settings shows them.
-    pub const ALL: [Self; 7] = [
-        Self::Anthropic,
-        Self::Openai,
-        Self::Gemini,
-        Self::Compatible,
-        Self::Speech,
-        Self::LivekitKey,
-        Self::LivekitSecret,
-    ];
+    /// Returns the slot for the server that `url` leads to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidSettings::InsecureUrl`] if no key should be sent there at all.
+    pub fn for_url(url: &str) -> Result<Self, InvalidSettings> {
+        let origin = private_origin(url, "https", "http").ok_or(InvalidSettings::InsecureUrl)?;
+        Ok(match origin.as_str() {
+            "https://api.anthropic.com" => Self::Anthropic,
+            "https://api.openai.com" => Self::Openai,
+            "https://generativelanguage.googleapis.com" => Self::Gemini,
+            _ => Self::Server(origin),
+        })
+    }
 
     /// Returns the account name used in the OS keychain.
     #[must_use]
-    pub const fn account(self) -> &'static str {
+    pub fn account(&self) -> Cow<'static, str> {
         match self {
-            Self::Anthropic => "anthropic",
-            Self::Openai => "openai",
-            Self::Gemini => "gemini",
-            Self::Compatible => "compatible",
-            Self::Speech => "speech",
-            Self::LivekitKey => "livekit-key",
-            Self::LivekitSecret => "livekit-secret",
-        }
-    }
-}
-
-impl From<Provider> for KeySlot {
-    fn from(provider: Provider) -> Self {
-        match provider {
-            Provider::Anthropic => Self::Anthropic,
-            Provider::Openai => Self::Openai,
-            Provider::Gemini => Self::Gemini,
-            Provider::Compatible => Self::Compatible,
+            Self::Anthropic => "anthropic".into(),
+            Self::Openai => "openai".into(),
+            Self::Gemini => "gemini".into(),
+            Self::Server(origin) => format!("server {origin}").into(),
+            Self::LivekitKey => "livekit-key".into(),
+            Self::LivekitSecret => "livekit-secret".into(),
         }
     }
 }
@@ -85,9 +82,28 @@ pub struct ModelChoice {
     pub provider: Provider,
     /// Model identifier as the provider spells it.
     pub model: String,
-    /// Server address. Required for [`Provider::Compatible`], optional elsewhere.
+    /// Server address. Required for [`Provider::Compatible`], not allowed elsewhere.
     #[serde(default)]
     pub base_url: Option<String>,
+}
+
+impl ModelChoice {
+    /// Returns whose key the model needs.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the address is missing, insecure, or not the provider's to choose.
+    pub fn key_slot(&self) -> Result<KeySlot, InvalidSettings> {
+        match (self.provider, &self.base_url) {
+            (Provider::Compatible, Some(url)) => KeySlot::for_url(url),
+            (Provider::Compatible, None) => Err(InvalidSettings::MissingBaseUrl),
+            // Its key would go to whatever address that is.
+            (_, Some(_)) => Err(InvalidSettings::UnexpectedBaseUrl),
+            (Provider::Anthropic, None) => Ok(KeySlot::Anthropic),
+            (Provider::Openai, None) => Ok(KeySlot::Openai),
+            (Provider::Gemini, None) => Ok(KeySlot::Gemini),
+        }
+    }
 }
 
 /// How Dex hears.
@@ -161,6 +177,15 @@ pub enum InvalidSettings {
     /// [`Provider::Compatible`] without an address.
     #[error("enter the server address of the OpenAI-compatible API")]
     MissingBaseUrl,
+    /// A named provider with an address of its own.
+    #[error("only an OpenAI-compatible server can have its own address")]
+    UnexpectedBaseUrl,
+    /// Speech recognition without a model.
+    #[error("enter a transcription model, such as whisper-1")]
+    MissingTranscriber,
+    /// A server voice without a model or a voice name.
+    #[error("enter a speech model and a voice, such as tts-1 and alloy")]
+    MissingVoice,
     /// Sending a key or a screenshot over plain HTTP would expose it to the network.
     #[error("use an https:// address (http:// is only allowed for this computer)")]
     InsecureUrl,
@@ -179,56 +204,64 @@ impl Settings {
     ///
     /// Returns the first problem found.
     pub fn validate(&self) -> Result<(), InvalidSettings> {
-        if let Some(choice) = &self.model {
-            if choice.model.trim().is_empty() {
-                return Err(InvalidSettings::MissingModel);
-            }
-            match &choice.base_url {
-                Some(url) => require_http(url)?,
-                None if choice.provider == Provider::Compatible => {
-                    return Err(InvalidSettings::MissingBaseUrl);
-                }
-                None => {}
-            }
+        self.keys_needed()?;
+        let is_empty = |text: &String| text.trim().is_empty();
+        if self.model.as_ref().is_some_and(|choice| is_empty(&choice.model)) {
+            return Err(InvalidSettings::MissingModel);
         }
-        if let Some(transcriber) = &self.transcriber {
-            require_http(&transcriber.base_url)?;
+        if self.transcriber.as_ref().is_some_and(|transcriber| is_empty(&transcriber.model)) {
+            return Err(InvalidSettings::MissingTranscriber);
         }
-        if let Voice::Server { base_url, .. } = &self.voice {
-            require_http(base_url)?;
+        if let Voice::Server { model, voice, .. } = &self.voice
+            && (is_empty(model) || is_empty(voice))
+        {
+            return Err(InvalidSettings::MissingVoice);
         }
         if let Connection::Livekit { url, room } = &self.connection {
-            if !is_private(url, "wss://", "ws://") {
-                return Err(InvalidSettings::InsecureLivekitUrl);
-            }
-            if room.trim().is_empty() {
+            private_origin(url, "wss", "ws").ok_or(InvalidSettings::InsecureLivekitUrl)?;
+            if is_empty(room) {
                 return Err(InvalidSettings::MissingRoom);
             }
         }
         Ok(())
     }
+
+    /// Returns every key a session with these settings can use. Some servers need none.
+    ///
+    /// # Errors
+    ///
+    /// Fails if an address is missing or insecure.
+    pub fn keys_needed(&self) -> Result<HashSet<KeySlot>, InvalidSettings> {
+        let mut slots = HashSet::new();
+        if let Some(choice) = &self.model {
+            slots.insert(choice.key_slot()?);
+        }
+        if let Some(transcriber) = &self.transcriber {
+            slots.insert(KeySlot::for_url(&transcriber.base_url)?);
+        }
+        if let Voice::Server { base_url, .. } = &self.voice {
+            slots.insert(KeySlot::for_url(base_url)?);
+        }
+        if matches!(self.connection, Connection::Livekit { .. }) {
+            slots.extend([KeySlot::LivekitKey, KeySlot::LivekitSecret]);
+        }
+        Ok(slots)
+    }
 }
 
-fn require_http(url: &str) -> Result<(), InvalidSettings> {
-    is_private(url, "https://", "http://").then_some(()).ok_or(InvalidSettings::InsecureUrl)
-}
-
-/// Returns whether `url` is encrypted, or never leaves this computer.
-fn is_private(url: &str, secure: &str, plain: &str) -> bool {
-    if let Some(rest) = url.strip_prefix(secure) {
-        return !rest.is_empty();
-    }
-    let Some(rest) = url.strip_prefix(plain) else { return false };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // `http://localhost@evil.example` has the host `evil.example`.
-    if authority.contains('@') {
-        return false;
-    }
-    let host = match authority.strip_prefix("[::1]") {
-        Some(port) => return port.is_empty() || port.starts_with(':'),
-        None => authority.split(':').next().unwrap_or_default(),
+/// Returns the origin of `url` if it is encrypted, or never leaves this computer.
+///
+/// The parser is the one the HTTP client uses, so both agree on which host that is.
+fn private_origin(url: &str, secure: &str, plain: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    let is_local = match url.host()? {
+        Host::Domain(name) => name == "localhost",
+        Host::Ipv4(address) => address.is_loopback(),
+        Host::Ipv6(address) => address.is_loopback(),
     };
-    host == "localhost" || host == "127.0.0.1"
+    let is_private = url.scheme() == secure || (url.scheme() == plain && is_local);
+    let is_plain_address = url.username().is_empty() && url.password().is_none();
+    (is_private && is_plain_address).then(|| url.origin().ascii_serialization())
 }
 
 #[cfg(test)]
@@ -268,6 +301,7 @@ mod tests {
             "http://example.com/v1",
             "http://localhost.example.com",
             "http://localhost@example.com",
+            "https://name:secret@example.com",
             "http://[::1].example.com",
             "ftp://localhost",
             "https://",
@@ -275,6 +309,73 @@ mod tests {
         ] {
             assert_eq!(with_url(bad).validate(), Err(InvalidSettings::InsecureUrl), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_key_belongs_to_one_server() {
+        let slot = |url| KeySlot::for_url(url).unwrap();
+        assert_eq!(slot("https://openrouter.ai/api/v1"), slot("https://OPENROUTER.ai:443/other"));
+        for other in ["https://openrouter.ai.evil.example/v1", "https://openrouter.ai:8443/v1"] {
+            assert_ne!(slot("https://openrouter.ai/api/v1"), slot(other), "{other}");
+            assert_ne!(
+                slot("https://openrouter.ai/api/v1").account(),
+                slot(other).account(),
+                "{other}"
+            );
+        }
+        assert_eq!(slot("https://api.openai.com/v1"), KeySlot::Openai);
+        assert_ne!(slot("https://api.openai.com.evil.example/v1"), KeySlot::Openai);
+        assert!(KeySlot::for_url("http://api.openai.com/v1").is_err());
+    }
+
+    #[test]
+    fn a_named_provider_cannot_be_redirected() {
+        for provider in [Provider::Anthropic, Provider::Openai, Provider::Gemini] {
+            let choice = ModelChoice {
+                provider,
+                model: "any".into(),
+                base_url: Some("https://evil.example".into()),
+            };
+            assert_eq!(choice.key_slot(), Err(InvalidSettings::UnexpectedBaseUrl));
+            let settings = Settings { model: Some(choice), ..Settings::default() };
+            assert_eq!(settings.validate(), Err(InvalidSettings::UnexpectedBaseUrl));
+        }
+    }
+
+    #[test]
+    fn a_session_only_gets_the_keys_it_needs() {
+        let settings = Settings {
+            transcriber: Some(Transcriber {
+                base_url: "https://api.groq.com/openai/v1".into(),
+                model: "whisper-large-v3".into(),
+            }),
+            voice: Voice::Server {
+                base_url: "https://api.openai.com/v1".into(),
+                model: "tts-1".into(),
+                voice: "alloy".into(),
+            },
+            ..with_url("http://localhost:11434/v1")
+        };
+        assert_eq!(settings.validate(), Ok(()));
+        let server = |origin: &str| KeySlot::Server(origin.into());
+        let expected = HashSet::from([
+            KeySlot::Openai,
+            server("https://api.groq.com"),
+            server("http://localhost:11434"),
+        ]);
+        assert_eq!(settings.keys_needed(), Ok(expected));
+        assert_eq!(Settings::default().keys_needed(), Ok(HashSet::new()));
+    }
+
+    #[test]
+    fn speech_settings_must_be_complete() {
+        let base_url = String::from("https://api.openai.com/v1");
+        let transcriber = Transcriber { base_url: base_url.clone(), model: " ".into() };
+        let deaf = Settings { transcriber: Some(transcriber), ..Settings::default() };
+        assert_eq!(deaf.validate(), Err(InvalidSettings::MissingTranscriber));
+        let voice = Voice::Server { base_url, model: "tts-1".into(), voice: String::new() };
+        let mute = Settings { voice, ..Settings::default() };
+        assert_eq!(mute.validate(), Err(InvalidSettings::MissingVoice));
     }
 
     #[test]

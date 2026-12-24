@@ -2,5 +2,8 @@
 
 /**
  * Something the user can store a secret for in the OS keychain.
+ *
+ * Each names whoever the secret may be sent to. A server's address is part of its slot, so
+ * entering another address can never send it a key that was meant for someone else.
  */
-export type KeySlot = "anthropic" | "openai" | "gemini" | "compatible" | "speech" | "livekit_key" | "livekit_secret";
+export type KeySlot = "anthropic" | "openai" | "gemini" | { "server": string } | "livekit_key" | "livekit_secret";

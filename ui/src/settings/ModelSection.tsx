@@ -1,9 +1,9 @@
 import { useState } from "react";
-import type { KeySlot } from "../bindings/KeySlot";
 import type { ModelChoice } from "../bindings/ModelChoice";
 import type { Provider } from "../bindings/Provider";
 import { ipc } from "../lib/ipc";
-import { Choices, Field, KeyField, Problem, Section } from "./parts";
+import { modelSlot } from "./keys";
+import { Choices, Field, KeyField, Problem, Section, useKept } from "./parts";
 
 const PROVIDERS: { value: Provider | "demo"; title: string; hint: string }[] = [
   { value: "demo", title: "Demo", hint: "A script. No key needed." },
@@ -15,21 +15,23 @@ const PROVIDERS: { value: Provider | "demo"; title: string; hint: string }[] = [
 
 type Props = {
   choice: ModelChoice | null;
-  keys: KeySlot[];
   onChange: (choice: ModelChoice | null) => void;
-  onStored: (slot: KeySlot, stored: boolean) => void;
 };
 
 /** Which model drives Dex, and the key to reach it. */
-export function ModelSection({ choice, keys, onChange, onStored }: Props) {
+export function ModelSection({ choice, onChange }: Props) {
   const [models, setModels] = useState<string[]>([]);
   const [status, setStatus] = useState<"ready" | "loading" | { problem: string }>("ready");
+
+  const swap = useKept<ModelChoice | null>();
+  const slot = modelSlot(choice);
 
   const pick = (provider: Provider | "demo") => {
     setModels([]);
     setStatus("ready");
     // Model names mean nothing to another provider.
-    onChange(provider === "demo" ? null : { provider, model: "", base_url: null });
+    const empty = provider === "demo" ? null : { provider, model: "", base_url: null };
+    onChange(swap(choice?.provider ?? "demo", choice, provider, empty));
   };
   const load = (from: ModelChoice) => {
     setStatus("loading");
@@ -63,15 +65,12 @@ export function ModelSection({ choice, keys, onChange, onStored }: Props) {
               onChange={(url) => onChange({ ...choice, base_url: url || null })}
             />
           )}
-          <KeyField
-            key={choice.provider}
-            label={
-              choice.provider === "compatible" ? "API key (if the server needs one)" : "API key"
-            }
-            slot={choice.provider}
-            stored={keys.includes(choice.provider)}
-            onStored={onStored}
-          />
+          {slot && (
+            <KeyField
+              slot={slot}
+              label={typeof slot === "object" ? "API key (if the server needs one)" : "API key"}
+            />
+          )}
           <div className="flex items-end gap-2">
             <div className="flex-1">
               <Field

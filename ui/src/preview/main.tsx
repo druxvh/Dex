@@ -4,7 +4,7 @@
  */
 import "../style.css";
 import { emit } from "@tauri-apps/api/event";
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { Event } from "../bindings/Event";
 import { Composer } from "../composer/Composer";
 import type { SettingsView } from "../lib/ipc";
@@ -20,16 +20,17 @@ const settings: SettingsView = {
     control: "guarded",
     connection: { type: "local" },
   },
-  keys: ["anthropic"],
   screen_allowed: true,
   control_allowed: false,
   active: false,
 };
 
+mockWindows("overlay");
 mockIPC(
   (command) => {
-    if (command === "overlay_ready") return { active: true, inset: 0, actions: [] };
+    if (command === "overlay_ready") return { active: true, inset: 0 };
     if (command === "load_settings") return settings;
+    if (command === "has_key") return true;
     if (command === "list_models") return ["model-a", "model-b"];
   },
   { shouldMockEvents: true },

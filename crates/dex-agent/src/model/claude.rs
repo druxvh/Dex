@@ -28,13 +28,8 @@ impl Claude {
         key: Option<&SecretString>,
     ) -> Result<Self, ServiceError> {
         let key = key.ok_or(ServiceError::Unauthorized { service: SERVICE })?;
-        let mut builder = Client::builder().api_key(key.expose_secret());
-        if let Some(url) = &choice.base_url {
-            builder = builder.base_url(url);
-        }
-        let client = builder.build().map_err(|error| ServiceError::Unreachable {
-            service: SERVICE,
-            detail: error.to_string(),
+        let client = Client::builder().api_key(key.expose_secret()).build().map_err(|error| {
+            ServiceError::Unreachable { service: SERVICE, detail: error.to_string() }
         })?;
         Ok(Self { client, model: choice.model.clone() })
     }

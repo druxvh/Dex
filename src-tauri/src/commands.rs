@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use dex_core::event::ActionRecord;
 use dex_core::geometry::Rect;
 use dex_core::settings::{KeySlot, ModelChoice, Settings};
 use secrecy::SecretString;
@@ -37,16 +36,11 @@ pub(crate) struct OverlayStart {
     active: bool,
     /// Height of the camera housing in points.
     inset: f64,
-    actions: Vec<ActionRecord>,
 }
 
 #[tauri::command]
 pub(crate) async fn overlay_ready(app: AppHandle, dex: State<'_, Dex>) -> Result<OverlayStart> {
-    Ok(OverlayStart {
-        active: dex.engine.is_active(),
-        inset: windows::safe_area_top(&app),
-        actions: dex.engine.bus().recent_actions(),
-    })
+    Ok(OverlayStart { active: dex.engine.is_active(), inset: windows::safe_area_top(&app) })
 }
 
 #[tauri::command]
@@ -69,9 +63,12 @@ pub(crate) async fn send_text(app: AppHandle, dex: State<'_, Dex>, text: String)
         crate::start(&app).await;
     }
     tokio::time::sleep(COMPOSER_GONE).await;
-    // If starting failed, the overlay already says why.
-    dex.engine.ask(text.to_owned()).await;
-    Ok(())
+    if dex.engine.ask(text.to_owned()).await {
+        Ok(())
+    } else {
+        // The overlay says why. The composer keeps the text.
+        Err(CommandError("Dex did not start, so your request was not sent".into()))
+    }
 }
 
 #[tauri::command]
@@ -84,8 +81,6 @@ pub(crate) fn close_composer(app: AppHandle) -> Result<()> {
 #[derive(Debug, Serialize)]
 pub(crate) struct SettingsView {
     settings: Settings,
-    /// Slots that hold a key. The keys themselves never leave the Rust side.
-    keys: Vec<KeySlot>,
     screen_allowed: bool,
     control_allowed: bool,
     active: bool,
@@ -94,11 +89,8 @@ pub(crate) struct SettingsView {
 #[tauri::command]
 pub(crate) async fn load_settings(dex: State<'_, Dex>) -> Result<SettingsView> {
     let store = dex.store.clone();
-    let (settings, keys) =
-        spawn_blocking(move || (store.settings(), store.keys().into_keys().collect())).await?;
     Ok(SettingsView {
-        settings,
-        keys,
+        settings: spawn_blocking(move || store.settings()).await?,
         screen_allowed: dex_runtime::permissions::can_see_screen(),
         control_allowed: dex_runtime::permissions::can_control(),
         active: dex.engine.is_active(),
@@ -113,10 +105,17 @@ pub(crate) async fn save_settings(
 ) -> Result<()> {
     settings.validate()?;
     dex.store.save(&settings)?;
-    if dex.engine.is_active() {
+    if dex.engine.is_wanted() {
         crate::start(&app).await;
     }
     Ok(())
+}
+
+/// Returns whether a key is stored. The key itself never leaves the Rust side.
+#[tauri::command]
+pub(crate) async fn has_key(dex: State<'_, Dex>, slot: KeySlot) -> Result<bool> {
+    let store = dex.store.clone();
+    Ok(spawn_blocking(move || store.key(&slot).is_some()).await?)
 }
 
 #[tauri::command]
@@ -125,8 +124,13 @@ pub(crate) async fn set_key(
     slot: KeySlot,
     key: Option<SecretInput>,
 ) -> Result<()> {
+    if let KeySlot::Server(origin) = &slot
+        && KeySlot::for_url(origin)? != slot
+    {
+        return Err(CommandError(format!("{origin} is not the address of a server")));
+    }
     let store = dex.store.clone();
-    spawn_blocking(move || store.set_key(slot, key.map(|key| key.0).as_ref())).await??;
+    spawn_blocking(move || store.set_key(&slot, key.map(|key| key.0).as_ref())).await??;
     Ok(())
 }
 
@@ -147,13 +151,9 @@ impl<'de> Deserialize<'de> for SecretInput {
 
 #[tauri::command]
 pub(crate) async fn list_models(dex: State<'_, Dex>, choice: ModelChoice) -> Result<Vec<String>> {
-    // The address decides where the key is sent, so it gets the same check as when saving.
-    // The name does not matter yet.
-    let probe = ModelChoice { model: "any".into(), ..choice.clone() };
-    Settings { model: Some(probe), ..Settings::default() }.validate()?;
+    let slot = choice.key_slot()?;
     let store = dex.store.clone();
-    let slot = KeySlot::from(choice.provider);
-    let key = spawn_blocking(move || store.key(slot)).await?;
+    let key = spawn_blocking(move || store.key(&slot)).await?;
     let mut models = dex_agent::model::Model::new(&choice, key.as_ref())?.list().await?;
     models.sort_unstable();
     Ok(models)

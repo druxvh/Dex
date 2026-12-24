@@ -8,6 +8,7 @@ fn main() {
         "close_composer",
         "load_settings",
         "save_settings",
+        "has_key",
         "set_key",
         "list_models",
         "open_permission",

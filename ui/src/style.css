@@ -297,6 +297,7 @@
   }
 
   .choice {
+    position: relative; /* keeps the hidden radio button inside, or it stretches the page */
     display: block;
     padding: 9px 13px;
     border: 1px solid rgb(255 255 255 / 0.1);

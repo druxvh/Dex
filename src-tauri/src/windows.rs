@@ -1,6 +1,10 @@
 //! The three windows: the overlay with the notch, the composer and settings.
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use std::sync::PoisonError;
+
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+use crate::Dex;
 
 pub(crate) const OVERLAY: &str = "overlay";
 pub(crate) const COMPOSER: &str = "composer";
@@ -43,9 +47,11 @@ pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
         if window.is_visible()? {
             return hide_composer(app);
         }
+        remember_focus(app);
         window.show()?;
         return window.set_focus();
     }
+    remember_focus(app);
     let (width, height) = COMPOSER_SIZE;
     let mut builder =
         WebviewWindowBuilder::new(app, COMPOSER, WebviewUrl::App("composer.html".into()))
@@ -70,16 +76,55 @@ pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
 pub(crate) fn hide_composer(app: &AppHandle) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
     window.hide()?;
-    #[cfg(target_os = "macos")]
-    {
-        let settings_open = app
-            .get_webview_window(SETTINGS)
-            .is_some_and(|window| window.is_visible().unwrap_or(false));
-        // Hiding the application is how macOS activates the previous one. The overlay opts out.
-        if !settings_open {
-            app.hide()?;
-        }
+    release_focus(app)
+}
+
+#[cfg(target_os = "macos")]
+fn remember_focus(app: &AppHandle) {
+    let front = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
+    let dex = app.state::<Dex>();
+    *dex.previous_app.lock().unwrap_or_else(PoisonError::into_inner) =
+        front.map(|app| app.processIdentifier());
+}
+
+#[cfg(not(target_os = "macos"))]
+fn remember_focus(_app: &AppHandle) {}
+
+/// Lets the user go on where they were, once one of Dex's windows is gone.
+#[cfg(target_os = "macos")]
+fn release_focus(app: &AppHandle) -> tauri::Result<()> {
+    use objc2::runtime::NSObjectProtocol as _;
+    use objc2::{MainThreadMarker, sel};
+    use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
+
+    let is_open = |label| {
+        app.get_webview_window(label).is_some_and(|window| window.is_visible().unwrap_or(false))
+    };
+    // Hiding the application is how macOS activates the previous one. The overlay opts out.
+    if !is_open(SETTINGS) && !is_open(COMPOSER) {
+        return app.hide();
     }
+    let dex = app.state::<Dex>();
+    let previous = dex.previous_app.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some(previous) = previous else { return Ok(()) };
+    app.run_on_main_thread(move || {
+        let Some(marker) = MainThreadMarker::new() else { return };
+        let Some(previous) =
+            NSRunningApplication::runningApplicationWithProcessIdentifier(previous)
+        else {
+            return;
+        };
+        // Since macOS 14 the active application has to agree.
+        let app = NSApplication::sharedApplication(marker);
+        if app.respondsToSelector(sel!(yieldActivationToApplication:)) {
+            app.yieldActivationToApplication(&previous);
+        }
+        previous.activateWithOptions(NSApplicationActivationOptions::empty());
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn release_focus(_app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
@@ -90,13 +135,23 @@ pub(crate) fn open_settings(app: &AppHandle) -> tauri::Result<()> {
         window.unminimize()?;
         return window.set_focus();
     }
-    WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
+    let window = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
         .title("Dex Settings")
         .inner_size(720.0, 640.0)
         .min_inner_size(560.0, 480.0)
         .center()
-        .build()?
-        .set_focus()
+        .build()?;
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        // Only hidden, so that whatever has not been saved is still there next time.
+        if let WindowEvent::CloseRequested { api, .. } = event
+            && let Some(window) = handle.get_webview_window(SETTINGS)
+        {
+            api.prevent_close();
+            crate::log(window.hide().and_then(|()| release_focus(&handle)));
+        }
+    });
+    window.set_focus()
 }
 
 /// Covers the main display with a window, above the menu bar and on every space.

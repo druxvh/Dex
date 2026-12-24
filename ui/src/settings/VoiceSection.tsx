@@ -1,20 +1,27 @@
 import type { KeySlot } from "../bindings/KeySlot";
 import type { Settings } from "../bindings/Settings";
-import { Choices, Field, KeyField, Section } from "./parts";
+import { keySlot, modelSlot, slotName } from "./keys";
+import { Choices, Field, KeyField, Section, useKept } from "./parts";
 
 const OPENAI = "https://api.openai.com/v1";
 
 type Props = {
   settings: Settings;
-  keys: KeySlot[];
   onChange: (change: Partial<Settings>) => void;
-  onStored: (slot: KeySlot, stored: boolean) => void;
 };
 
 /** How Dex hears and speaks. */
-export function VoiceSection({ settings, keys, onChange, onStored }: Props) {
-  const { transcriber, voice } = settings;
-  const usesServer = transcriber !== null || voice.type === "server";
+export function VoiceSection({ settings, onChange }: Props) {
+  const { model, transcriber, voice } = settings;
+  const swapTranscriber = useKept<Settings["transcriber"]>();
+  const swapVoice = useKept<Settings["voice"]>();
+  // One field per server. The model section already has one for the model's.
+  const shown = modelSlot(model);
+  const slots = [transcriber, voice.type === "server" ? voice : null]
+    .map((server) => server && keySlot(server.base_url))
+    .filter((slot) => slot !== null)
+    .filter((slot, index, all) => all.findIndex((other) => same(other, slot)) === index)
+    .filter((slot) => !shown || !same(shown, slot));
   return (
     <Section
       title="Voice"
@@ -27,9 +34,11 @@ export function VoiceSection({ settings, keys, onChange, onStored }: Props) {
           { value: "off", title: "Typing only", hint: "The microphone stays off." },
           { value: "on", title: "Listen", hint: "Talk to Dex, and interrupt it any time." },
         ]}
-        onChange={(value) =>
-          onChange({ transcriber: value === "on" ? { base_url: OPENAI, model: "" } : null })
-        }
+        onChange={(value) => {
+          const empty = value === "on" ? { base_url: OPENAI, model: "whisper-1" } : null;
+          const from = transcriber ? "on" : "off";
+          onChange({ transcriber: swapTranscriber(from, transcriber, value, empty) });
+        }}
       />
       {transcriber && (
         <div className="grid grid-cols-2 gap-2">
@@ -54,12 +63,13 @@ export function VoiceSection({ settings, keys, onChange, onStored }: Props) {
           { value: "server", title: "Server voice", hint: "Any OpenAI-style speech API." },
           { value: "silent", title: "Captions only", hint: "Dex makes no sound." },
         ]}
-        onChange={(type) =>
-          onChange({
-            voice:
-              type === "server" ? { type, base_url: OPENAI, model: "", voice: "alloy" } : { type },
-          })
-        }
+        onChange={(type) => {
+          const empty =
+            type === "server"
+              ? { type, base_url: OPENAI, model: "tts-1", voice: "alloy" }
+              : { type };
+          onChange({ voice: swapVoice(voice.type, voice, type, empty) });
+        }}
       />
       {voice.type === "server" && (
         <div className="grid grid-cols-3 gap-2">
@@ -81,14 +91,11 @@ export function VoiceSection({ settings, keys, onChange, onStored }: Props) {
           />
         </div>
       )}
-      {usesServer && (
-        <KeyField
-          label="Speech API key (OpenAI’s server can use your OpenAI key instead)"
-          slot="speech"
-          stored={keys.includes("speech")}
-          onStored={onStored}
-        />
-      )}
+      {slots.map((slot) => (
+        <KeyField key={slotName(slot)} slot={slot} label={`API key for ${slotName(slot)}`} />
+      ))}
     </Section>
   );
 }
+
+const same = (one: KeySlot, other: KeySlot) => slotName(one) === slotName(other);

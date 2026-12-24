@@ -6,9 +6,12 @@ mod commands;
 mod store;
 mod windows;
 
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use dex_core::action::ActionId;
 use dex_core::event::{ActionRecord, ActionStatus, Event};
-use dex_runtime::Engine;
+use dex_runtime::{Engine, StartError};
 use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -28,10 +31,16 @@ const TOGGLE_SESSION: &str = "Alt+Shift+KeyD";
 const APPROVE: &str = "Alt+KeyY";
 const REJECT: &str = "Alt+KeyN";
 
+/// Time a question has to be on screen before it can be approved, so that an answer to the
+/// last one does not approve the next.
+const READING_TIME: Duration = Duration::from_millis(600);
+
 /// State shared by every command and shortcut.
 struct Dex {
     engine: Engine,
     store: Store,
+    /// Process the user was working in when the composer opened.
+    previous_app: Mutex<Option<i32>>,
 }
 
 fn main() {
@@ -47,6 +56,7 @@ fn main() {
             commands::close_composer,
             commands::load_settings,
             commands::save_settings,
+            commands::has_key,
             commands::set_key,
             commands::list_models,
             commands::open_permission,
@@ -75,7 +85,7 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
     let identifier = &app.config().identifier;
     let store = Store::new(&app.path().app_config_dir()?, identifier);
     let first_run = !store.exists();
-    app.manage(Dex { engine: Engine::default(), store });
+    app.manage(Dex { engine: Engine::default(), store, previous_app: Mutex::default() });
 
     let app = app.handle();
     spawn(forward_events(app.clone()));
@@ -131,7 +141,7 @@ fn create_tray(app: &AppHandle) -> anyhow::Result<MenuItem<Wry>> {
 }
 
 fn toggle_session(app: &AppHandle) {
-    if app.state::<Dex>().engine.is_active() {
+    if app.state::<Dex>().engine.is_wanted() {
         app.state::<Dex>().engine.stop();
     } else {
         let app = app.clone();
@@ -144,10 +154,14 @@ fn toggle_session(app: &AppHandle) {
 async fn start(app: &AppHandle) {
     let dex = app.state::<Dex>();
     let store = dex.store.clone();
-    let saved = spawn_blocking(move || (store.settings(), store.keys())).await;
-    let problem = match saved {
+    let saved = spawn_blocking(move || {
+        let settings = store.settings();
+        let keys = store.keys(&settings);
+        (settings, keys)
+    });
+    let problem = match saved.await {
         Ok((settings, keys)) => match dex.engine.start(&settings, &keys).await {
-            Ok(()) => return,
+            Ok(()) | Err(StartError::Stopped) => return,
             Err(error) => error.to_string(),
         },
         Err(error) => error.to_string(),
@@ -185,8 +199,12 @@ async fn forward_events(app: AppHandle) {
             log(windows::fit_overlay(&app));
         }
         // Emit first, so the user never approves something that is not on screen yet.
-        if let Err(error) = app.emit(CHANNEL, &event) {
-            warn!(%error, "could not reach the windows");
+        let concerns_settings = matches!(event, Event::Session { .. } | Event::Problem { .. });
+        let targets = [Some(windows::OVERLAY), concerns_settings.then_some(windows::SETTINGS)];
+        for window in targets.into_iter().flatten() {
+            if let Err(error) = app.emit_to(window, CHANNEL, &event) {
+                warn!(%error, window, "could not reach a window");
+            }
         }
         if question != asking {
             asking = question;
@@ -197,6 +215,7 @@ async fn forward_events(app: AppHandle) {
 
 fn offer_approval(app: &AppHandle, question: Option<ActionId>) {
     let shortcuts = app.global_shortcut();
+    let asked = Instant::now();
     for (keys, approve) in [(APPROVE, true), (REJECT, false)] {
         if shortcuts.is_registered(keys)
             && let Err(error) = shortcuts.unregister(keys)
@@ -205,7 +224,8 @@ fn offer_approval(app: &AppHandle, question: Option<ActionId>) {
         }
         let Some(id) = question else { continue };
         let registered = shortcuts.on_shortcut(keys, move |app, _, event| {
-            if event.state == ShortcutState::Pressed {
+            let is_answer = !approve || asked.elapsed() >= READING_TIME;
+            if event.state == ShortcutState::Pressed && is_answer {
                 app.state::<Dex>().engine.resolve(id, approve);
             }
         });

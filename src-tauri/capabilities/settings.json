@@ -8,6 +8,7 @@
     "core:event:allow-unlisten",
     "allow-load-settings",
     "allow-save-settings",
+    "allow-has-key",
     "allow-set-key",
     "allow-list-models",
     "allow-open-permission",

@@ -1,6 +1,7 @@
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { KeySlot } from "../bindings/KeySlot";
 import { ipc } from "../lib/ipc";
+import { slotName } from "./keys";
 
 /** One topic in the settings window. */
 export function Section(props: { title: string; hint: string; children: ReactNode }) {
@@ -46,6 +47,15 @@ export function Choices<T extends string>(props: {
   );
 }
 
+/** Keeps what was entered for each option, so that looking at another one loses nothing. */
+export function useKept<T>() {
+  const kept = useRef(new Map<string, T>());
+  return (option: string, value: T, next: string, fallback: T): T => {
+    kept.current.set(option, value);
+    return kept.current.get(next) ?? fallback;
+  };
+}
+
 /** A labelled text field. */
 export function Field(props: {
   label: string;
@@ -79,24 +89,36 @@ export function Field(props: {
   );
 }
 
-/** Stores a secret in the OS keychain. It can be replaced or removed, but never shown. */
-export function KeyField(props: {
-  label: string;
-  slot: KeySlot;
-  stored: boolean;
-  onStored: (slot: KeySlot, stored: boolean) => void;
-}) {
-  const { slot, stored, onStored } = props;
+/** Time to wait before looking for a key, while the user may still be typing an address. */
+const LOOKUP_DELAY_MS = 300;
+
+/**
+ * Stores a secret in the OS keychain. It can be replaced or removed, but never shown. A key
+ * that was typed for one server is gone when the address changes to another.
+ */
+export function KeyField({ slot, label }: { slot: KeySlot; label: string }) {
+  return <SlotField key={slotName(slot)} slot={slot} label={label} />;
+}
+
+function SlotField({ slot, label }: { slot: KeySlot; label: string }) {
   const [key, setKey] = useState("");
+  const [stored, setStored] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const id = useId();
+  const first = useRef(slot); // stays the same as long as this field exists
+
+  useEffect(() => {
+    const look = () => ipc.hasKey(first.current).then(setStored, console.error);
+    const timer = setTimeout(look, LOOKUP_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, []);
 
   const write = (value: string | null) =>
     ipc.setKey(slot, value).then(
       () => {
         setKey("");
         setProblem(null);
-        onStored(slot, value !== null);
+        setStored(value !== null);
       },
       (reason: unknown) => setProblem(String(reason)),
     );
@@ -110,7 +132,7 @@ export function KeyField(props: {
       }}
     >
       <label htmlFor={id} className="text-[12px] text-white/60">
-        {props.label}
+        {label}
       </label>
       <div className="flex gap-2">
         <input
