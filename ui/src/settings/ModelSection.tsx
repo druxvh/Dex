@@ -92,6 +92,12 @@ export function ModelSection({ choice, onChange }: Props) {
               {status === "loading" ? "Loading…" : "Load models"}
             </button>
           </div>
+          {choice.provider === "gemini" && /\blive\b/.test(choice.model) && (
+            <Problem>
+              Live models need another Google API than the one Dex uses. Pick a Flash or Flash-Lite
+              model.
+            </Problem>
+          )}
           {models.length > 0 && (
             <p className="text-[12px] text-white/50">{models.length} models available.</p>
           )}

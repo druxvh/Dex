@@ -30,6 +30,7 @@ const click: HistoryEntry = {
 };
 let history: HistoryEntry[] = [];
 let calls: [string, unknown][] = [];
+let allowed = false;
 
 vi.stubGlobal(
   "ResizeObserver",
@@ -41,12 +42,13 @@ vi.stubGlobal(
 
 beforeEach(() => {
   calls = [];
+  allowed = false;
   history = [click];
   mockWindows("settings");
   mockIPC(
     (command, args) => {
       calls.push([command, args]);
-      if (command === "load_settings") return view;
+      if (command === "load_settings") return { ...view, control_allowed: allowed };
       if (command === "has_key") return false;
       if (command === "load_history") return history;
       if (command === "clear_history") history = [];
@@ -60,6 +62,45 @@ afterEach(async () => {
   cleanup();
   await new Promise((done) => setTimeout(done)); // unsubscribing takes a moment
   clearMocks();
+});
+
+it("notices a permission that is allowed while the window stays in the background", async () => {
+  render(<Settings />);
+  expect(await screen.findAllByText("Allowed")).toHaveLength(1);
+  allowed = true;
+  await waitFor(() => expect(screen.getAllByText("Allowed")).toHaveLength(2), { timeout: 4_000 });
+});
+
+it("does not load the history again while it waits for a permission", async () => {
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+  await screen.findByText(/Click “Send”/);
+  const asked = (name: string) => calls.filter(([command]) => command === name).length;
+  await waitFor(() => expect(asked("load_settings")).toBeGreaterThan(1), { timeout: 4_000 });
+  expect(asked("load_history")).toBe(1);
+});
+
+it("explains what full control means, and saves it", async () => {
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("radio", { name: /^Full control/ }));
+  screen.getByText(/never types passwords/);
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() =>
+    expect(calls).toContainEqual([
+      "save_settings",
+      { settings: { ...view.settings, control: "full_control" } },
+    ]),
+  );
+});
+
+it("warns about Gemini models that Dex cannot use", async () => {
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("radio", { name: /^Google/ }));
+  const model = screen.getByLabelText("Model");
+  fireEvent.change(model, { target: { value: "gemini-3.8-live" } });
+  screen.getByText(/Live models need another/);
+  fireEvent.change(model, { target: { value: "gemini-3.8-flash" } });
+  expect(screen.queryByText(/Live models need another/)).toBeNull();
 });
 
 it("stores a key without keeping it in the page", async () => {
