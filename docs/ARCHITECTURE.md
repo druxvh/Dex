@@ -134,8 +134,12 @@ requests, the adapter waits for up to 90 seconds per step.
 macOS ties a permission to the signature of the app. Without a certificate every build counts as
 another app, and System Settings goes on showing the switch of the old one. The button in Settings
 therefore clears Dex's own entry before it asks, and so does the first session for Screen
-Recording. This happens once per run and only while Dex is not allowed. Accessibility works at once, also in a running
-session; Screen Recording may need Dex to be reopened.
+Recording. This happens once per run and only while Dex is not allowed. Accessibility works at
+once, also in a running session; Screen Recording may need Dex to be reopened.
+
+`scripts/setup-signing.sh` creates a certificate for local builds, and `npm run app:build` uses it
+if it is there. Its private key stays in the login keychain. Any program of that user can have
+`codesign` sign with it, and so pass for Dex. Releases need a certificate from Apple.
 
 ## History
 

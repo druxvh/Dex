@@ -21,6 +21,16 @@ npm run app
 The first build downloads WebRTC and takes several minutes. Dex starts with a scripted demo that
 needs no key. To connect a model, open **Settings** from the menu bar icon.
 
+To install Dex as an app, build it with a certificate of your own, so that macOS keeps its
+permissions from one build to the next:
+
+```bash
+scripts/setup-signing.sh # once
+npm run app:build -- --bundles app
+```
+
+The app is then in `target/release/bundle/macos`.
+
 | Shortcut                      |                                      |
 | ----------------------------- | ------------------------------------ |
 | <kbd>⌥D</kbd>                 | Ask Dex something                    |
