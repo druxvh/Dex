@@ -19,15 +19,15 @@ still has to look at the result of each action.
 
 ## What the API offers
 
-| | |
-| --- | --- |
-| Connection | WebSocket (`wss://generativelanguage.googleapis.com/v1beta/interactions/live`) or WebRTC |
-| Audio in, out | 16-bit PCM at 16 kHz, 16-bit PCM at 24 kHz |
-| Video in | JPEG, at most one picture per second |
-| Tools | yes; `gemini-live-1` runs them in the background unless told to wait |
-| Length of a session | 15 minutes with audio, 2 with audio and video; longer with session management |
-| Free plan | `gemini-live-1`: 5 requests a minute and 20 a day. `gemini-live-duplex-1`: 5 a day, one at a time. `gemini-4-live`: no number of requests is given |
-| Free plan, privacy | Google may use what is sent to improve its products |
+|                     |                                                                                                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connection          | WebSocket (`wss://generativelanguage.googleapis.com/v1beta/interactions/live`) or WebRTC                                                           |
+| Audio in, out       | 16-bit PCM at 16 kHz, 16-bit PCM at 24 kHz                                                                                                         |
+| Video in            | JPEG, at most one picture per second                                                                                                               |
+| Tools               | yes; `gemini-live-1` runs them in the background unless told to wait                                                                               |
+| Length of a session | 15 minutes with audio, 2 with audio and video; longer with session management                                                                      |
+| Free plan           | `gemini-live-1`: 5 requests a minute and 20 a day. `gemini-live-duplex-1`: 5 a day, one at a time. `gemini-4-live`: no number of requests is given |
+| Free plan, privacy  | Google may use what is sent to improve its products                                                                                                |
 
 Two of these decide the design:
 
@@ -66,13 +66,13 @@ task that needs the screen.
 
 ### Where it goes
 
-| Part | Change |
-| --- | --- |
-| `dex-core/settings.rs` | `Conversation { Turns, Live { model } }`. *Turns* stays the default |
-| `dex-agent/src/live.rs` (new) | The connection: audio both ways, the tool, resuming a session |
-| `dex-agent/src/agent.rs` | A turn can start from a tool call, and reports progress to whoever started it |
-| `dex-perception` | Passes audio on all the time while the user speaks, not one recording at the end |
-| `ui` | A choice under Voice, with the note about privacy on the free plan |
+| Part                          | Change                                                                           |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| `dex-core/settings.rs`        | `Conversation { Turns, Live { model } }`. _Turns_ stays the default              |
+| `dex-agent/src/live.rs` (new) | The connection: audio both ways, the tool, resuming a session                    |
+| `dex-agent/src/agent.rs`      | A turn can start from a tool call, and reports progress to whoever started it    |
+| `dex-perception`              | Passes audio on all the time while the user speaks, not one recording at the end |
+| `ui`                          | A choice under Voice, with the note about privacy on the free plan               |
 
 ### Rules that have to hold
 
@@ -95,7 +95,7 @@ task that needs the screen.
 
 ## Open questions
 
-- Is 20 requests a day per *session* or per *turn*? If per turn, the free plan is only good for a
+- Is 20 requests a day per _session_ or per _turn_? If per turn, the free plan is only good for a
   try, and Live has to say so before someone switches it on.
 - Does `gemini-4-live` follow the instruction to call the tool instead of describing the steps?
 - Echo: without headphones the model hears itself. Dex stops talking when the user starts, which
