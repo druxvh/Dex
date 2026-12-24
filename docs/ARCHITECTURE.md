@@ -102,6 +102,10 @@ characters that the focus is still on the same element. If anything differs, it 
 A click that needed no approval may look again, up to three times, and each look goes through the
 gate.
 
+Dex's own windows are the exception: an approval covers the window, not one element in it. Dex may
+not look inside. macOS answers questions about an app's own windows on the thread that asks, and
+WebKit ends the app if that is not the main thread. `accessibility.rs` refuses all of them.
+
 Known limits:
 
 - The word list behind "delete, send, pay" is English and works on accessibility names, which
