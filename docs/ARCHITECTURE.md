@@ -46,8 +46,8 @@ next one begins.
 
 Most of the time between a request and the first click is the model's. What Dex does about the rest:
 
-- **Pace.** *Quick*, the default, asks each provider for the least thinking the model allows.
-  *Careful* leaves it to the model. A server that refuses the setting is asked again without it.
+- **Pace.** _Quick_, the default, asks each provider for the least thinking the model allows.
+  _Careful_ leaves it to the model. A server that refuses the setting is asked again without it.
 - **Several actions per answer.** The model is told to send the steps it is sure of together, so
   that a click and the typing after it take one round trip.
 - **Waiting for the screen, not the clock.** After an action the agent looks as soon as the screen
@@ -208,8 +208,10 @@ notch is, and nothing once the notch has settled. Other systems get a darker tin
 ## Windows and the Dock
 
 Opening Dex opens settings. While that window is open, Dex is an application like any other, with
-an icon in the Dock. Closing it leaves the notch and the menu bar icon, and macOS then counts Dex
-as an accessory: only those may draw over another application that fills the screen.
+an icon in the Dock. Without it, macOS counts Dex as an accessory, with only the notch and the menu
+bar icon. Only accessories may draw over another application that fills the screen, so during a
+session Dex also becomes one whenever settings is not the window in use: its questions have to be
+seen.
 
 ## Decisions
 

@@ -234,6 +234,9 @@ async fn forward_events(app: AppHandle) {
         if matches!(event, Event::Session { active: true }) {
             log(windows::fit_overlay(&app));
         }
+        if let Event::Session { active } = event {
+            log(windows::follow_session(&app, active));
+        }
         // Emit first, so the user never approves something that is not on screen yet.
         let concerns_settings = matches!(event, Event::Session { .. } | Event::Problem { .. });
         let targets = [Some(windows::OVERLAY), concerns_settings.then_some(windows::SETTINGS)];
