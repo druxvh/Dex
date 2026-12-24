@@ -1,0 +1,15 @@
+# Skip crate versions published in the last week: malicious or broken releases are
+# usually yanked within days. To take an urgent fix early:
+#   cargo update --config resolver.incompatible-publish-age='"allow"' -p <crate>
+[registry]
+global-min-publish-age = "7 days"
+
+[resolver]
+incompatible-publish-age = "deny"
+
+[env]
+# The same value as `minimumSystemVersion` in tauri.conf.json. Without it, plain cargo and
+# `tauri build` disagree and rebuild WebRTC every time you switch between them.
+MACOSX_DEPLOYMENT_TARGET = "13.0"
+# `cargo test -p dex-core` writes the TypeScript types here.
+TS_RS_EXPORT_DIR = { value = "ui/src/bindings", relative = true }
