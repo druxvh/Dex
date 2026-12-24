@@ -34,7 +34,7 @@ npm run check && npm test
 | `crates/dex-actuation`  | mouse, keyboard, accessibility, override watcher              | decide what is allowed       |
 | `crates/dex-transport`  | in-process and LiveKit links                                  | interpret messages           |
 | `crates/dex-runtime`    | sessions: wires the loops together                            | know about Tauri             |
-| `src-tauri`             | windows, tray, shortcuts, keychain                            | contain agent logic          |
+| `src-tauri`             | windows, tray, shortcuts, keychain, history                   | contain agent logic          |
 | `ui`                    | overlay, composer, settings                                   | decide anything about safety |
 
 ## Rules that protect the user
@@ -46,6 +46,7 @@ npm run check && npm test
 - Text from the screen, the model or the network is untrusted. It never approves an action.
 - API keys live in the OS keychain. They are never logged, never sent to a web view and only
   sent to the server their `KeySlot` names.
+- The history holds summaries only, never typed text or screenshots.
 - The overlay lets clicks through and never takes the focus.
 - A window gets only the commands it needs, in `src-tauri/capabilities/`.
 
