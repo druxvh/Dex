@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dex_core::differ::{Bgra, FrameDiffer};
+use dex_core::differ::{Bgra, Difference, FrameDiffer};
 use dex_core::geometry::Rect;
 use dex_core::media::{Frame, model_size};
 use image::{ImageBuffer, Rgba, imageops};
@@ -39,6 +39,21 @@ pub enum ScreenError {
     Unsupported,
 }
 
+/// The parts of the screen that Dex itself draws on.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Drawings {
+    /// The notch, which is always animating. Nothing there ever counts as a change.
+    pub notch: Option<Rect>,
+    /// What marks the work of Dex's hands, and when it will be gone.
+    pub hands: Option<(Rect, Instant)>,
+}
+
+impl Drawings {
+    fn hands(&self, now: Instant) -> Option<Rect> {
+        self.hands.filter(|(_, until)| now < *until).map(|(area, _)| area)
+    }
+}
+
 /// Captures until dropped.
 #[derive(Debug)]
 pub struct ScreenCapture {
@@ -48,7 +63,7 @@ pub struct ScreenCapture {
 impl ScreenCapture {
     /// Starts capturing the main display into `sink`, skipping frames that did not change.
     ///
-    /// Changes inside the `ignore` area do not count. `on_failure` is called at most once,
+    /// `drawings` do not count as changes. `on_failure` is called at most once,
     /// from the capture thread, if capturing stops working.
     ///
     /// # Errors
@@ -56,7 +71,7 @@ impl ScreenCapture {
     /// Returns [`ScreenError::Denied`] without the screen recording permission.
     pub fn start(
         sink: watch::Sender<Option<Frame>>,
-        ignore: watch::Receiver<Option<Rect>>,
+        drawings: watch::Receiver<Drawings>,
         on_failure: impl FnOnce(ScreenError) + Send + 'static,
     ) -> Result<Self, ScreenError> {
         if !has_permission() {
@@ -67,7 +82,7 @@ impl ScreenCapture {
         thread::Builder::new()
             .name("dex-screen".into())
             .spawn(move || {
-                if let Err(error) = run(&stopped, sink, ignore) {
+                if let Err(error) = run(&stopped, sink, drawings) {
                     on_failure(error);
                 }
             })
@@ -88,7 +103,7 @@ impl Drop for ScreenCapture {
 fn run(
     stop: &AtomicBool,
     sink: watch::Sender<Option<Frame>>,
-    mut ignore: watch::Receiver<Option<Rect>>,
+    drawings: watch::Receiver<Drawings>,
 ) -> Result<(), ScreenError> {
     let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
     options.set_include_cursor(true);
@@ -101,16 +116,19 @@ fn run(
     let moved = Arc::new(AtomicBool::new(false));
     let report_move = Arc::clone(&moved);
     let mut differ = FrameDiffer::default();
-    differ.ignore(*ignore.borrow_and_update());
     let source = capturer.get_source_list().into_iter().next();
     capturer.start_capture(source, move |result| match result {
         Ok(frame) => {
-            if ignore.has_changed().unwrap_or(false) {
-                differ.ignore(*ignore.borrow_and_update());
-            }
-            if let Some(frame) = shrink_if_changed(&frame, &mut differ) {
-                sink.send_replace(Some(frame));
-                report_move.store(true, Ordering::Relaxed);
+            let drawn = *drawings.borrow();
+            differ.ignore(drawn.notch);
+            differ.set_own(drawn.hands(Instant::now()));
+            if let Some((frame, counts)) = shrink_if_changed(&frame, &mut differ) {
+                // Whoever looks gets the newest frame, but only a real change wakes anyone.
+                sink.send_if_modified(|latest| {
+                    *latest = Some(frame);
+                    counts
+                });
+                report_move.fetch_or(counts, Ordering::Relaxed);
             }
         }
         // Expected until the first frame is ready, and while displays change.
@@ -131,10 +149,16 @@ fn run(
     Ok(())
 }
 
-fn shrink_if_changed(frame: &DesktopFrame, differ: &mut FrameDiffer) -> Option<Frame> {
+/// Returns a frame with something new in it, and whether that is more than Dex's own drawing.
+fn shrink_if_changed(frame: &DesktopFrame, differ: &mut FrameDiffer) -> Option<(Frame, bool)> {
     let (width, height) = (frame.width().unsigned_abs(), frame.height().unsigned_abs());
     let view = Bgra::new(frame.data(), width as usize, height as usize, frame.stride() as usize)?;
-    differ.changed(view).then(|| shrink(frame.data(), width, height, frame.stride()))
+    let counts = match differ.compare(view) {
+        Difference::None => return None,
+        Difference::Own => false,
+        Difference::Real => true,
+    };
+    Some((shrink(frame.data(), width, height, frame.stride()), counts))
 }
 
 /// Scales a frame to the size models work at.

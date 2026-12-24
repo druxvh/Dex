@@ -74,6 +74,19 @@ impl Point {
     pub fn to_pixels(self, width: u32, height: u32) -> (i32, i32) {
         (scale(self.x, width), scale(self.y, height))
     }
+
+    /// Converts from pixels (or points) on a display of the given size.
+    ///
+    /// A position on another display becomes the nearest one on this display.
+    #[must_use]
+    pub fn from_pixels((x, y): (i32, i32), width: u32, height: u32) -> Self {
+        Self { x: unscale(x, width), y: unscale(y, height) }
+    }
+}
+
+fn unscale(pixel: i32, size: u32) -> Fraction {
+    let last = f64::from(size.saturating_sub(1)).max(1.0);
+    Fraction((f64::from(pixel) / last).clamp(0.0, 1.0))
 }
 
 fn scale(fraction: Fraction, size: u32) -> i32 {
@@ -96,6 +109,33 @@ pub struct Rect {
     pub height: Fraction,
 }
 
+impl Rect {
+    /// Creates the rectangle between two opposite corners.
+    #[must_use]
+    pub fn between(a: Point, b: Point) -> Self {
+        let span = |a: Fraction, b: Fraction| Fraction((a.0 - b.0).abs());
+        let least = |a: Fraction, b: Fraction| Fraction(a.0.min(b.0));
+        Self {
+            x: least(a.x, b.x),
+            y: least(a.y, b.y),
+            width: span(a.x, b.x),
+            height: span(a.y, b.y),
+        }
+    }
+
+    /// Returns the rectangle with a margin on every side, cut off at the edge of the display.
+    #[must_use]
+    pub fn grown(self, x: f64, y: f64) -> Self {
+        let inside = |value: f64| Fraction(value.clamp(0.0, 1.0));
+        let (left, top) = (self.x.0, self.y.0);
+        let (right, bottom) = (left + self.width.0, top + self.height.0);
+        Self::between(
+            Point { x: inside(left - x), y: inside(top - y) },
+            Point { x: inside(right + x), y: inside(bottom + y) },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -110,7 +150,24 @@ mod tests {
         assert!(serde_json::from_str::<Point>(r#"{"x": 512, "y": 0.5}"#).is_err());
     }
 
+    #[test]
+    fn a_margin_stops_at_the_edge_of_the_display() {
+        let corner = Point::new(0.02, 0.5).unwrap();
+        let grown = Rect::between(corner, corner).grown(0.1, 0.1);
+        assert_eq!((grown.x.get(), grown.y.get()), (0.0, 0.4));
+        assert!((grown.width.get() - 0.12).abs() < 1e-9 && (grown.height.get() - 0.2).abs() < 1e-9);
+    }
+
     proptest! {
+        #[test]
+        fn pixels_survive_the_way_there_and_back(
+            x in 0..5_000_i32, y in 0..3_000_i32,
+        ) {
+            prop_assert_eq!(Point::from_pixels((x, y), 5_000, 3_000).to_pixels(5_000, 3_000), (x, y));
+            // Another display can have any position.
+            let _ = Point::from_pixels((x - 9_000, y + 9_000), 5_000, 3_000);
+        }
+
         #[test]
         fn pixels_always_land_on_the_display(
             x in 0.0..=1.0_f64, y in 0.0..=1.0_f64, w in 1..10_000_u32, h in 1..10_000_u32,

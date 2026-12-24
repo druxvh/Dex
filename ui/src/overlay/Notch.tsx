@@ -108,7 +108,7 @@ export function directionTo({ x, y }: Point, position: Position): Point {
 
 /** Shows one thing at a time, the most urgent first. */
 function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
-  const { asking, problem, pause, lines } = overlay;
+  const { asking, problem, pause, lines, doing } = overlay;
   let content: { key: string; body: ReactNode } | null = null;
   if (asking) {
     content = { key: `question-${asking.id}`, body: <Question record={asking} /> };
@@ -121,8 +121,18 @@ function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
     content = { key: "problem", body };
   } else if (pause) {
     content = { key: "pause", body: <p className="notch-pause">{pause}</p> };
-  } else if (captions && lines.length > 0) {
-    content = { key: "transcript", body: <Transcript lines={lines} /> };
+  } else if (captions && (lines.length > 0 || doing)) {
+    const body = (
+      <>
+        {lines.length > 0 && <Transcript lines={lines} />}
+        {doing && (
+          <p className="notch-doing">
+            <span>{doing}</span>
+          </p>
+        )}
+      </>
+    );
+    content = { key: "transcript", body };
   }
   return (
     // One leaves before the next arrives, so the notch never has to fit both.

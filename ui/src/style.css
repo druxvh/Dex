@@ -250,6 +250,21 @@
     color: rgb(255 255 255 / 0.65);
   }
 
+  .notch-doing {
+    display: flex;
+    justify-content: center;
+    max-width: calc(340px * var(--size));
+    margin-top: calc(7px * var(--size));
+    font-size: calc(12px * var(--size));
+    color: var(--accent);
+  }
+
+  .notch-doing span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .question {
     width: calc(340px * var(--size));
     margin-top: calc(10px * var(--size));
@@ -348,6 +363,84 @@
     box-shadow:
       0 0 0 1px rgb(0 0 0 / 0.35),
       0 0 18px rgb(252 211 77 / 0.6);
+  }
+
+  /* A ring that travels with the real pointer. Its centre is the tip of the arrow. All of it
+     has to be gone 400 ms after the last movement: see `FADE` in dex-runtime/src/lib.rs. */
+  .hand {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    opacity: 0;
+    transition: opacity 0.22s ease-in 0.13s;
+    will-change: transform, opacity;
+  }
+
+  .hand[data-shown="true"] {
+    opacity: 1;
+    transition: opacity 0.08s ease-out;
+  }
+
+  .hand-ring,
+  .hand-ripple {
+    position: absolute;
+    top: -18px;
+    left: -18px;
+    width: 36px;
+    height: 36px;
+    border: 1.5px solid var(--accent);
+    border-radius: 50%;
+  }
+
+  .hand-ring {
+    background: radial-gradient(
+      closest-side,
+      color-mix(in srgb, var(--accent) 6%, transparent) 40%,
+      color-mix(in srgb, var(--accent) 26%, transparent)
+    );
+    box-shadow:
+      0 0 0 1px rgb(0 0 0 / 0.3),
+      0 0 16px color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .hand-ring[data-pressed="true"] {
+    animation: press 0.26s ease-out;
+  }
+
+  .hand-ripple {
+    animation: ripple 0.34s ease-out both;
+  }
+
+  .hand-name {
+    position: absolute;
+    top: 17px;
+    left: 17px;
+    padding: 2px 7px;
+    border-radius: 3px 6px 6px;
+    background: var(--accent);
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.3);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 15px;
+    color: #0b0c0f;
+  }
+
+  .hand-field {
+    position: absolute;
+    border-radius: 6px;
+    box-shadow:
+      0 0 0 1.5px var(--accent),
+      0 0 0 2.5px rgb(0 0 0 / 0.3),
+      0 0 20px color-mix(in srgb, var(--accent) 40%, transparent);
+    opacity: 0;
+    transition: opacity 0.25s ease-in;
+  }
+
+  .hand-field[data-shown="true"] {
+    opacity: 1;
+    transition: opacity 0.1s ease-out;
   }
 
   .composer-field {
@@ -504,7 +597,33 @@
   }
 }
 
+@keyframes press {
+  40% {
+    transform: scale(0.72);
+  }
+}
+
+@keyframes ripple {
+  from {
+    opacity: 0.8;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .hand-ring,
+  .hand-ripple {
+    animation: none;
+  }
+
+  .hand-ripple {
+    opacity: 0;
+  }
+
   .highlight-pulse {
     animation: none;
     opacity: 0;

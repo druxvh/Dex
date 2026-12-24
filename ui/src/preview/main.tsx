@@ -99,6 +99,39 @@ const scenes: Record<string, () => void | Promise<void>> = {
       summary: "Click “Move to Trash”",
       status: { type: "awaiting_approval", reason: "risky_target" },
     }),
+  working: async () => {
+    hear("Search for the invoice from March");
+    send({ type: "state", state: "thinking" });
+    const act = (summary: string) =>
+      send({
+        type: "action",
+        id: 9,
+        action: { type: "clear_overlay" },
+        summary,
+        status: { type: "running" },
+      });
+    const glide = async (from: [number, number], to: [number, number]) => {
+      const point = ([x, y]: [number, number]) => ({ x, y });
+      send({
+        type: "hands",
+        cue: { type: "glide", from: point(from), to: point(to), millis: 320 },
+      });
+      await wait(360);
+      send({ type: "hands", cue: { type: "press" } });
+      send({ type: "hands", cue: { type: "rest" } });
+      await wait(900);
+    };
+    act("Click “Search”");
+    await glide([0.8, 0.8], [0.3, 0.3]);
+    act("Type 13 characters into “Search”");
+    const area = { x: 0.2, y: 0.27, width: 0.24, height: 0.06 };
+    send({ type: "hands", cue: { type: "typing", area } });
+    await wait(1200);
+    send({ type: "hands", cue: { type: "rest" } });
+    act("Click “invoice-march.pdf”");
+    await glide([0.3, 0.3], [0.62, 0.55]);
+    send({ type: "state", state: "idle" });
+  },
   typing: () =>
     send({
       type: "action",

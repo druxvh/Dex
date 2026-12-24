@@ -381,7 +381,7 @@ impl Turn {
                 ActionStatus::Denied { message } => (format!("not allowed: {message}"), true),
                 ActionStatus::Cancelled => ("the user stopped it".into(), true),
                 ActionStatus::Failed { message } => (message, true),
-                ActionStatus::AwaitingApproval { .. } => continue,
+                ActionStatus::AwaitingApproval { .. } | ActionStatus::Running => continue,
             };
         }
         ("the desktop disconnected".into(), true)

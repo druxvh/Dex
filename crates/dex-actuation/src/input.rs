@@ -5,13 +5,14 @@ use std::time::{Duration, Instant};
 
 use device_query::{DeviceQuery, DeviceState, Keycode};
 use dex_core::action::{Action, Key, Modifier, MouseButton};
-use dex_core::geometry::Point;
+use dex_core::event::Cue;
+use dex_core::geometry::{Point, Rect};
 use dex_core::kill::{Generation, KillSwitch, OverrideDetector};
 use dex_core::safety::{Target, is_unchanged};
-use enigo::{Axis, Button, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
+use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse, Settings};
 
-use crate::ActuationError;
-use crate::accessibility;
+use crate::glide::{self, glide};
+use crate::{ActuationError, accessibility};
 
 /// Time for an application to notice the pointer before the button goes down.
 const SETTLE: Duration = Duration::from_millis(40);
@@ -24,6 +25,9 @@ const TYPING_BURST: usize = 8;
 const TYPING_PAUSE: Duration = Duration::from_millis(12);
 /// Most lines one scroll action may cover.
 const MAX_SCROLL: i32 = 50;
+/// Most steps to scroll in. The user can follow it, and stop it halfway.
+const SCROLL_STEPS: i32 = 12;
+const SCROLL_PAUSE: Duration = Duration::from_millis(16);
 
 pub(crate) struct Hands {
     enigo: Enigo,
@@ -32,10 +36,14 @@ pub(crate) struct Hands {
     last_click: Option<Instant>,
     /// Two clicks closer together than this are a double-click.
     double_click: Duration,
+    /// Told what the hands are about to do.
+    on_cue: OnCue,
 }
 
+pub(crate) type OnCue = Box<dyn Fn(Cue) + Send>;
+
 impl Hands {
-    pub(crate) fn new(kill: KillSwitch) -> Result<Self, ActuationError> {
+    pub(crate) fn new(kill: KillSwitch, on_cue: OnCue) -> Result<Self, ActuationError> {
         // Dex explains the permission itself instead of surprising the user with a prompt.
         let settings = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
         let enigo = Enigo::new(&settings).map_err(|error| match error {
@@ -48,6 +56,7 @@ impl Hands {
             kill,
             last_click: None,
             double_click: double_click(),
+            on_cue,
         })
     }
 
@@ -68,6 +77,17 @@ impl Hands {
         approved: Option<&Target>,
         generation: Generation,
     ) -> Result<(), ActuationError> {
+        let result = self.carry_out(action, approved, generation);
+        (self.on_cue)(Cue::Rest);
+        result
+    }
+
+    fn carry_out(
+        &mut self,
+        action: &Action,
+        approved: Option<&Target>,
+        generation: Generation,
+    ) -> Result<(), ActuationError> {
         self.check(generation)?;
         if !action.is_visual() {
             self.wait_for_modifiers()?;
@@ -77,10 +97,10 @@ impl Hands {
             // The overlay draws these.
             Action::Annotate { .. } | Action::ClearOverlay => Ok(()),
             Action::Click { at, button, double } => {
+                let expected = self.move_to(*at, generation)?;
                 if let Some(last) = self.last_click {
                     thread::sleep(self.double_click.saturating_sub(last.elapsed()));
                 }
-                let expected = self.move_to(*at, generation)?;
                 // The pointer may have revealed a button that was not there before, or the
                 // user may have nudged it. The click lands wherever it is now.
                 let (x, y) = self.enigo.location().map_err(refused)?;
@@ -92,6 +112,7 @@ impl Hands {
                     MouseButton::Left => Button::Left,
                     MouseButton::Right => Button::Right,
                 };
+                (self.on_cue)(Cue::Press);
                 for _ in 0..if *double { 2 } else { 1 } {
                     self.check_pointer(expected)?;
                     self.enigo.button(button, Direction::Click).map_err(refused)?;
@@ -107,9 +128,14 @@ impl Hands {
                 self.press(modifiers, *key, generation)
             }
             Action::Scroll { at, lines } => {
-                self.move_to(*at, generation)?;
-                let lines = (*lines).clamp(-MAX_SCROLL, MAX_SCROLL);
-                self.enigo.scroll(lines, Axis::Vertical).map_err(refused)
+                let expected = self.move_to(*at, generation)?;
+                for lines in scroll_steps(*lines) {
+                    self.check_pointer(expected)?;
+                    self.check(generation)?;
+                    self.enigo.scroll(lines, Axis::Vertical).map_err(refused)?;
+                    thread::sleep(SCROLL_PAUSE);
+                }
+                Ok(())
             }
         }
     }
@@ -138,7 +164,18 @@ impl Hands {
         generation: Generation,
     ) -> Result<(i32, i32), ActuationError> {
         let target = self.locate(point);
-        self.enigo.move_mouse(target.0, target.1, Coordinate::Abs).map_err(refused)?;
+        let from = self.enigo.location().map_err(refused)?;
+        let duration = glide::duration(from, target);
+        let (width, height) = self.display();
+        (self.on_cue)(Cue::Glide {
+            from: Point::from_pixels(from, width, height),
+            to: point,
+            millis: u32::try_from(duration.as_millis()).unwrap_or(u32::MAX),
+        });
+        let kill = self.kill.clone();
+        glide(&mut self.enigo, from, target, duration, || {
+            if kill.is_stale(generation) { Err(ActuationError::Cancelled) } else { Ok(()) }
+        })?;
         thread::sleep(SETTLE);
         self.check(generation)?;
         self.check_pointer(target)?;
@@ -166,6 +203,13 @@ impl Hands {
         if !is_unchanged(approved, accessibility::focused().as_ref()) {
             return Err(ActuationError::Changed);
         }
+        let (width, height) = self.display();
+        let area =
+            approved.and_then(|field| field.place.edges).map(|[left, top, right, bottom]| {
+                let corner = |x, y| Point::from_pixels((x, y), width, height);
+                Rect::between(corner(left, top), corner(right, bottom))
+            });
+        (self.on_cue)(Cue::Typing { area });
         for burst in characters.chunks(TYPING_BURST) {
             self.check_pointer(pointer)?;
             // A dialog that opens meanwhile must not get the rest.
@@ -218,6 +262,13 @@ impl Hands {
     }
 }
 
+/// Splits a scroll into steps that look smooth.
+fn scroll_steps(lines: i32) -> impl Iterator<Item = i32> {
+    let lines = lines.clamp(-MAX_SCROLL, MAX_SCROLL);
+    let steps = lines.abs().min(SCROLL_STEPS);
+    (0..steps).map(move |step| lines * (step + 1) / steps - lines * step / steps)
+}
+
 /// Returns how fast the user double-clicks, plus some room.
 fn double_click() -> Duration {
     const DEFAULT: Duration = Duration::from_millis(500);
@@ -247,7 +298,7 @@ const fn is_modifier(key: Keycode) -> bool {
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "used as a `map_err` callback")]
-fn refused(error: enigo::InputError) -> ActuationError {
+pub(crate) fn refused(error: enigo::InputError) -> ActuationError {
     ActuationError::Input(error.to_string())
 }
 
@@ -302,5 +353,19 @@ const fn named_key(key: Key) -> enigo::Key {
         Key::PageUp => enigo::Key::PageUp,
         Key::PageDown => enigo::Key::PageDown,
         Key::Char(c) => enigo::Key::Unicode(c),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrolling_in_steps_covers_exactly_the_distance() {
+        for (lines, expected) in [(0, 0), (1, 1), (-7, -7), (30, 30), (-50, -50), (9_000, 50)] {
+            let steps: Vec<_> = scroll_steps(lines).collect();
+            assert_eq!(steps.iter().sum::<i32>(), expected);
+            assert!(steps.len() <= 12 && !steps.contains(&0), "{steps:?}");
+        }
     }
 }

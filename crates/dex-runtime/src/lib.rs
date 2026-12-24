@@ -11,7 +11,7 @@ mod voice;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dex_actuation::{Desktop, watch_overrides};
 use dex_agent::ServiceError;
@@ -20,7 +20,7 @@ use dex_agent::model::Model;
 use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
-use dex_core::event::{AgentState, ClientMessage, Event};
+use dex_core::event::{AgentState, ClientMessage, Cue, Event};
 use dex_core::geometry::Rect;
 use dex_core::kill::KillSwitch;
 use dex_core::media::Frame;
@@ -29,7 +29,7 @@ use dex_core::settings::{
     Connection, InvalidSettings, KeySlot, Settings, Transcriber, Voice as VoiceSetting,
 };
 use dex_perception::audio::{self, Audio, Heard, Speaker};
-use dex_perception::screen::ScreenCapture;
+use dex_perception::screen::{Drawings, ScreenCapture};
 use dex_transport::livekit::{JoinError, RoomConfig, join_as_desktop};
 use dex_transport::{DesktopEnd, Uplink};
 use secrecy::{ExposeSecret, SecretString};
@@ -48,6 +48,15 @@ use crate::voice::Narrator;
 /// screen changes or the patience runs out.
 const CONTEXT_PAUSE: Duration = Duration::from_millis(120);
 const CONTEXT_PATIENCE: Duration = Duration::from_millis(700);
+
+/// Room around the pointer, as fractions of the screen, for the marks the overlay draws there.
+const MARK: (f64, f64) = (0.06, 0.08);
+/// Room around a field that Dex types into.
+const FIELD_MARK: (f64, f64) = (0.01, 0.015);
+/// How long a mark stays once the hands are still. The overlay is a little faster than that.
+const FADE: Duration = Duration::from_millis(400);
+/// Longer than any action takes.
+const WHILE_BUSY: Duration = Duration::from_secs(60);
 
 /// The user's secrets, read from the OS keychain by the shell.
 pub type Keys = HashMap<KeySlot, SecretString>;
@@ -115,8 +124,8 @@ impl Shared {
 #[derive(Debug, Default)]
 pub struct Engine {
     shared: Arc<Shared>,
-    /// Where the notch is, so that its animation does not count as a screen change.
-    notch: watch::Sender<Option<Rect>>,
+    /// What Dex draws on the screen, so that none of it counts as a change.
+    drawings: Arc<watch::Sender<Drawings>>,
     /// The session the user asked for last. Cancelled once it is over, or not wanted any more
     /// before it even started.
     wanted: Mutex<Option<CancellationToken>>,
@@ -255,7 +264,7 @@ impl Engine {
 
     /// Tells screen capture which part of the screen the notch covers.
     pub fn set_notch(&self, area: Option<Rect>) {
-        self.notch.send_replace(area);
+        self.drawings.send_modify(|drawings| drawings.notch = area);
     }
 
     /// Starts every loop on the desktop's side, and returns the task that ends them.
@@ -353,13 +362,18 @@ impl Engine {
     ) -> Option<ScreenCapture> {
         let later = problems.clone();
         let on_failure = move |error| later.report(&error);
-        ScreenCapture::start(sink.clone(), self.notch.subscribe(), on_failure)
+        ScreenCapture::start(sink.clone(), self.drawings.subscribe(), on_failure)
             .inspect_err(|error| problems.report(error))
             .ok()
     }
 
     fn open_desktop(&self, mode: ControlMode, problems: &Problems) -> Option<Desktop> {
-        match Desktop::open(self.shared.kill.clone()) {
+        let (bus, drawings) = (self.shared.bus.clone(), Arc::clone(&self.drawings));
+        let on_cue = move |cue| {
+            bus.publish(Event::Hands { cue });
+            drawings.send_modify(|drawn| drawn.hands = marked(drawn.hands, cue, Instant::now()));
+        };
+        match Desktop::open(self.shared.kill.clone(), on_cue) {
             Ok(desktop) => Some(desktop),
             // Pointing works without the permission, so there is nothing to complain about.
             Err(_) if mode == ControlMode::Guide => None,
@@ -368,6 +382,20 @@ impl Engine {
                 None
             }
         }
+    }
+}
+
+/// Returns where the overlay marks the work of Dex's hands, and until when.
+fn marked(before: Option<(Rect, Instant)>, cue: Cue, now: Instant) -> Option<(Rect, Instant)> {
+    let busy = now + WHILE_BUSY;
+    match cue {
+        Cue::Glide { to, .. } => Some((Rect::between(to, to).grown(MARK.0, MARK.1), busy)),
+        Cue::Typing { area } => {
+            area.map(|area| (area.grown(FIELD_MARK.0, FIELD_MARK.1), busy)).or(before)
+        }
+        Cue::Press => before,
+        // A shortcut has no mark, and must not bring back an old one.
+        Cue::Rest => before.map(|(area, until)| (area, until.min(now + FADE))),
     }
 }
 
@@ -510,6 +538,21 @@ mod tests {
         assert!(said.contains("scripted demo"), "{said}");
         assert!(states.contains(&AgentState::Thinking) && states.contains(&AgentState::Speaking));
         assert_eq!(actions.len(), 2, "one highlight, then cleared: {actions:?}");
+    }
+
+    #[test]
+    fn a_mark_is_gone_soon_after_the_hands_are_still() {
+        let at = |x, y| dex_core::geometry::Point::new(x, y).unwrap();
+        let start = Instant::now();
+        let glide = Cue::Glide { from: at(0.0, 0.0), to: at(0.5, 0.5), millis: 200 };
+        let marks = marked(None, glide, start);
+        let (area, _) = marks.unwrap();
+        assert!(area.x.get() < 0.5 && area.x.get() + area.width.get() > 0.5);
+
+        let rested = marked(marked(marks, Cue::Press, start), Cue::Rest, start);
+        assert_eq!(rested, Some((area, start + FADE)));
+        // Pressing a shortcut later on draws nothing.
+        assert_eq!(marked(rested, Cue::Rest, start + 2 * FADE), rested);
     }
 
     #[tokio::test(start_paused = true)]

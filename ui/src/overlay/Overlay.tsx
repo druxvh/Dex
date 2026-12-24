@@ -4,6 +4,7 @@ import type { Position } from "../bindings/Position";
 import type { Rect } from "../bindings/Rect";
 import { ipc, onEvent } from "../lib/ipc";
 import { type Look, lookStyle, PLAIN_LOOK } from "../lib/look";
+import { Hands } from "./Hands";
 import { Highlights } from "./Highlights";
 import { initial, reduce } from "./model";
 import { Notch, type Size } from "./Notch";
@@ -68,6 +69,7 @@ export function Overlay() {
   return (
     <main className="fixed inset-0 overflow-hidden" style={lookStyle(look)}>
       <Highlights items={highlights} asking={asking} />
+      {look.appearance.show_hands && <Hands work={overlay.work} />}
       <div
         className="absolute flex"
         style={{ top: inset + GAP, left: SIDE, right: SIDE, justifyContent: JUSTIFY[position] }}

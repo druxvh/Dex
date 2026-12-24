@@ -138,6 +138,7 @@ impl<H: Hands> Gate<H> {
                 approved = true;
             }
         }
+        self.publish(act, summary.to_owned(), ActionStatus::Running);
         Some(match self.hands.perform(act.action.clone(), target, act.generation).await {
             Ok(()) => ActionStatus::Done,
             Err(ActuationError::Changed)
@@ -301,6 +302,14 @@ mod tests {
         rig.click(1).await;
         assert_eq!(rig.result().await, ActionStatus::Done);
         assert_eq!(rig.performed(), 1);
+        let Event::Action(ActionRecord { summary, status, .. }) = rig.events.recv().await.unwrap()
+        else {
+            panic!("the user sees what Dex is doing");
+        };
+        assert_eq!(
+            (summary.as_str(), status),
+            ("Click \u{201c}Bold\u{201d}", ActionStatus::Running)
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -23,6 +23,7 @@ export const PLAIN_LOOK: Look = {
     expressive: true,
     show_name: true,
     show_captions: true,
+    show_hands: true,
     when_idle: "stay",
   },
   can_blur: false,

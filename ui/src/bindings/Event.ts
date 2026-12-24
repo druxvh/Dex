@@ -3,6 +3,7 @@ import type { ActionRecord } from "./ActionRecord";
 import type { AgentState } from "./AgentState";
 import type { Appearance } from "./Appearance";
 import type { Caption } from "./Caption";
+import type { Cue } from "./Cue";
 
 /**
  * Something that happened, for any loop or window that cares.
@@ -15,7 +16,11 @@ active: boolean, } | { "type": "state",
 /**
  * The new state.
  */
-state: AgentState, } | { "type": "caption" } & Caption | { "type": "action" } & ActionRecord | { "type": "waiting", 
+state: AgentState, } | { "type": "caption" } & Caption | { "type": "action" } & ActionRecord | { "type": "hands", 
+/**
+ * What they do.
+ */
+cue: Cue, } | { "type": "waiting", 
 /**
  * Who asked for it.
  */

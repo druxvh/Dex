@@ -253,6 +253,7 @@ pub enum WhenIdle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 #[ts(export)]
+#[expect(clippy::struct_excessive_bools, reason = "independent switches, each one on or off")]
 pub struct Appearance {
     /// What the notch is made of.
     pub background: Background,
@@ -274,6 +275,8 @@ pub struct Appearance {
     pub show_name: bool,
     /// Whether the notch shows what is said. Questions and problems always show.
     pub show_captions: bool,
+    /// Whether the pointer gets a ring while Dex moves it, and a field an outline while it types.
+    pub show_hands: bool,
     /// What happens when nothing is going on.
     pub when_idle: WhenIdle,
 }
@@ -291,6 +294,7 @@ impl Default for Appearance {
             expressive: true,
             show_name: true,
             show_captions: true,
+            show_hands: true,
             when_idle: WhenIdle::default(),
         }
     }

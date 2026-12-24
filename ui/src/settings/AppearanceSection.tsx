@@ -113,6 +113,12 @@ export function AppearanceSection({ appearance, onChange }: Props) {
           onChange={(show_captions) => change({ show_captions })}
         />
         <Toggle
+          title="Pointer ring"
+          hint="Marks the pointer while Dex moves it, and the field it types into."
+          value={appearance.show_hands}
+          onChange={(show_hands) => change({ show_hands })}
+        />
+        <Toggle
           title="Fade when idle"
           hint="Never goes away: it is the sign that Dex can see your screen."
           value={appearance.when_idle === "fade"}

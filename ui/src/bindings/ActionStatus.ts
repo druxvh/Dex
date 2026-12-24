@@ -8,7 +8,7 @@ export type ActionStatus = { "type": "awaiting_approval",
 /**
  * Why the gate asked.
  */
-reason: Reason, } | { "type": "done" } | { "type": "denied", 
+reason: Reason, } | { "type": "running" } | { "type": "done" } | { "type": "denied", 
 /**
  * Explanation for the user and the model.
  */
