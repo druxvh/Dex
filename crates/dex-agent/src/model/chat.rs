@@ -142,7 +142,7 @@ impl Chat {
                     tokio::time::sleep(wait).await;
                 }
                 // Not every model can be told how much to think, and no list of them stays right.
-                Err(ServiceError::Rejected { .. }) if effort.is_some() => {
+                Err(ServiceError::Invalid { .. }) if effort.is_some() => {
                     effort = None;
                     if let Some(request) = request.as_object_mut() {
                         request.remove("reasoning_effort");
@@ -542,6 +542,32 @@ mod tests {
             let result = chat.begin(&[], "hi", &seen()).step(&say).await;
             assert!(result.is_ok(), "{result:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_busy_does_not_change_the_pace() {
+        let server = MockServer::start().await;
+        let quick = || {
+            Mock::given(method("POST")).and(body_partial_json(json!({"reasoning_effort": "low"})))
+        };
+        quick()
+            .respond_with(ResponseTemplate::new(503).set_body_string("overloaded"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        quick()
+            .respond_with(stream(&[
+                json!({"choices": [{"delta": {"content": "Hi."}, "finish_reason": "stop"}]}),
+            ]))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let chat = Chat { effort: Some("low"), ..model(&server) };
+        let (say, _said) = mpsc::channel(8);
+        let busy = chat.begin(&[], "hi", &seen()).step(&say).await;
+        assert!(matches!(busy, Err(ServiceError::Rejected { .. })), "{busy:?}");
+        let result = chat.begin(&[], "hi", &seen()).step(&say).await;
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[test]

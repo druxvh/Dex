@@ -36,6 +36,14 @@ pub enum ServiceError {
         /// Which service.
         service: &'static str,
     },
+    /// The service does not accept something in the request.
+    #[error("{service} returned an error: {detail}")]
+    Invalid {
+        /// Which service.
+        service: &'static str,
+        /// The service's own explanation.
+        detail: String,
+    },
     /// Any other error response.
     #[error("{service} returned an error: {detail}")]
     Rejected {
@@ -111,13 +119,17 @@ impl ServiceError {
                 service,
                 retry_after: retry_after.or_else(|| retry_delay(&json)),
             },
-            _ => {
+            code => {
                 let message = json
                     .pointer("/error/message")
                     .and_then(Value::as_str)
                     .map_or_else(|| body.to_owned(), str::to_owned);
                 let detail = message.chars().take(MAX_DETAIL_CHARS).collect();
-                Self::Rejected { service, detail }
+                if matches!(code, 400 | 422) {
+                    Self::Invalid { service, detail }
+                } else {
+                    Self::Rejected { service, detail }
+                }
             }
         }
     }
