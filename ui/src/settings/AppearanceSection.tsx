@@ -5,7 +5,7 @@ import { ACCENTS, lookStyle } from "../lib/look";
 import { initial, type Overlay } from "../overlay/model";
 import type { Mood } from "../overlay/mood";
 import { Notch } from "../overlay/Notch";
-import { Choices, Section, Toggle } from "./parts";
+import { Card, Row, Section, Segments, Toggle } from "./parts";
 
 type Props = { appearance: Appearance; onChange: (appearance: Appearance) => void };
 
@@ -14,116 +14,121 @@ export function AppearanceSection({ appearance, onChange }: Props) {
   const change = (part: Partial<Appearance>) => onChange({ ...appearance, ...part });
   return (
     <>
-      <div className="sticky top-0 z-10 grid gap-2.5 border-b border-white/8 bg-ink pt-4 pb-3">
+      <div className="showcase">
         <Preview appearance={appearance} />
-        <p className="text-[12px] text-white/50">
-          Changes show here at once, and on your screen when you save.
-        </p>
       </div>
-      <Section title="Background" hint="What the notch and the text field are made of.">
-        <Choices
-          label="Background"
-          value={appearance.background}
-          options={[
-            { value: "black", title: "Black", hint: "Solid, like the camera housing." },
-            { value: "glass", title: "Glass", hint: "Blurs whatever is behind it." },
-          ]}
-          onChange={(background) => change({ background })}
-        />
-        {appearance.background === "glass" && (
-          <label className="flex items-center gap-3 text-[13px]">
-            <span className="font-medium">Darkness of the glass</span>
-            <input
-              type="range"
-              className="flex-1 accent-mint"
-              min={15}
-              max={90}
-              step={5}
-              value={appearance.tint}
-              onChange={(event) => change({ tint: Number(event.target.value) })}
-            />
-            <span className="w-10 text-right tabular-nums text-white/60">{appearance.tint}%</span>
-          </label>
-        )}
+      <Section title="Surface">
+        <Card>
+          <Segments
+            label="Background"
+            value={appearance.background}
+            options={[
+              { value: "black", title: "Black", hint: "Solid, like the camera housing." },
+              { value: "glass", title: "Glass", hint: "Blurs whatever is behind it." },
+            ]}
+            onChange={(background) => change({ background })}
+          />
+          {appearance.background === "glass" && (
+            <label className="row">
+              <span className="row-title flex-1">Darkness of the glass</span>
+              <input
+                type="range"
+                className="range"
+                min={15}
+                max={90}
+                step={5}
+                value={appearance.tint}
+                onChange={(event) => change({ tint: Number(event.target.value) })}
+              />
+              <span className="w-9 text-right tabular-nums">{appearance.tint}%</span>
+            </label>
+          )}
+          <Row title="Accent" hint="For the light, the eyes and everything Dex points at.">
+            <Swatches value={appearance.accent} onChange={(accent) => change({ accent })} />
+          </Row>
+          <Segments
+            label="Light"
+            value={appearance.beam}
+            options={[
+              { value: "glow", title: "Glow", hint: "A line of light that shines around it." },
+              { value: "line", title: "Line", hint: "Only the thin line on the edge." },
+              { value: "off", title: "Off", hint: "No light." },
+            ]}
+            onChange={(beam) => change({ beam })}
+          />
+        </Card>
       </Section>
-      <Section title="Colour and light" hint="For the beam, the eyes and everything Dex points at.">
-        <Swatches value={appearance.accent} onChange={(accent) => change({ accent })} />
-        <Choices
-          label="Beam"
-          value={appearance.beam}
-          options={[
-            { value: "glow", title: "Glow", hint: "A line of light that shines around it." },
-            { value: "line", title: "Line", hint: "Only the thin line on the edge." },
-            { value: "off", title: "Off", hint: "No light." },
-          ]}
-          onChange={(beam) => change({ beam })}
-        />
+      <Section title="Face">
+        <Card>
+          <Segments
+            label="Eyes"
+            value={appearance.eyes}
+            options={[
+              { value: "pill", title: "Pill", hint: "Tall and narrow." },
+              { value: "round", title: "Round", hint: "Two circles." },
+              { value: "block", title: "Block", hint: "Wide, like a small robot." },
+            ]}
+            onChange={(eyes) => change({ eyes })}
+          />
+          <Toggle
+            title="Moods"
+            hint="Gets sleepy, smiles, frowns and looks at what it does."
+            value={appearance.expressive}
+            onChange={(expressive) => change({ expressive })}
+          />
+          <Toggle
+            title="Name"
+            hint="The word dex under the eyes."
+            value={appearance.show_name}
+            onChange={(show_name) => change({ show_name })}
+          />
+        </Card>
       </Section>
-      <Section title="Eyes" hint="Dex’s face.">
-        <Choices
-          label="Eyes"
-          value={appearance.eyes}
-          options={[
-            { value: "pill", title: "Pill", hint: "Tall and narrow." },
-            { value: "round", title: "Round", hint: "Two circles." },
-            { value: "block", title: "Block", hint: "Wide, like a small robot." },
-          ]}
-          onChange={(eyes) => change({ eyes })}
-        />
-        <Toggle
-          title="Moods"
-          hint="Gets sleepy, smiles, frowns and looks at what it does. Off: only blinks and speaks."
-          value={appearance.expressive}
-          onChange={(expressive) => change({ expressive })}
-        />
-      </Section>
-      <Section title="Size and place" hint="The notch always stays at the top of your screen.">
-        <Choices
-          label="Size"
-          value={appearance.size}
-          options={[
-            { value: "small", title: "Small", hint: "Out of the way." },
-            { value: "medium", title: "Medium", hint: "The default." },
-            { value: "large", title: "Large", hint: "Easier to read." },
-          ]}
-          onChange={(size) => change({ size })}
-        />
-        <Choices
-          label="Place"
-          value={appearance.position}
-          options={[
-            { value: "left", title: "Left", hint: "Top left corner." },
-            { value: "center", title: "Centre", hint: "Below the camera." },
-            { value: "right", title: "Right", hint: "Top right corner." },
-          ]}
-          onChange={(position) => change({ position })}
-        />
+      <Section title="Layout">
+        <Card>
+          <Segments
+            label="Size"
+            value={appearance.size}
+            options={[
+              { value: "small", title: "Small", hint: "Out of the way." },
+              { value: "medium", title: "Medium", hint: "The default." },
+              { value: "large", title: "Large", hint: "Easier to read." },
+            ]}
+            onChange={(size) => change({ size })}
+          />
+          <Segments
+            label="Place"
+            value={appearance.position}
+            options={[
+              { value: "left", title: "Left", hint: "Top left corner." },
+              { value: "center", title: "Centre", hint: "Below the camera." },
+              { value: "right", title: "Right", hint: "Top right corner." },
+            ]}
+            onChange={(position) => change({ position })}
+          />
+        </Card>
       </Section>
       <Section title="What it shows" hint="Questions and problems always show.">
-        <Toggle
-          title="Name"
-          hint="The word dex under the eyes."
-          value={appearance.show_name}
-          onChange={(show_name) => change({ show_name })}
-        />
-        <Toggle
-          title="Captions"
-          hint="What you and Dex say, as text."
-          value={appearance.show_captions}
-          onChange={(show_captions) => change({ show_captions })}
-        />
-        <Toggle
-          title="Pointer ring"
-          hint="Marks the pointer while Dex moves it, and the field it types into."
-          value={appearance.show_hands}
-          onChange={(show_hands) => change({ show_hands })}
-        />
-        <Toggle
-          title="Fade when idle"
-          hint="Never goes away: it is the sign that Dex can see your screen."
-          value={appearance.when_idle === "fade"}
-          onChange={(fade) => change({ when_idle: fade ? "fade" : "stay" })}
-        />
+        <Card>
+          <Toggle
+            title="Captions"
+            hint="What you and Dex say, as text."
+            value={appearance.show_captions}
+            onChange={(show_captions) => change({ show_captions })}
+          />
+          <Toggle
+            title="Pointer ring"
+            hint="Marks the pointer while Dex moves it, and the field it types into."
+            value={appearance.show_hands}
+            onChange={(show_hands) => change({ show_hands })}
+          />
+          <Toggle
+            title="Fade when idle"
+            hint="Never goes away: it is the sign that Dex can see your screen."
+            value={appearance.when_idle === "fade"}
+            onChange={(fade) => change({ when_idle: fade ? "fade" : "stay" })}
+          />
+        </Card>
       </Section>
     </>
   );
@@ -131,7 +136,7 @@ export function AppearanceSection({ appearance, onChange }: Props) {
 
 function Swatches({ value, onChange }: { value: Accent; onChange: (accent: Accent) => void }) {
   return (
-    <div role="radiogroup" aria-label="Accent colour" className="flex gap-3">
+    <div role="radiogroup" aria-label="Accent colour" className="flex gap-2">
       {(Object.keys(ACCENTS) as Accent[]).map((accent) => (
         <label
           key={accent}

@@ -2,10 +2,8 @@
 @import "@fontsource/exo-2/latin-300-italic.css";
 
 @theme {
-  --color-ink: #0c0d11;
+  --color-ink: #0a0b0d;
   --color-mint: #8ef3e3;
-  --color-iris: #93a4ff;
-  --color-frost: #f2fffc;
   --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mark: "Exo 2", system-ui, sans-serif;
 }
@@ -17,6 +15,21 @@
     --accent-trail: #93a4ff;
     --size: 1;
     --tint: 45%;
+
+    /* Corners stay tight: 4 px for small marks, 6 for controls, 8 for cards. The notch and the
+       composer have 12 (see RADIUS in Notch.tsx and Composer.tsx). */
+    --corner-s: 4px;
+    --corner-m: 6px;
+    --corner-l: 8px;
+
+    --side: #070809;
+    --card: #111317;
+    --raised: #1b1e24;
+    --line: rgb(255 255 255 / 0.075);
+    --line-strong: rgb(255 255 255 / 0.14);
+    --text: #eceef1;
+    --muted: #8f949e;
+    --warning: #f5c87a;
   }
 
   body {
@@ -33,15 +46,23 @@
 
   .settings {
     background: var(--color-ink);
-    color: #e9ebf0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text);
     color-scheme: dark;
   }
 
+  :focus-visible,
+  label:has(> .sr-only:focus-visible) {
+    outline: 2px solid rgb(142 243 227 / 0.75);
+    outline-offset: 2px;
+  }
+
   kbd {
-    padding: 1px 6px;
-    border: 1px solid rgb(255 255 255 / 0.16);
-    border-radius: 6px;
-    background: rgb(255 255 255 / 0.07);
+    padding: 1px 5px;
+    border: 1px solid rgb(255 255 255 / 0.14);
+    border-radius: var(--corner-s);
+    background: rgb(255 255 255 / 0.06);
     font: 500 11px / 1.4 var(--font-sans);
     color: rgb(255 255 255 / 0.82);
   }
@@ -91,7 +112,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: calc(9px * var(--size)) calc(38px * var(--size)) calc(12px * var(--size));
+    padding: calc(9px * var(--size)) calc(26px * var(--size)) calc(11px * var(--size));
     overflow: hidden;
     border-radius: inherit;
     text-align: center;
@@ -303,8 +324,8 @@
   .typed {
     margin-top: 6px;
     padding: 6px 9px;
-    border-radius: 9px;
-    background: rgb(255 255 255 / 0.08);
+    border-radius: var(--corner-m);
+    background: rgb(255 255 255 / 0.07);
     font:
       calc(12px * var(--size)) / 1.45 ui-monospace,
       monospace;
@@ -316,8 +337,8 @@
 
   .highlight {
     position: absolute;
-    border: 2px solid var(--accent);
-    border-radius: 12px;
+    border: 1.5px solid var(--accent);
+    border-radius: var(--corner-m);
     background: color-mix(in srgb, var(--accent) 7%, transparent);
     box-shadow:
       0 0 0 1px rgb(0 0 0 / 0.35),
@@ -326,8 +347,8 @@
 
   .highlight-pulse {
     position: absolute;
-    inset: -2px;
-    border: 2px solid var(--accent);
+    inset: -1.5px;
+    border: 1.5px solid var(--accent);
     border-radius: inherit;
     animation: pulse-out 1.8s ease-out infinite;
   }
@@ -337,13 +358,15 @@
     top: calc(100% + 8px);
     left: 50%;
     max-width: 280px;
-    padding: 4px 11px;
-    border-radius: 999px;
-    background: rgb(14 16 21 / 0.94);
-    box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+    padding: 4px 9px;
+    border-radius: var(--corner-m);
+    background: rgb(10 11 13 / 0.95);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.1),
+      0 6px 18px rgb(0 0 0 / 0.35);
     font-size: 12.5px;
     font-weight: 500;
-    color: var(--color-frost);
+    color: #fff;
     white-space: nowrap;
     transform: translateX(-50%);
   }
@@ -418,7 +441,7 @@
     top: 17px;
     left: 17px;
     padding: 2px 7px;
-    border-radius: 3px 6px 6px;
+    border-radius: 2px var(--corner-s) var(--corner-s);
     background: var(--accent);
     box-shadow: 0 2px 6px rgb(0 0 0 / 0.3);
     font-size: 11px;
@@ -449,8 +472,8 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    padding: 12px 14px 12px 20px;
-    border-radius: 24px;
+    padding: 12px 12px 12px 16px;
+    border-radius: 12px;
   }
 
   .composer-field input {
@@ -466,123 +489,481 @@
     color: rgb(255 255 255 / 0.42);
   }
 
-  .field {
-    width: 100%;
-    height: 34px;
-    padding: 0 11px;
-    border: 1px solid rgb(255 255 255 / 0.12);
-    border-radius: 9px;
-    background: rgb(255 255 255 / 0.05);
-    font-size: 13px;
-    color: inherit;
+  .brand-eyes {
+    display: inline-flex;
+    gap: 4px;
   }
 
-  .choice {
-    position: relative; /* keeps the hidden radio button inside, or it stretches the page */
+  .brand-eyes::before,
+  .brand-eyes::after {
+    content: "";
+    width: 4px;
+    height: 11px;
+    border-radius: 1.5px;
+    background: linear-gradient(180deg, #fff, color-mix(in srgb, var(--accent) 60%, #fff));
+  }
+
+  .icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /* The settings window. */
+
+  .shell {
+    display: grid;
+    grid-template-columns: 204px 1fr;
+    height: 100vh;
+  }
+
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    padding: 0 12px 14px;
+    border-right: 1px solid var(--line);
+    background: var(--side);
+  }
+
+  /* Room for the buttons that close the window. */
+  .titlebar {
+    height: 48px;
+    margin: 0 -12px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 4px 9px 16px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .nav {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: var(--corner-m);
+    font-weight: 500;
+    color: var(--muted);
+  }
+
+  .nav:hover {
+    color: var(--text);
+  }
+
+  .nav[aria-current] {
+    background: rgb(255 255 255 / 0.075);
+    color: #fff;
+  }
+
+  .status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 9px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .status::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 2px;
+    background: rgb(255 255 255 / 0.24);
+  }
+
+  .status[data-active="true"]::before {
+    background: var(--color-mint);
+    box-shadow: 0 0 8px rgb(142 243 227 / 0.6);
+  }
+
+  .content {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .page-head {
+    padding: 22px 32px 18px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .page-head h1 {
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: -0.015em;
+  }
+
+  .page {
+    flex: 1;
+    min-height: 0;
+    padding: 0 32px 32px;
+    overflow-y: auto;
+  }
+
+  .section {
+    display: grid;
+    gap: 10px;
+    max-width: 640px;
+    margin: 0 auto;
+    padding-top: 24px;
+  }
+
+  .section h2 {
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .hint {
     display: block;
-    padding: 9px 13px;
-    border: 1px solid rgb(255 255 255 / 0.1);
-    border-radius: 11px;
-    background: rgb(255 255 255 / 0.03);
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--muted);
+    text-wrap: pretty;
+  }
+
+  .card {
+    border: 1px solid var(--line);
+    border-radius: var(--corner-l);
+    background: var(--card);
+  }
+
+  .card > * + * {
+    border-top: 1px solid var(--line);
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    min-height: 54px;
+    padding: 9px 14px;
+  }
+
+  .row-title {
+    display: block;
+    font-weight: 500;
+  }
+
+  .fields {
+    display: grid;
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .label {
+    display: grid;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .field {
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--corner-m);
+    background: rgb(0 0 0 / 0.35);
+    font-size: 13px;
+    color: var(--text);
+  }
+
+  .field::placeholder {
+    color: rgb(255 255 255 / 0.3);
   }
 
   .button {
-    height: 34px;
-    padding: 0 14px;
-    border: 1px solid rgb(255 255 255 / 0.12);
-    border-radius: 9px;
-    background: rgb(255 255 255 / 0.08);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 32px;
+    padding: 0 13px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--corner-m);
+    background: var(--raised);
     font-size: 13px;
     font-weight: 500;
     white-space: nowrap;
   }
 
-  .field:focus-visible,
-  .button:focus-visible,
-  .choice:has(:focus-visible) {
-    outline: 2px solid var(--color-mint);
-    outline-offset: 1px;
-  }
-
   .button:disabled {
-    opacity: 0.45;
+    opacity: 0.4;
   }
 
-  .button:hover:not(:disabled) {
+  .button:enabled:hover {
+    background: #252931;
+  }
+
+  .button:enabled:active {
+    transform: translateY(0.5px);
+  }
+
+  .button-primary {
+    border-color: transparent;
+    background: #f1f2f4;
+    color: #0a0b0d;
+  }
+
+  .button-primary:enabled:hover {
+    background: #fff;
+  }
+
+  .button-quiet {
+    border-color: transparent;
+    background: none;
+    color: var(--muted);
+  }
+
+  .choices {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 8px;
+  }
+
+  /* Four go two by two, not three and one. */
+  .choices:has(> :nth-child(4):last-child) {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .choice {
+    position: relative; /* keeps the hidden radio button inside, or it stretches the page */
+    padding: 10px 34px 11px 13px;
+    border: 1px solid var(--line);
+    border-radius: var(--corner-l);
+    background: var(--card);
+  }
+
+  .choice::after {
+    content: "";
+    position: absolute;
+    top: 13px;
+    right: 13px;
+    width: 12px;
+    height: 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--corner-s);
+  }
+
+  .choice:hover {
+    border-color: var(--line-strong);
+  }
+
+  .choice:has(:checked) {
+    border-color: rgb(255 255 255 / 0.42);
+    background: #16191e;
+  }
+
+  .choice:has(:checked)::after {
+    border: 3.5px solid var(--color-mint);
+    background: var(--color-ink);
+  }
+
+  .segments {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: var(--corner-m);
+    background: rgb(0 0 0 / 0.35);
+  }
+
+  .segment {
+    position: relative;
+    padding: 3px 11px;
+    border-radius: var(--corner-s);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 18px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .segment:hover {
+    color: var(--text);
+  }
+
+  .segment:has(:checked) {
+    background: #2a2e36;
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.07),
+      0 1px 2px rgb(0 0 0 / 0.4);
+    color: #fff;
+  }
+
+  .switch {
+    position: relative;
+    flex: none;
+    width: 34px;
+    height: 20px;
+    appearance: none;
+    border-radius: var(--corner-m);
     background: rgb(255 255 255 / 0.14);
   }
 
-  .tab {
-    padding: 5px 12px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 500;
-    color: rgb(255 255 255 / 0.6);
+  .switch::before {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 14px;
+    height: 14px;
+    border-radius: 3.5px;
+    background: #fff;
+    transition: transform 0.16s cubic-bezier(0.3, 0.7, 0.3, 1);
   }
 
-  .tab[aria-selected="true"] {
-    background: rgb(255 255 255 / 0.1);
-    color: #fff;
+  .switch:checked {
+    background: var(--color-mint);
+  }
+
+  .switch:checked::before {
+    background: #07211d;
+    transform: translateX(14px);
+  }
+
+  .range {
+    width: 180px;
+    height: 20px;
+    appearance: none;
+    background: linear-gradient(var(--line-strong) 0 0) center / 100% 2px no-repeat;
+  }
+
+  .range::-webkit-slider-thumb {
+    width: 10px;
+    height: 16px;
+    appearance: none;
+    border-radius: 3px;
+    background: #f1f2f4;
   }
 
   .swatch {
     position: relative;
-    width: 30px;
-    height: 30px;
-    border: 2px solid var(--color-ink);
-    border-radius: 50%;
-    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.16);
+    width: 24px;
+    height: 24px;
+    border-radius: var(--corner-m);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
   }
 
   .swatch:has(:checked) {
-    box-shadow: 0 0 0 2px #fff;
+    box-shadow:
+      0 0 0 2px var(--card),
+      0 0 0 3.5px #fff;
+  }
+
+  /* The preview stays in sight while the page under it scrolls. */
+  .showcase {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: grid;
+    gap: 10px;
+    margin: 0 -32px;
+    padding: 16px 32px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--color-ink);
   }
 
   .stage {
     position: relative;
     display: flex;
-    height: 144px;
+    height: 132px;
     padding: 10px 14px;
     overflow: hidden;
-    border-radius: 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--corner-l);
     background:
-      repeating-linear-gradient(115deg, rgb(255 255 255 / 0.16) 0 2px, transparent 2px 22px),
-      linear-gradient(160deg, #4f74b3, #c5839e 55%, #edc894);
+      radial-gradient(60% 90% at 78% 110%, rgb(86 118 176 / 0.55), transparent),
+      radial-gradient(50% 80% at 18% 0, rgb(150 96 130 / 0.45), transparent),
+      repeating-linear-gradient(90deg, rgb(255 255 255 / 0.04) 0 1px, transparent 1px 32px), #1a1d26;
   }
 
   .chip {
-    padding: 3px 10px;
-    border: 1px solid rgb(255 255 255 / 0.12);
-    border-radius: 999px;
+    padding: 2px 8px;
+    border-radius: var(--corner-s);
     font-size: 12px;
-    color: rgb(255 255 255 / 0.7);
+    color: var(--muted);
+  }
+
+  .chip:hover {
+    color: var(--text);
   }
 
   .chip[aria-pressed="true"] {
-    border-color: rgb(142 243 227 / 0.65);
+    background: rgb(255 255 255 / 0.1);
     color: #fff;
   }
 
-  .tab:focus-visible,
-  .swatch:has(:focus-visible),
-  .chip:focus-visible {
-    outline: 2px solid var(--color-mint);
-    outline-offset: 2px;
+  .allowed {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-mint);
   }
 
-  .button-primary {
-    border-color: transparent;
-    background: var(--color-mint);
-    color: #07211d;
+  .note {
+    padding: 10px 13px;
+    border: 1px solid rgb(245 200 122 / 0.22);
+    border-radius: var(--corner-l);
+    background: rgb(245 200 122 / 0.05);
+    font-size: 12px;
+    color: rgb(245 222 184 / 0.86);
   }
 
-  .button-primary:hover:not(:disabled) {
-    background: #b3f8ed;
+  .problem {
+    font-size: 12px;
+    color: var(--warning);
   }
 
-  .choice:has(:checked) {
-    border-color: rgb(142 243 227 / 0.65);
-    background: rgb(142 243 227 / 0.08);
+  .empty {
+    padding: 28px;
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--corner-l);
+    text-align: center;
+    color: var(--muted);
+  }
+
+  .log li {
+    display: flex;
+    gap: 16px;
+    padding: 8px 14px;
+  }
+
+  .log li[data-quiet="true"] {
+    color: var(--muted);
+  }
+
+  .log time {
+    font-size: 12px;
+    line-height: 19px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .save-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 32px;
+    border-top: 1px solid var(--line);
+    background: var(--side);
   }
 }
 

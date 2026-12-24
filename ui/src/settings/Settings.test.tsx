@@ -64,6 +64,9 @@ afterEach(async () => {
   clearMocks();
 });
 
+const open = async (page: string) =>
+  fireEvent.click(await screen.findByRole("button", { name: page }));
+
 it("notices a permission that is allowed while the window stays in the background", async () => {
   render(<Settings />);
   expect(await screen.findAllByText("Allowed")).toHaveLength(1);
@@ -73,7 +76,7 @@ it("notices a permission that is allowed while the window stays in the backgroun
 
 it("does not load the history again while it waits for a permission", async () => {
   render(<Settings />);
-  fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+  await open("History");
   await screen.findByText(/Click “Send”/);
   const asked = (name: string) => calls.filter(([command]) => command === name).length;
   await waitFor(() => expect(asked("load_settings")).toBeGreaterThan(1), { timeout: 4_000 });
@@ -95,6 +98,7 @@ it("explains what full control means, and saves it", async () => {
 
 it("warns about Gemini models that Dex cannot use", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^Google/ }));
   const model = screen.getByLabelText("Model");
   fireEvent.change(model, { target: { value: "gemini-3.8-live" } });
@@ -105,6 +109,7 @@ it("warns about Gemini models that Dex cannot use", async () => {
 
 it("stores a key without keeping it in the page", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^OpenAI/ }));
   const field = screen.getByLabelText("API key");
   fireEvent.change(field, { target: { value: "test-value" } });
@@ -117,6 +122,7 @@ it("stores a key without keeping it in the page", async () => {
 
 it("asks for one key per server, and never carries a typed one over", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^Other/ }));
   expect(screen.queryByText("Save key")).toBeNull();
   const address = screen.getByLabelText("Server address");
@@ -127,6 +133,7 @@ it("asks for one key per server, and never carries a typed one over", async () =
   expect(key().value).toBe("");
 
   fireEvent.change(address, { target: { value: "https://api.groq.com/openai/v1" } });
+  await open("Voice");
   fireEvent.click(screen.getByRole("radio", { name: /^Listen/ }));
   fireEvent.click(screen.getByRole("radio", { name: /^Server voice/ }));
   expect(screen.getAllByText("Save key")).toHaveLength(2); // the model's, and OpenAI's for both
@@ -139,6 +146,7 @@ it("asks for one key per server, and never carries a typed one over", async () =
 
 it("keeps what was entered while looking at another option", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^OpenAI/ }));
   fireEvent.change(screen.getByLabelText("Model"), { target: { value: "model-b" } });
   fireEvent.click(screen.getByRole("radio", { name: /^Google/ }));
@@ -149,6 +157,7 @@ it("keeps what was entered while looking at another option", async () => {
 
 it("saves the chosen model before starting", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^Anthropic/ }));
   fireEvent.click(screen.getByText("Load models"));
   await screen.findByText("2 models available.");
@@ -165,8 +174,9 @@ it("saves the chosen model before starting", async () => {
 
 it("previews a new look and saves it", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^OpenAI/ }));
-  fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
+  await open("Appearance");
   fireEvent.click(screen.getByRole("radio", { name: /^Glass/ }));
   fireEvent.click(screen.getByRole("radio", { name: "rose" }));
   fireEvent.click(screen.getByRole("button", { name: "Asleep" }));
@@ -174,7 +184,7 @@ it("previews a new look and saves it", async () => {
   expect(document.querySelector("[data-mood]")?.getAttribute("data-mood")).toBe("asleep");
   expect(calls.some(([command]) => command === "set_glass")).toBe(false); // only a preview
 
-  fireEvent.click(screen.getByRole("tab", { name: "General" }));
+  await open("Model");
   expect(screen.getByRole<HTMLInputElement>("radio", { name: /^OpenAI/ }).checked).toBe(true);
   fireEvent.click(screen.getByRole("radio", { name: /^Demo/ }));
   fireEvent.click(screen.getByText("Save"));
@@ -189,7 +199,7 @@ it("previews a new look and saves it", async () => {
 
 it("shows the history and clears it", async () => {
   render(<Settings />);
-  fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+  await open("History");
   await screen.findByText("Click “Send” (you allowed it)");
   fireEvent.click(screen.getByText("Clear history"));
   await screen.findByText("Nothing yet.");

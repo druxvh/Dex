@@ -3,26 +3,32 @@ import type { Settings as Saved } from "../bindings/Settings";
 import { ipc, onEvent, type SettingsView } from "../lib/ipc";
 import { AppearanceSection } from "./AppearanceSection";
 import { HistorySection } from "./HistorySection";
+import { Icon, type IconName } from "./Icon";
 import { ModelSection } from "./ModelSection";
-import { Choices, Field, KeyField, Problem, Section, useKept } from "./parts";
+import { Card, Choices, Field, KeyField, Problem, Row, Section, useKept } from "./parts";
 import { VoiceSection } from "./VoiceSection";
 
-const TABS = ["General", "Appearance", "History"] as const;
-type Tab = (typeof TABS)[number];
+const PAGES = {
+  General: { icon: "general", about: "What Dex may do, and where it thinks." },
+  Model: { icon: "model", about: "Who answers when you ask for something." },
+  Voice: { icon: "voice", about: "How Dex hears you and talks back." },
+  Appearance: { icon: "appearance", about: "How Dex looks on your screen." },
+  History: { icon: "history", about: "What Dex did on this computer." },
+} satisfies Record<string, { icon: IconName; about: string }>;
+type Page = keyof typeof PAGES;
 
 /** The settings window. */
 export function Settings() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<Saved | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("General");
-  const swapConnection = useKept<Saved["connection"]>();
+  const [page, setPage] = useState<Page>("General");
 
   const refresh = useCallback(
     () =>
       ipc.loadSettings().then(
         (loaded) => {
-          // Tabs load again when this changes, so keep it as long as nothing did.
+          // Pages load again when this changes, so keep it as long as nothing did.
           setView((current) =>
             JSON.stringify(current) === JSON.stringify(loaded) ? current : loaded,
           );
@@ -58,7 +64,14 @@ export function Settings() {
     return () => clearInterval(timer);
   }, [isMissing, refresh]);
 
-  if (!view || !draft) return problem && <Problem>{problem}</Problem>;
+  if (!view || !draft)
+    return (
+      problem && (
+        <div className="p-6 pt-14">
+          <Problem>{problem}</Problem>
+        </div>
+      )
+    );
 
   const change = (part: Partial<Saved>) => setDraft({ ...draft, ...part });
   const changed = JSON.stringify(draft) !== JSON.stringify(view.settings);
@@ -81,125 +94,207 @@ export function Settings() {
   };
 
   return (
-    <div className="flex h-screen flex-col">
-      <div role="tablist" className="flex justify-center gap-1 border-b border-white/8 py-2.5">
-        {TABS.map((name) => (
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="titlebar" data-tauri-drag-region />
+        <p className="brand">
+          <span className="brand-eyes" aria-hidden="true" />
+          Dex
+        </p>
+        <nav className="grid gap-0.5">
+          {(Object.keys(PAGES) as Page[]).map((name) => (
+            <button
+              key={name}
+              type="button"
+              className="nav"
+              aria-current={page === name ? "page" : undefined}
+              onClick={() => setPage(name)}
+            >
+              <Icon name={PAGES[name].icon} />
+              {name}
+            </button>
+          ))}
+        </nav>
+        <div className="mt-auto grid gap-2.5">
+          <p className="status" data-active={view.active}>
+            {view.active ? "Running" : "Not running"}
+          </p>
           <button
-            key={name}
             type="button"
-            role="tab"
-            className="tab"
-            aria-selected={tab === name}
-            onClick={() => setTab(name)}
+            className={view.active ? "button" : "button button-primary"}
+            onClick={() => void toggle()}
           >
-            {name}
+            {view.active ? "Stop Dex" : "Start Dex"}
           </button>
-        ))}
-      </div>
-      {tab === "Appearance" && (
-        <main className="flex-1 overflow-y-auto px-7">
-          <AppearanceSection
-            appearance={draft.appearance}
-            onChange={(appearance) => change({ appearance })}
-          />
-        </main>
-      )}
-      {tab === "History" && (
-        <main className="flex-1 overflow-y-auto px-7">
-          <HistorySection
-            keep={draft.history}
-            version={view}
-            onChange={(history) => change({ history })}
-          />
-        </main>
-      )}
-      {/* Stays, so that a key that was typed but not saved is not lost. */}
-      <main className="flex-1 overflow-y-auto px-7" hidden={tab !== "General"}>
-        <Section
-          title="Permissions"
-          hint="After an update, macOS may show Dex as switched on but still block it. The button asks it again."
-        >
-          <Permission
-            title="Screen Recording"
-            hint="Lets Dex see what you are talking about. Reopen Dex after you allow it."
-            allowed={view.screen_allowed}
-            onOpen={() => ipc.openPermission("screen")}
-          />
-          <Permission
-            title="Accessibility"
-            hint="Lets Dex click and type, and lets Esc Esc stop it."
-            allowed={view.control_allowed}
-            onOpen={() => ipc.openPermission("control")}
-          />
-        </Section>
-        <ModelSection choice={draft.model} onChange={(model) => change({ model })} />
-        <VoiceSection settings={draft} onChange={change} />
-        <Section
-          title="Control"
-          hint="Press Esc twice to stop Dex at once. Moving the mouse while it acts does the same."
-        >
-          <Choices
-            label="Control"
-            value={draft.control}
-            options={[
-              {
-                value: "guide",
-                title: "Guide",
-                hint: "Dex only points. It never clicks or types.",
-              },
-              { value: "guarded", title: "Guarded", hint: "Asks before anything hard to undo." },
-              { value: "ask_always", title: "Ask always", hint: "Asks before every action." },
-              {
-                value: "full_control",
-                title: "Full control",
-                hint: "Clicks, types and sends without asking.",
-              },
-            ]}
-            onChange={(control) => change({ control })}
-          />
-          {draft.control === "full_control" && (
-            <p className="text-[12px] text-white/60">
-              Dex can delete, send and buy things, and a web page or email could trick it into that.
-              Keep an eye on it. It still never types passwords, and asks before it changes its own
-              settings.
-            </p>
-          )}
-        </Section>
-        <Section
-          title="Connection"
-          hint="Dex can think inside this app, or on another machine over WebRTC."
-        >
-          <Choices
-            label="Connection"
-            value={draft.connection.type}
-            options={[
-              { value: "local", title: "This computer", hint: "Calls the model directly." },
-              { value: "livekit", title: "LiveKit room", hint: "For a separate dex-worker." },
-            ]}
-            onChange={(type) => {
-              const { connection } = draft;
-              const empty = type === "local" ? { type } : { type, url: "", room: "dex" };
-              change({ connection: swapConnection(connection.type, connection, type, empty) });
-            }}
-          />
-          {draft.connection.type === "livekit" && (
-            <LivekitFields
-              connection={draft.connection}
-              onChange={(connection) => change({ connection })}
+        </div>
+      </aside>
+      <div className="content">
+        <header className="page-head" data-tauri-drag-region>
+          <h1 data-tauri-drag-region>{page}</h1>
+          <p className="hint" data-tauri-drag-region>
+            {PAGES[page].about}
+          </p>
+        </header>
+        {page === "Appearance" && (
+          <main className="page">
+            <AppearanceSection
+              appearance={draft.appearance}
+              onChange={(appearance) => change({ appearance })}
             />
-          )}
-        </Section>
-      </main>
-      <footer className="flex items-center gap-3 border-t border-white/8 px-7 py-3.5">
-        <div className="flex-1">{problem && <Problem>{problem}</Problem>}</div>
-        <button type="button" className="button" disabled={!changed} onClick={() => void save()}>
-          Save
-        </button>
-        <button type="button" className="button button-primary" onClick={() => void toggle()}>
-          {view.active ? "Stop Dex" : "Start Dex"}
-        </button>
-      </footer>
+          </main>
+        )}
+        {page === "History" && (
+          <main className="page">
+            <HistorySection
+              keep={draft.history}
+              version={view}
+              onChange={(history) => change({ history })}
+            />
+          </main>
+        )}
+        {/* These stay, so that a key that was typed but not saved is not lost. */}
+        <main className="page" hidden={page !== "Model"}>
+          <ModelSection choice={draft.model} onChange={(model) => change({ model })} />
+        </main>
+        <main className="page" hidden={page !== "Voice"}>
+          <VoiceSection settings={draft} onChange={change} />
+        </main>
+        <main className="page" hidden={page !== "General"}>
+          <General view={view} draft={draft} onChange={change} />
+        </main>
+        {(changed || problem) && (
+          <footer className="save-bar">
+            <div className="min-w-0 flex-1">
+              {problem ? <Problem>{problem}</Problem> : <p className="hint">Unsaved changes</p>}
+            </div>
+            {changed && (
+              <>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={() => {
+                    setDraft(view.settings);
+                    setProblem(null);
+                  }}
+                >
+                  Discard
+                </button>
+                <button type="button" className="button button-primary" onClick={() => void save()}>
+                  Save
+                </button>
+              </>
+            )}
+          </footer>
+        )}
+      </div>
     </div>
+  );
+}
+
+type GeneralProps = {
+  view: SettingsView;
+  draft: Saved;
+  onChange: (part: Partial<Saved>) => void;
+};
+
+function General({ view, draft, onChange }: GeneralProps) {
+  const swapConnection = useKept<Saved["connection"]>();
+  const { connection } = draft;
+  return (
+    <>
+      <Section
+        title="Permissions"
+        hint="After an update, macOS may show Dex as switched on but still block it. The button asks it again."
+      >
+        <Permissions view={view} />
+      </Section>
+      <Section
+        title="Control"
+        hint="Press Esc twice to stop Dex at once. Moving the mouse while it acts does the same."
+      >
+        <ControlChoices value={draft.control} onChange={(control) => onChange({ control })} />
+      </Section>
+      <Section
+        title="Connection"
+        hint="Dex can think inside this app, or on another machine over WebRTC."
+      >
+        <Choices
+          label="Connection"
+          value={connection.type}
+          options={[
+            { value: "local", title: "This computer", hint: "Calls the model directly." },
+            { value: "livekit", title: "LiveKit room", hint: "For a separate dex-worker." },
+          ]}
+          onChange={(type) => {
+            const empty = type === "local" ? { type } : { type, url: "", room: "dex" };
+            onChange({ connection: swapConnection(connection.type, connection, type, empty) });
+          }}
+        />
+        {connection.type === "livekit" && (
+          <Card>
+            <div className="fields">
+              <LivekitFields
+                connection={connection}
+                onChange={(connection) => onChange({ connection })}
+              />
+            </div>
+          </Card>
+        )}
+      </Section>
+    </>
+  );
+}
+
+/** What macOS has to allow, and whether it does. */
+export function Permissions({ view }: { view: SettingsView }) {
+  return (
+    <Card>
+      <Permission
+        title="Screen Recording"
+        hint="Lets Dex see what you are talking about. Reopen Dex after you allow it."
+        allowed={view.screen_allowed}
+        onOpen={() => ipc.openPermission("screen")}
+      />
+      <Permission
+        title="Accessibility"
+        hint="Lets Dex click and type, and lets Esc Esc stop it."
+        allowed={view.control_allowed}
+        onOpen={() => ipc.openPermission("control")}
+      />
+    </Card>
+  );
+}
+
+/** How much Dex may do without asking. */
+export function ControlChoices(props: {
+  value: Saved["control"];
+  onChange: (value: Saved["control"]) => void;
+}) {
+  return (
+    <>
+      <Choices
+        label="Control"
+        value={props.value}
+        options={[
+          { value: "guide", title: "Guide", hint: "Dex only points. It never clicks or types." },
+          { value: "guarded", title: "Guarded", hint: "Asks before anything hard to undo." },
+          { value: "ask_always", title: "Ask always", hint: "Asks before every action." },
+          {
+            value: "full_control",
+            title: "Full control",
+            hint: "Clicks, types and sends without asking.",
+          },
+        ]}
+        onChange={props.onChange}
+      />
+      {props.value === "full_control" && (
+        <p className="note">
+          Dex can delete, send and buy things, and a web page or email could trick it into that.
+          Keep an eye on it. It still never types passwords, and asks before it changes its own
+          settings.
+        </p>
+      )}
+    </>
   );
 }
 
@@ -235,13 +330,12 @@ function Permission(props: {
   onOpen: () => Promise<void>;
 }) {
   return (
-    <div className="flex items-center gap-3 text-[13px]">
-      <div className="flex-1">
-        <p className="font-medium">{props.title}</p>
-        <p className="text-[12px] text-white/50">{props.hint}</p>
-      </div>
+    <Row title={props.title} hint={props.hint}>
       {props.allowed ? (
-        <span className="text-mint">Allowed</span>
+        <span className="allowed">
+          <Icon name="check" />
+          Allowed
+        </span>
       ) : (
         <button
           type="button"
@@ -251,6 +345,6 @@ function Permission(props: {
           Open System Settings
         </button>
       )}
-    </div>
+    </Row>
   );
 }

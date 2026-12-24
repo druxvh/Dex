@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Retention } from "../bindings/Retention";
 import { type HistoryEntry, ipc } from "../lib/ipc";
-import { Choices, Problem, Section } from "./parts";
+import { Card, Problem, Section, Segments } from "./parts";
 
 const EVENTS: Partial<Record<HistoryEntry["kind"], string>> = {
   started: "Dex started",
@@ -48,30 +48,33 @@ export function HistorySection({ keep, version, onChange }: Props) {
         title="Keep a history"
         hint="Stays on this computer. It names what Dex clicked, but never holds what it typed."
       >
-        <Choices
-          label="Keep a history"
-          value={keep}
-          options={[
-            { value: "month", title: "30 days", hint: "Older entries are deleted." },
-            { value: "week", title: "7 days", hint: "Older entries are deleted." },
-            { value: "off", title: "Off", hint: "Deletes it when you save, and keeps no new one." },
-          ]}
-          onChange={onChange}
-        />
+        <Card>
+          <Segments
+            label="Keep it for"
+            value={keep}
+            options={[
+              { value: "month", title: "30 days", hint: "Older entries are deleted." },
+              { value: "week", title: "7 days", hint: "Older entries are deleted." },
+              { value: "off", title: "Off", hint: "Saving deletes it, and nothing new is kept." },
+            ]}
+            onChange={onChange}
+          />
+        </Card>
       </Section>
       <Section title="What Dex did" hint="The latest 200 entries, newest first.">
         {problem && <Problem>{problem}</Problem>}
         {entries.length === 0 ? (
-          <p className="text-[13px] text-white/50">Nothing yet.</p>
+          <p className="empty">Nothing yet.</p>
         ) : (
           <>
-            <ul className="grid gap-2 text-[13px]">
+            <ul className="card log">
               {entries.map((entry) => (
-                <li key={entry.id} className="flex gap-3">
-                  <time
-                    className="w-32 shrink-0 text-white/45 tabular-nums"
-                    dateTime={new Date(entry.at).toISOString()}
-                  >
+                <li key={entry.id} data-quiet={entry.kind in EVENTS}>
+                  <span className="min-w-0 flex-1">
+                    {describe(entry)}
+                    {entry.detail && <span className="hint">{entry.detail}</span>}
+                  </span>
+                  <time dateTime={new Date(entry.at).toISOString()}>
                     {new Date(entry.at).toLocaleString(undefined, {
                       month: "short",
                       day: "numeric",
@@ -79,12 +82,6 @@ export function HistorySection({ keep, version, onChange }: Props) {
                       minute: "2-digit",
                     })}
                   </time>
-                  <span className={entry.kind in EVENTS ? "text-white/55" : ""}>
-                    {describe(entry)}
-                    {entry.detail && (
-                      <span className="block text-[12px] text-white/50">{entry.detail}</span>
-                    )}
-                  </span>
                 </li>
               ))}
             </ul>

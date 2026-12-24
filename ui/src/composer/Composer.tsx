@@ -3,15 +3,15 @@ import { useGlass } from "../lib/glass";
 import { ipc } from "../lib/ipc";
 import { type Look, lookStyle, PLAIN_LOOK } from "../lib/look";
 
-const RADIUS = 24;
+const RADIUS = 12;
 
 /** A text field for when speaking is not an option. */
 export function Composer() {
   const field = useRef<HTMLInputElement>(null);
-  const pill = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const [look, setLook] = useState<Look>(PLAIN_LOOK);
   const { background } = look.appearance;
-  useGlass(pill, RADIUS, look.can_blur && background === "glass");
+  useGlass(panel, RADIUS, look.can_blur && background === "glass");
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -43,7 +43,8 @@ export function Composer() {
       className="flex h-screen flex-col items-center px-[24px] pt-[16px]"
       style={lookStyle(look)}
     >
-      <div ref={pill} className="composer-field" data-background={background}>
+      <div ref={panel} className="composer-field" data-background={background}>
+        <span className="brand-eyes" aria-hidden="true" />
         <input
           ref={field}
           value={text}
@@ -59,7 +60,7 @@ export function Composer() {
         <kbd>⏎</kbd>
       </div>
       {problem && (
-        <p role="alert" className="mt-2 text-xs text-amber-300">
+        <p role="alert" className="problem mt-2">
           {problem}
         </p>
       )}
