@@ -10,6 +10,7 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, Manager as _, State, WebviewWindow};
+use tracing::warn;
 
 use crate::glass::{self, Pane};
 use crate::history::Entry;
@@ -221,15 +222,62 @@ pub(crate) async fn list_models(dex: State<'_, Dex>, choice: ModelChoice) -> Res
 }
 
 /// A macOS privacy permission.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Permission {
     Screen,
     Control,
 }
 
+impl Permission {
+    fn is_granted(self) -> bool {
+        match self {
+            Self::Screen => dex_runtime::permissions::can_see_screen(),
+            Self::Control => dex_runtime::permissions::can_control(),
+        }
+    }
+
+    /// Clears an answer that does not let Dex in, the first time this is called.
+    ///
+    /// Once is enough. Screen Recording can stay "not allowed" until Dex is reopened, and doing
+    /// this again would take back what the user just allowed.
+    pub(crate) async fn renew(self, app: &AppHandle) {
+        let dex = app.state::<Dex>();
+        let is_first = dex.renewed.lock().unwrap_or_else(PoisonError::into_inner).insert(self);
+        if is_first && !self.is_granted() {
+            self.forget(&app.config().identifier).await;
+        }
+    }
+
+    /// Makes macOS forget its answer for Dex.
+    ///
+    /// The answer is tied to the signature of one build. After an update without a certificate
+    /// it no longer applies, although System Settings still shows it as switched on.
+    async fn forget(self, identifier: &str) {
+        // During development macOS asks on behalf of the terminal, and the entry belongs to an
+        // installed Dex.
+        if !cfg!(target_os = "macos") || tauri::is_dev() {
+            return;
+        }
+        let service = match self {
+            Self::Screen => "ScreenCapture",
+            Self::Control => "Accessibility",
+        };
+        let reset = tokio::process::Command::new("/usr/bin/tccutil")
+            .args(["reset", service, identifier])
+            .output()
+            .await;
+        match reset {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => warn!(status = %output.status, service, "could not renew a permission"),
+            Err(error) => warn!(%error, service, "could not renew a permission"),
+        }
+    }
+}
+
 #[tauri::command]
-pub(crate) async fn open_permission(permission: Permission) -> Result<()> {
+pub(crate) async fn open_permission(app: AppHandle, permission: Permission) -> Result<()> {
+    permission.renew(&app).await;
     // The system only shows its own prompt once, so also open the right page.
     let page = match permission {
         Permission::Screen => {
