@@ -71,16 +71,23 @@ end of the session for any reason.
 **The gate** (`dex_core::safety::evaluate`) is a pure function of the action, the control under
 it and the mode the user chose:
 
-|                                                               | Guide | Guarded (default) | Ask always |
-| ------------------------------------------------------------- | ----- | ----------------- | ---------- |
-| Point, highlight                                              | yes   | yes               | yes        |
-| Ordinary clicks, typing, scrolling                            | no    | yes               | asks       |
-| Delete, send, pay, install, close and the like                | no    | asks              | asks       |
-| Unknown target, Dex's own windows                             | no    | asks              | asks       |
-| Double-clicks, except to select a word                        | no    | asks              | asks       |
-| Typing where there is no text field                           | no    | asks              | asks       |
-| Text that contains a line break, long text, unusual shortcuts | no    | asks              | asks       |
-| Typing into a password field                                  | no    | never             | never      |
+|                                                               | Guide | Guarded (default) | Ask always | Full control |
+| ------------------------------------------------------------- | ----- | ----------------- | ---------- | ------------ |
+| Point, highlight                                              | yes   | yes               | yes        | yes          |
+| Ordinary clicks, typing, scrolling                            | no    | yes               | asks       | yes          |
+| Delete, send, pay, install, close and the like                | no    | asks              | asks       | yes          |
+| Unknown target                                                | no    | asks              | asks       | yes          |
+| Dex's own windows                                             | no    | asks              | asks       | asks         |
+| Double-clicks, except to select a word                        | no    | asks              | asks       | yes          |
+| Typing where there is no text field                           | no    | asks              | asks       | yes          |
+| Text that contains a line break, long text, unusual shortcuts | no    | asks              | asks       | yes          |
+| Typing into a password field, or pasting with a shortcut      | no    | never             | never      | never        |
+
+**Full control** has no protection against text on the screen that talks the model into
+something. What is left are the last two exceptions, the kill switch and the history.
+
+Where an application does not say what has the focus, macOS still tells whether some password
+field is reading the keyboard. If so, Dex does not type.
 
 Pasting asks, whether by shortcut or by clicking Paste, because the clipboard can hold what the
 checks on typing would catch.
@@ -92,6 +99,12 @@ been on screen for 0.6 seconds, so the answer to one question never approves the
 and place. Dex looks it up again after a yes, and once more with the pointer in position, because
 hovering can reveal a button that was not there before. While typing, it checks before every few
 characters that the focus is still on the same element. If anything differs, it stops.
+A click that needed no approval may look again, up to three times, and each look goes through the
+gate.
+
+Dex's own windows are the exception: an approval covers the window, not one element in it. Dex may
+not look inside. macOS answers questions about an app's own windows on the thread that asks, and
+WebKit ends the app if that is not the main thread. `accessibility.rs` refuses all of them.
 
 Known limits:
 
@@ -100,6 +113,7 @@ Known limits:
   should choose **Ask always**.
 - Where an application reports nothing, there is nothing to compare. Dex says that it can't tell
   what an action would change, and asks each time.
+- In **Full control**, clicking Paste in a menu is not recognised as entering a password.
 - A terminal is a text field, so a program in it that reads single keys gets them unasked.
 
 ## Keys and settings
@@ -114,6 +128,22 @@ have to be encrypted or on this computer, and redirects are not followed.
 
 OpenAI, Gemini and compatible servers share one adapter for the Chat Completions protocol.
 Claude uses Anthropic's own SDK.
+
+Gemini gets and gives positions in thousandths of the screen, because it is trained on those. The
+others use pixels of the screenshot. When a server asks for a pause, as free plans do every few
+requests, the adapter waits for up to 90 seconds per step.
+
+## Permissions
+
+macOS ties a permission to the signature of the app. Without a certificate every build counts as
+another app, and System Settings goes on showing the switch of the old one. The button in Settings
+therefore clears Dex's own entry before it asks, and so does the first session for Screen
+Recording. This happens once per run and only while Dex is not allowed. Accessibility works at
+once, also in a running session; Screen Recording may need Dex to be reopened.
+
+`scripts/setup-signing.sh` creates a certificate for local builds, and `npm run app:build` uses it
+if it is there. Its private key stays in the login keychain. Any program of that user can have
+`codesign` sign with it, and so pass for Dex. Releases need a certificate from Apple.
 
 ## History
 

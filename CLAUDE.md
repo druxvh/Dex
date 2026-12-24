@@ -9,7 +9,9 @@ Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing how the parts 
 ```bash
 npm ci                      # once
 scripts/setup-skills.sh     # once: installs the pinned skills into .claude/
+scripts/setup-signing.sh    # once: a certificate, so that builds keep their macOS permissions
 npm run app                 # the app, with hot reload
+npm run app:build           # the app to install
 npm run dev                 # UI only, open http://localhost:1420/preview.html
 ```
 

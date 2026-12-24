@@ -107,7 +107,7 @@ impl Desktop {
                 let (x, y) = hands.locate(at);
                 accessibility::element_at(x, y)
             }
-            Action::Type { .. } | Action::Hotkey { .. } => accessibility::focus()?.target(),
+            Action::Type { .. } | Action::Hotkey { .. } => accessibility::focused(),
             _ => None,
         })
         .await

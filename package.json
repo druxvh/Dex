@@ -8,7 +8,7 @@
   },
   "scripts": {
     "app": "tauri dev",
-    "app:build": "tauri build",
+    "app:build": "scripts/build-app.sh",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "check": "biome check . && tsc --noEmit",

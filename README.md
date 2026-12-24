@@ -21,6 +21,16 @@ npm run app
 The first build downloads WebRTC and takes several minutes. Dex starts with a scripted demo that
 needs no key. To connect a model, open **Settings** from the menu bar icon.
 
+To install Dex as an app, build it with a certificate of your own, so that macOS keeps its
+permissions from one build to the next:
+
+```bash
+scripts/setup-signing.sh # once
+npm run app:build -- --bundles app
+```
+
+The app is then in `target/release/bundle/macos`.
+
 | Shortcut                      |                                      |
 | ----------------------------- | ------------------------------------ |
 | <kbd>⌥D</kbd>                 | Ask Dex something                    |
@@ -46,9 +56,9 @@ beam, eyes, moods, size, place, and what the notch shows.
 
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
-  **Ask always** asks before every action.
+  **Ask always** asks before every action. **Full control** does everything without asking.
 - Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
-- Dex never types into password fields.
+- Dex never types into password fields, in any mode.
 - **Settings → History** lists what Dex did. It stays on your Mac, without the text Dex typed, for
   30 days, 7 days or not at all.
 - While a session with a real model runs, screenshots go to the provider you chose. Speech is

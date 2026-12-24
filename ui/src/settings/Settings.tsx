@@ -22,7 +22,10 @@ export function Settings() {
     () =>
       ipc.loadSettings().then(
         (loaded) => {
-          setView(loaded);
+          // Tabs load again when this changes, so keep it as long as nothing did.
+          setView((current) =>
+            JSON.stringify(current) === JSON.stringify(loaded) ? current : loaded,
+          );
           setDraft((current) => current ?? loaded.settings);
         },
         (reason: unknown) => setProblem(String(reason)),
@@ -46,6 +49,14 @@ export function Settings() {
       stop();
     };
   }, [refresh]);
+
+  const isMissing = view !== null && !(view.screen_allowed && view.control_allowed);
+  useEffect(() => {
+    if (!isMissing) return;
+    // System Settings usually stays in front, so do not wait for the focus.
+    const timer = setInterval(() => void refresh(), 1500);
+    return () => clearInterval(timer);
+  }, [isMissing, refresh]);
 
   if (!view || !draft) return problem && <Problem>{problem}</Problem>;
 
@@ -104,10 +115,13 @@ export function Settings() {
       )}
       {/* Stays, so that a key that was typed but not saved is not lost. */}
       <main className="flex-1 overflow-y-auto px-7" hidden={tab !== "General"}>
-        <Section title="Permissions" hint="macOS asks once. You can take them back any time.">
+        <Section
+          title="Permissions"
+          hint="After an update, macOS may show Dex as switched on but still block it. The button asks it again."
+        >
           <Permission
             title="Screen Recording"
-            hint="Lets Dex see what you are talking about."
+            hint="Lets Dex see what you are talking about. Reopen Dex after you allow it."
             allowed={view.screen_allowed}
             onOpen={() => ipc.openPermission("screen")}
           />
@@ -135,9 +149,21 @@ export function Settings() {
               },
               { value: "guarded", title: "Guarded", hint: "Asks before anything hard to undo." },
               { value: "ask_always", title: "Ask always", hint: "Asks before every action." },
+              {
+                value: "full_control",
+                title: "Full control",
+                hint: "Clicks, types and sends without asking.",
+              },
             ]}
             onChange={(control) => change({ control })}
           />
+          {draft.control === "full_control" && (
+            <p className="text-[12px] text-white/60">
+              Dex can delete, send and buy things, and a web page or email could trick it into that.
+              Keep an eye on it. It still never types passwords, and asks before it changes its own
+              settings.
+            </p>
+          )}
         </Section>
         <Section
           title="Connection"

@@ -18,6 +18,9 @@ use crate::Shared;
 /// How long a question stays open. Silence means no.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// How often a click that needs no approval looks again after its target changed.
+const LOOKS: usize = 3;
+
 /// Longest name shown in a question. Some applications use whole documents as a name.
 const MAX_LABEL_CHARS: usize = 80;
 
@@ -96,39 +99,59 @@ impl<H: Hands> Gate<H> {
             // The overlay draws it when it sees the event.
             return (ActionStatus::Done, act.action.to_string());
         }
-        let target = self.hands.target_of(&act.action).await;
-        let summary = summarize(&act.action, target.as_ref());
-        (self.run(act, target, &summary).await, summary)
+        let mut looks = 1;
+        loop {
+            let target = self.hands.target_of(&act.action).await;
+            let summary = summarize(&act.action, target.as_ref());
+            match self.run(act, target, &summary).await {
+                // Pages often change under the pointer, and nothing was pressed yet.
+                None if looks < LOOKS => looks += 1,
+                None => {
+                    let message = ActuationError::Changed.to_string();
+                    return (ActionStatus::Failed { message }, summary);
+                }
+                Some(status) => return (status, summary),
+            }
+        }
     }
 
-    async fn run(&self, act: &Act, target: Option<Target>, summary: &str) -> ActionStatus {
+    /// Returns `None` if a click hit nothing because its target had changed, and the gate may
+    /// judge the new one. An approval never carries over, so after one there is no such chance.
+    async fn run(&self, act: &Act, target: Option<Target>, summary: &str) -> Option<ActionStatus> {
+        let mut approved = false;
         match evaluate(&act.action, target.as_ref(), self.mode) {
             Verdict::Allow => {}
             Verdict::Deny(reason) => {
-                return ActionStatus::Denied { message: reason.to_string() };
+                return Some(ActionStatus::Denied { message: reason.to_string() });
             }
             Verdict::Confirm(reason) => {
                 self.publish(act, summary.to_owned(), ActionStatus::AwaitingApproval { reason });
                 if let Err(refusal) = self.ask(act).await {
-                    return refusal;
+                    return Some(refusal);
                 }
                 // The approval was for what was there when Dex asked.
                 let now = self.hands.target_of(&act.action).await;
                 if !is_unchanged(target.as_ref(), now.as_ref()) {
                     let message = "the screen changed while waiting for approval".to_owned();
-                    return ActionStatus::Denied { message };
+                    return Some(ActionStatus::Denied { message });
                 }
+                approved = true;
             }
         }
-        match self.hands.perform(act.action.clone(), target, act.generation).await {
+        Some(match self.hands.perform(act.action.clone(), target, act.generation).await {
             Ok(()) => ActionStatus::Done,
+            Err(ActuationError::Changed)
+                if !approved && matches!(act.action, Action::Click { .. }) =>
+            {
+                return None;
+            }
             Err(ActuationError::Cancelled) => ActionStatus::Cancelled,
             Err(ActuationError::TakenOver) => {
                 self.shared.stop_now();
                 ActionStatus::Cancelled
             }
             Err(error) => ActionStatus::Failed { message: error.to_string() },
-        }
+        })
     }
 
     async fn ask(&self, act: &Act) -> Result<(), ActionStatus> {
@@ -183,6 +206,8 @@ mod tests {
     struct FakeHands {
         labels: Arc<Mutex<Vec<&'static str>>>,
         performed: Arc<Mutex<Vec<Action>>>,
+        /// How many times the target changes right before a click.
+        changes: Arc<Mutex<usize>>,
     }
 
     #[expect(clippy::unused_async_trait_impl, reason = "the fake answers at once")]
@@ -200,6 +225,11 @@ mod tests {
             _: Generation,
         ) -> Result<(), ActuationError> {
             assert!(target.is_some(), "knows what was approved");
+            let mut changes = self.changes.lock().unwrap();
+            if *changes > 0 {
+                *changes -= 1;
+                return Err(ActuationError::Changed);
+            }
             self.performed.lock().unwrap().push(action);
             Ok(())
         }
@@ -271,6 +301,40 @@ mod tests {
         rig.click(1).await;
         assert_eq!(rig.result().await, ActionStatus::Done);
         assert_eq!(rig.performed(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_click_looks_again_when_its_target_changed() {
+        let mut rig = Rig::new(&["Bold"]);
+        *rig.hands.changes.lock().unwrap() = 2;
+        rig.click(1).await;
+        assert_eq!(rig.result().await, ActionStatus::Done);
+        assert_eq!(rig.performed(), 1);
+
+        *rig.hands.changes.lock().unwrap() = 9;
+        rig.click(2).await;
+        assert!(matches!(rig.result().await, ActionStatus::Failed { .. }), "gives up");
+        assert_eq!(rig.performed(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn looking_again_goes_through_the_gate_again() {
+        let mut rig = Rig::new(&["Bold", "Delete"]);
+        *rig.hands.changes.lock().unwrap() = 1;
+        rig.click(1).await;
+        rig.until_asked().await;
+        assert_eq!(rig.performed(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_approved_click_does_not_look_again() {
+        let mut rig = Rig::new(&["Delete"]);
+        *rig.hands.changes.lock().unwrap() = 1;
+        rig.click(1).await;
+        let id = rig.until_asked().await;
+        assert!(rig.shared.approvals.resolve(id, true));
+        assert!(matches!(rig.result().await, ActionStatus::Failed { .. }));
+        assert_eq!(rig.performed(), 0);
     }
 
     #[tokio::test(start_paused = true)]

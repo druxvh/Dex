@@ -1,12 +1,16 @@
 //! Reads the UI through the operating system's accessibility API.
+//!
+//! Dex must not ask about its own windows from here. The system answers such a question on the
+//! thread that asks, and `WebKit` ends the process if that is not the main thread. So `query`
+//! refuses it, and a question that could reach Dex by surprise runs on the main thread.
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{Focus, context, element_at, focus, limit_waits};
+pub(crate) use macos::{context, element_at, focus, focused, limit_waits};
 #[cfg(target_os = "macos")]
 pub use macos::{has_permission, request_permission};
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::{Focus, context, element_at, focus, limit_waits};
+pub(crate) use fallback::{context, element_at, focus, focused, limit_waits};
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{has_permission, request_permission};
 
@@ -31,7 +35,7 @@ mod macos {
         CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGPoint, CGSize,
         ConcreteType,
     };
-    use objc2_foundation::NSPoint;
+    use objc2_foundation::{MainThreadMarker, NSPoint, NSRect};
 
     /// A frozen application must not freeze Dex.
     const TIMEOUT_SECONDS: f32 = 0.25;
@@ -89,8 +93,35 @@ mod macos {
         let _ = unsafe { system_wide().set_messaging_timeout(TIMEOUT_SECONDS) };
     }
 
+    /// Lets a reference to an element cross threads.
+    struct Handle(CFRetained<AXUIElement>);
+
+    // SAFETY: an accessibility element is an immutable Core Foundation object that names a
+    // process and something in it. Its reference count is atomic.
+    unsafe impl Send for Handle {}
+
+    /// What a question about the screen or the focus leads to.
+    enum Found {
+        /// One of Dex's own windows, with its edges if it has any.
+        Own(Option<[i32; 4]>),
+        Other(Handle),
+    }
+
     /// Returns what a click at a point would hit, or `None` if that is unclear.
     pub(crate) fn element_at(x: i32, y: i32) -> Option<Target> {
+        // No window of Dex can open between the two steps, because that needs this thread.
+        let found = run_on_main(|main| {
+            own_window_at(x, y, main)
+                .map(|edges| Found::Own(Some(edges)))
+                .or_else(|| hit_test(x, y).map(|element| Found::Other(Handle(element))))
+        });
+        match found? {
+            Found::Own(edges) => Some(own_target(edges, false)),
+            Found::Other(Handle(element)) => describe(&element).ok(),
+        }
+    }
+
+    fn hit_test(x: i32, y: i32) -> Option<CFRetained<AXUIElement>> {
         let mut found: *const AXUIElement = ptr::null();
         #[expect(clippy::cast_precision_loss, reason = "screen coordinates are small")]
         // SAFETY: `found` is a valid place for one pointer and outlives the call.
@@ -102,42 +133,98 @@ mod macos {
         }
         let found = NonNull::new(found.cast_mut())?;
         // SAFETY: on success the API returns a reference that the caller owns.
-        let element = unsafe { CFRetained::from_raw(found) };
-        describe(&element, is_own_window_at(x, y)).ok()
+        Some(unsafe { CFRetained::from_raw(found) })
     }
 
-    /// The element that receives key presses. Two are equal if they are the same element.
+    /// What receives key presses. Two are equal if they are the same element, or the same
+    /// window of Dex.
     #[derive(Debug, PartialEq)]
-    pub(crate) struct Focus(CFRetained<AXUIElement>);
+    pub(crate) enum Focus {
+        Own(Option<[i32; 4]>),
+        Other(CFRetained<AXUIElement>),
+    }
 
     impl Focus {
-        pub(crate) fn target(&self) -> Option<Target> {
-            describe(&self.0, has_own_focus()).ok()
+        fn target(&self) -> Option<Target> {
+            match self {
+                // Dex does not know the field, only whether it is one for passwords.
+                Self::Own(edges) => Some(own_target(*edges, IsSecureEventInputEnabled() != 0)),
+                Self::Other(element) => describe(element).ok(),
+            }
         }
     }
 
     pub(crate) fn focus() -> Option<Focus> {
-        query(&system_wide(), "AXFocusedUIElement").ok().flatten().map(Focus)
-    }
-
-    /// Returns whether a click at a point would reach one of Dex's own windows. Web content
-    /// lives in another process, so the element's owner alone does not tell.
-    fn is_own_window_at(x: i32, y: i32) -> bool {
-        run_on_main(|main| {
-            let Some(screen) = NSScreen::screens(main).firstObject() else { return false };
-            // AppKit measures from the bottom.
-            let point = NSPoint::new(f64::from(x), screen.frame().size.height - f64::from(y));
-            // The overlay lets clicks through, so this skips it.
-            let window = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, main);
-            NSApplication::sharedApplication(main).windowWithWindowNumber(window).is_some()
-        })
-    }
-
-    fn has_own_focus() -> bool {
-        run_on_main(|main| {
+        let found = run_on_main(|main| {
             let app = NSApplication::sharedApplication(main);
-            app.isActive() || app.keyWindow().is_some()
+            let window = app.keyWindow();
+            if app.isActive() || window.is_some() {
+                return Some(Found::Own(
+                    window.and_then(|window| screen_edges(window.frame(), main)),
+                ));
+            }
+            let element = query(&system_wide(), "AXFocusedUIElement").ok().flatten()?;
+            Some(Found::Other(Handle(element)))
+        });
+        Some(match found? {
+            Found::Own(edges) => Focus::Own(edges),
+            Found::Other(Handle(element)) => Focus::Other(element),
         })
+    }
+
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        /// Returns whether some password field keeps other applications from reading keys.
+        safe fn IsSecureEventInputEnabled() -> u8;
+    }
+
+    /// Returns what key presses would go to, or `None` if that is unclear.
+    pub(crate) fn focused() -> Option<Target> {
+        let target = focus().and_then(|focus| focus.target());
+        if target.is_none() && IsSecureEventInputEnabled() != 0 {
+            // Nothing says what has the focus, but it is most likely a password field.
+            return Some(Target { secure: true, ..Target::default() });
+        }
+        target
+    }
+
+    /// Describes one of Dex's own windows, without a look inside.
+    fn own_target(edges: Option<[i32; 4]>, secure: bool) -> Target {
+        Target {
+            names: vec!["Dex's own window".to_owned()],
+            editable: false,
+            secure,
+            own: true,
+            place: Place { process: own_process(), role: "AXWindow".to_owned(), edges },
+        }
+    }
+
+    /// Returns the edges of the window of Dex that a click at a point would reach, if any.
+    fn own_window_at(x: i32, y: i32, main: MainThreadMarker) -> Option<[i32; 4]> {
+        let screen = NSScreen::screens(main).firstObject()?;
+        // AppKit measures from the bottom.
+        let point = NSPoint::new(f64::from(x), screen.frame().size.height - f64::from(y));
+        // The overlay lets clicks through, so this skips it.
+        let window = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, main);
+        let window = NSApplication::sharedApplication(main).windowWithWindowNumber(window)?;
+        screen_edges(window.frame(), main)
+    }
+
+    /// Converts a frame from `AppKit`, which measures from the bottom of the main display.
+    fn screen_edges(frame: NSRect, main: MainThreadMarker) -> Option<[i32; 4]> {
+        let height = NSScreen::screens(main).firstObject()?.frame().size.height;
+        let (left, bottom) = (frame.origin.x, height - frame.origin.y);
+        let (right, top) = (left + frame.size.width, bottom - frame.size.height);
+        Some(rounded([left, top, right, bottom]))
+    }
+
+    fn rounded(edges: [f64; 4]) -> [i32; 4] {
+        #[expect(clippy::cast_possible_truncation, reason = "a cast of a float saturates")]
+        edges.map(|edge| edge.round() as i32)
+    }
+
+    fn own_process() -> i32 {
+        std::process::id().cast_signed()
     }
 
     pub(crate) fn context(display: (u32, u32)) -> DesktopContext {
@@ -186,7 +273,11 @@ mod macos {
 
     /// Fails if the application does not answer, because then a password field could look
     /// like any other.
-    fn describe(element: &AXUIElement, own_window: bool) -> Result<Target, AXError> {
+    fn describe(element: &AXUIElement) -> Result<Target, AXError> {
+        let process = process(element);
+        if process == own_process() {
+            return Ok(own_target(None, false));
+        }
         let role = query_text(element, "AXRole")?.unwrap_or_default();
         let mut names = names(element, &role)?;
         // The word or icon under the pointer belongs to the button around it.
@@ -201,12 +292,11 @@ mod macos {
             }
             ancestor = parent(&element);
         }
-        let process = process(element);
         Ok(Target {
             names,
             editable: EDITABLE_ROLES.contains(&role.as_str()),
             secure: query_text(element, "AXSubrole")?.as_deref() == Some("AXSecureTextField"),
-            own: own_window || u32::try_from(process) == Ok(std::process::id()),
+            own: false,
             place: Place { process, role, edges: edges(element) },
         })
     }
@@ -250,8 +340,7 @@ mod macos {
     fn edges(element: &AXUIElement) -> Option<[i32; 4]> {
         let (position, size) = frame(element)?;
         let (right, bottom) = (position.x + size.width, position.y + size.height);
-        #[expect(clippy::cast_possible_truncation, reason = "a cast of a float saturates")]
-        Some([position.x, position.y, right, bottom].map(|edge| edge.round() as i32))
+        Some(rounded([position.x, position.y, right, bottom]))
     }
 
     fn center(element: &AXUIElement, display: (u32, u32)) -> Option<Point> {
@@ -285,11 +374,14 @@ mod macos {
     }
 
     /// Reads an attribute. `None` means that the element has none of this type; an error that
-    /// nobody knows.
+    /// nobody knows. Always fails for Dex's own elements, see the top of this file.
     fn query<T: ConcreteType>(
         element: &AXUIElement,
         name: &str,
     ) -> Result<Option<CFRetained<T>>, AXError> {
+        if process(element) == own_process() {
+            return Err(AXError::CannotComplete);
+        }
         let mut value: *const CFType = ptr::null();
         // SAFETY: `value` is a valid place for one pointer and outlives the call.
         let status = unsafe {
@@ -308,6 +400,29 @@ mod macos {
     fn system_wide() -> CFRetained<AXUIElement> {
         // SAFETY: takes no arguments and returns a new object.
         unsafe { AXUIElement::new_system_wide() }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The process of this test stands in for Dex.
+        fn own_element() -> CFRetained<AXUIElement> {
+            // SAFETY: any process id is valid.
+            unsafe { AXUIElement::new_application(own_process()) }
+        }
+
+        #[test]
+        fn dex_never_asks_about_its_own_windows() {
+            let role = query::<CFString>(&own_element(), "AXRole");
+            assert_eq!(role.err(), Some(AXError::CannotComplete), "the system was asked");
+        }
+
+        #[test]
+        fn what_belongs_to_dex_is_recognised() {
+            let target = describe(&own_element()).unwrap();
+            assert!(target.own, "{target:?}");
+        }
     }
 }
 
@@ -344,6 +459,10 @@ mod fallback {
 
     pub(crate) fn focus() -> Option<Focus> {
         None
+    }
+
+    pub(crate) fn focused() -> Option<Target> {
+        focus()?.target()
     }
 
     pub(crate) fn context(_display: (u32, u32)) -> DesktopContext {

@@ -8,6 +8,7 @@ mod history;
 mod store;
 mod windows;
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
 use tracing_subscriber::EnvFilter;
 
+use crate::commands::Permission;
 use crate::history::{History, Recorder};
 use crate::store::Store;
 
@@ -34,6 +36,9 @@ const TOGGLE_COMPOSER: &str = "Alt+KeyD";
 const TOGGLE_SESSION: &str = "Alt+Shift+KeyD";
 const APPROVE: &str = "Alt+KeyY";
 const REJECT: &str = "Alt+KeyN";
+
+/// Time between two looks at a permission that is missing. macOS does not announce it.
+const PERMISSION_POLL: Duration = Duration::from_secs(1);
 
 /// Time a question has to be on screen before it can be approved, so that an answer to the
 /// last one does not approve the next.
@@ -46,6 +51,8 @@ struct Dex {
     history: History,
     /// How the windows look right now.
     appearance: Mutex<Appearance>,
+    /// Permissions that macOS was asked about anew since Dex started.
+    renewed: Mutex<HashSet<Permission>>,
     /// Process the user was working in when the composer opened.
     previous_app: Mutex<Option<i32>>,
 }
@@ -102,12 +109,14 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
         store,
         history: History::open(&app.path().app_data_dir()?.join("history.db"), settings.history)?,
         appearance: Mutex::new(settings.appearance),
+        renewed: Mutex::default(),
         previous_app: Mutex::default(),
     });
 
     let app = app.handle();
     spawn(forward_events(app.clone()));
     spawn(write_history(app.clone()));
+    spawn(await_control(app.clone()));
     windows::create_overlay(app)?;
     let toggle_item = create_tray(app)?;
     spawn(follow_session(app.clone(), toggle_item));
@@ -172,6 +181,8 @@ fn toggle_session(app: &AppHandle) {
 /// settings opens.
 async fn start(app: &AppHandle) {
     let dex = app.state::<Dex>();
+    // macOS may ask as soon as Dex looks at the screen, unless an outdated answer is in the way.
+    Permission::Screen.renew(app).await;
     let store = dex.store.clone();
     let saved = spawn_blocking(move || {
         let settings = store.settings();
@@ -252,6 +263,20 @@ async fn write_history(app: AppHandle) {
             Ok(Err(error)) => warn!(%error, "could not write to the history"),
             Err(error) => warn!(%error, "could not write to the history"),
         }
+    }
+}
+
+/// Hands the mouse and keyboard to a running session as soon as the user allows it.
+async fn await_control(app: AppHandle) {
+    let mut was_allowed = dex_runtime::permissions::can_control();
+    loop {
+        tokio::time::sleep(PERMISSION_POLL).await;
+        let is_allowed = dex_runtime::permissions::can_control();
+        // A session looks for its devices when it starts.
+        if is_allowed && !was_allowed && app.state::<Dex>().engine.is_wanted() {
+            start(&app).await;
+        }
+        was_allowed = is_allowed;
     }
 }
 
