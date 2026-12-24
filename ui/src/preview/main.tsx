@@ -15,7 +15,7 @@ import { Settings } from "../settings/Settings";
 
 const settings: SettingsView = {
   settings: {
-    model: { provider: "anthropic", model: "", base_url: null },
+    model: { provider: "anthropic", model: "", base_url: null, pace: "quick" },
     transcriber: null,
     voice: { type: "system" },
     control: "guarded",

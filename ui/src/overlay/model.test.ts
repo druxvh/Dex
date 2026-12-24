@@ -52,6 +52,14 @@ describe("transcript", () => {
   });
 });
 
+describe("a pause", () => {
+  it("is explained until something happens", () => {
+    const waiting = play([{ type: "waiting", service: "Gemini", seconds: 20 }]);
+    expect(waiting.pause).toContain("Gemini");
+    expect(play([say("agent", "Hi")], waiting).pause).toBeNull();
+  });
+});
+
 describe("actions", () => {
   it("asks until that action is settled", () => {
     const asked = play([click({ type: "awaiting_approval", reason: "risky_target" })]);

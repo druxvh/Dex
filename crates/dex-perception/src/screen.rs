@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dex_core::differ::{Bgra, FrameDiffer};
 use dex_core::geometry::Rect;
@@ -20,6 +20,11 @@ use tracing::{debug, warn};
 
 /// Time between looks at the screen. Models read screens, they do not watch films.
 const INTERVAL: Duration = Duration::from_millis(200);
+/// Time between looks right after something changed. The agent waits for the screen to come to
+/// rest after each action, so it has to notice that soon.
+const BUSY_INTERVAL: Duration = Duration::from_millis(80);
+/// How long after a change the screen counts as busy.
+const BUSY: Duration = Duration::from_millis(1_500);
 
 /// Capturing the screen is not possible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -93,6 +98,8 @@ fn run(
 
     let broken = Arc::new(AtomicBool::new(false));
     let report = Arc::clone(&broken);
+    let moved = Arc::new(AtomicBool::new(false));
+    let report_move = Arc::clone(&moved);
     let mut differ = FrameDiffer::default();
     differ.ignore(*ignore.borrow_and_update());
     let source = capturer.get_source_list().into_iter().next();
@@ -103,18 +110,23 @@ fn run(
             }
             if let Some(frame) = shrink_if_changed(&frame, &mut differ) {
                 sink.send_replace(Some(frame));
+                report_move.store(true, Ordering::Relaxed);
             }
         }
         // Expected until the first frame is ready, and while displays change.
         Err(CaptureError::Temporary) => debug!("no frame yet"),
         Err(CaptureError::Permanent) => report.store(true, Ordering::Relaxed),
     });
+    let mut last_move = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         capturer.capture_frame();
         if broken.load(Ordering::Relaxed) {
             return Err(ScreenError::Denied);
         }
-        thread::sleep(INTERVAL);
+        if moved.swap(false, Ordering::Relaxed) {
+            last_move = Instant::now();
+        }
+        thread::sleep(if last_move.elapsed() < BUSY { BUSY_INTERVAL } else { INTERVAL });
     }
     Ok(())
 }

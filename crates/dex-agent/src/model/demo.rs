@@ -6,7 +6,7 @@ use dex_core::action::Action;
 use dex_core::geometry::{Point, Rect};
 use tokio::sync::mpsc;
 
-use super::ToolCall;
+use super::{Report, ToolCall};
 
 const WORD_PAUSE: Duration = Duration::from_millis(70);
 
@@ -21,11 +21,11 @@ pub struct Turn {
 }
 
 impl Turn {
-    pub(super) async fn step(&mut self, say: &mpsc::Sender<String>) -> Vec<ToolCall> {
+    pub(super) async fn step(&mut self, reports: &mpsc::Sender<Report>) -> Vec<ToolCall> {
         self.step += 1;
         match self.step {
             1 => {
-                speak(OPENING, say).await;
+                speak(OPENING, reports).await;
                 let corner = |x, y| Point::new(x, y).expect("the script uses valid positions");
                 let (from, size) = (corner(0.36, 0.42), corner(0.28, 0.16));
                 let area = Rect { x: from.x, y: from.y, width: size.x, height: size.y };
@@ -35,7 +35,7 @@ impl Turn {
                 }]
             }
             2 => {
-                speak(CLOSING, say).await;
+                speak(CLOSING, reports).await;
                 vec![ToolCall { id: "clear".into(), action: Ok(Action::ClearOverlay) }]
             }
             _ => Vec::new(),
@@ -43,10 +43,10 @@ impl Turn {
     }
 }
 
-async fn speak(text: &str, say: &mpsc::Sender<String>) {
+async fn speak(text: &str, reports: &mpsc::Sender<Report>) {
     for word in text.split_inclusive(' ') {
         // The receiver only goes away when the turn is cancelled.
-        let _ = say.send(word.to_owned()).await;
+        let _ = reports.send(Report::Text(word.to_owned())).await;
         tokio::time::sleep(WORD_PAUSE).await;
     }
 }

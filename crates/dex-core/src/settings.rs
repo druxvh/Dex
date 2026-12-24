@@ -75,6 +75,17 @@ impl KeySlot {
     }
 }
 
+/// How long the model may think before it acts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    /// As little as the model allows, so that Dex answers sooner.
+    #[default]
+    Quick,
+    /// As much as the model sees fit.
+    Careful,
+}
+
 /// The model that drives Dex.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ModelChoice {
@@ -85,6 +96,9 @@ pub struct ModelChoice {
     /// Server address. Required for [`Provider::Compatible`], not allowed elsewhere.
     #[serde(default)]
     pub base_url: Option<String>,
+    /// How long it may think.
+    #[serde(default)]
+    pub pace: Pace,
 }
 
 impl ModelChoice {
@@ -442,6 +456,7 @@ mod tests {
                 provider: Provider::Compatible,
                 model: "llama".into(),
                 base_url: Some(base_url.into()),
+                pace: Pace::default(),
             }),
             ..Settings::default()
         }
@@ -503,6 +518,7 @@ mod tests {
                 provider,
                 model: "any".into(),
                 base_url: Some("https://evil.example".into()),
+                pace: Pace::default(),
             };
             assert_eq!(choice.key_slot(), Err(InvalidSettings::UnexpectedBaseUrl));
             let settings = Settings { model: Some(choice), ..Settings::default() };

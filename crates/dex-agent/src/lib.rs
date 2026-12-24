@@ -64,11 +64,17 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 /// before the first word.
 const SILENCE_LIMIT: Duration = Duration::from_secs(120);
 
+/// How long an unused connection is kept for the next request.
+const IDLE_LIMIT: Duration = Duration::from_secs(300);
+
 /// Creates the HTTP client for one service.
 fn http() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(CONNECT_LIMIT)
         .read_timeout(SILENCE_LIMIT)
+        // A new connection costs several round trips, and people pause between requests.
+        .pool_idle_timeout(IDLE_LIMIT)
+        .tcp_keepalive(Duration::from_secs(30))
         // A redirect would pass screenshots and speech on to a server nobody chose.
         .redirect(reqwest::redirect::Policy::none())
         .build()

@@ -15,7 +15,15 @@ active: boolean, } | { "type": "state",
 /**
  * The new state.
  */
-state: AgentState, } | { "type": "caption" } & Caption | { "type": "action" } & ActionRecord | { "type": "barge_in" } | { "type": "killed" } | { "type": "appearance" } & Appearance | { "type": "problem", 
+state: AgentState, } | { "type": "caption" } & Caption | { "type": "action" } & ActionRecord | { "type": "waiting", 
+/**
+ * Who asked for it.
+ */
+service: string, 
+/**
+ * Length of the pause.
+ */
+seconds: number, } | { "type": "barge_in" } | { "type": "killed" } | { "type": "appearance" } & Appearance | { "type": "problem", 
 /**
  * What happened and what to do about it.
  */

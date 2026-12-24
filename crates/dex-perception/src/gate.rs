@@ -15,8 +15,9 @@ const SPEECH: f32 = 0.6;
 const SILENCE: f32 = 0.35;
 /// Chunks of speech needed to start: about 100 ms, so a cough or a click does not interrupt.
 pub(crate) const START_AFTER: usize = 3;
-/// Chunks of silence needed to stop: about 700 ms, so a pause for thought does not either.
-const END_AFTER: usize = 22;
+/// Chunks of silence needed to stop: about 500 ms, so a pause between words does not either.
+/// Every reply waits for this.
+const END_AFTER: usize = 16;
 
 /// Debounces voice activity.
 #[derive(Debug, Default)]

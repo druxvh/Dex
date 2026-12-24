@@ -27,6 +27,8 @@ export type Overlay = {
   /** The action waiting for the user. */
   asking: ActionRecord | null;
   problem: string | null;
+  /** Why nothing happens for a moment, although nothing is wrong. */
+  pause: string | null;
   flash: Flash | null;
   /** The current request was cut off, so its end is nothing to be happy about. */
   interrupted: boolean;
@@ -41,12 +43,23 @@ export const initial: Overlay = {
   highlights: [],
   asking: null,
   problem: null,
+  pause: null,
   flash: null,
   interrupted: false,
 };
 
 /** Applies one thing that happened. */
 export function reduce(overlay: Overlay, change: Change): Overlay {
+  if (change.type === "waiting") {
+    const { service, seconds } = change;
+    const pause = `${service} asked for a short break. Dex goes on in ${seconds} s.`;
+    return { ...overlay, pause };
+  }
+  // Whatever comes next, the wait is over.
+  return apply(change.type === "appearance" ? overlay : { ...overlay, pause: null }, change);
+}
+
+function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): Overlay {
   switch (change.type) {
     case "session": {
       const { flash, problem } = overlay;

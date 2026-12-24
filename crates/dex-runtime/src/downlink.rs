@@ -80,6 +80,9 @@ impl Downlink {
                                 return;
                             }
                         }
+                        Some(AgentMessage::Waiting { service, seconds }) => {
+                            self.shared.bus.publish(Event::Waiting { service, seconds });
+                        }
                         Some(AgentMessage::Problem { message }) => {
                             self.shared.bus.publish(Event::Problem { message });
                         }

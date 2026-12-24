@@ -11,6 +11,7 @@ mod demo;
 
 use std::fmt::Write as _;
 use std::io::Cursor;
+use std::time::Duration;
 
 use dex_core::action::Action;
 use dex_core::event::DesktopContext;
@@ -35,8 +36,10 @@ point at things, click, type, press keys and scroll. The user hears you speak, s
 replies short and conversational: a sentence or two, no lists, no markdown.
 
 If the user asks where or how, point at it and explain. If they ask you to do something, do \
-it step by step and check the new screenshot after each action. To open an application on a \
-Mac, press primary and space, type its name, look at what was found and press enter. \
+it in as few replies as you can: when you already know several actions, call them all in one \
+reply, in order. You get a new screenshot after each reply. Look at it before anything that \
+depends on what the last action did. To open an application on a Mac, press primary and space \
+and type its name in one reply, then look at what was found and press enter. \
 Coordinates refer to the latest screenshot, in the units given with it. The list of controls \
 gives exact positions; prefer them over your own estimate. Dex's own notch \
 at the top of the screen is not part of the user's work.
@@ -127,6 +130,20 @@ impl Observation {
     }
 }
 
+/// What a model reports while it works on a step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Report {
+    /// Words to say.
+    Text(String),
+    /// The server wants a pause of this length. The step goes on after it.
+    Waiting {
+        /// Which service.
+        service: &'static str,
+        /// Length of the pause.
+        pause: Duration,
+    },
+}
+
 /// Something the model wants to do.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
@@ -207,7 +224,7 @@ pub enum Turn {
 }
 
 impl Turn {
-    /// Lets the model speak and act once. Text goes to `say` as it arrives.
+    /// Lets the model speak and act once. What it says goes to `reports` as it arrives.
     ///
     /// No tool calls means the model is done.
     ///
@@ -216,12 +233,12 @@ impl Turn {
     /// Fails if the provider does, or if the model stopped before finishing its reply.
     pub async fn step(
         &mut self,
-        say: &mpsc::Sender<String>,
+        reports: &mpsc::Sender<Report>,
     ) -> Result<Vec<ToolCall>, ServiceError> {
         match self {
-            Self::Claude(turn) => turn.step(say).await,
-            Self::Chat(turn) => turn.step(say).await,
-            Self::Demo(turn) => Ok(turn.step(say).await),
+            Self::Claude(turn) => turn.step(reports).await,
+            Self::Chat(turn) => turn.step(reports).await,
+            Self::Demo(turn) => Ok(turn.step(reports).await),
         }
     }
 

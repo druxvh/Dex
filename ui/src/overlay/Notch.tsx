@@ -108,7 +108,7 @@ export function directionTo({ x, y }: Point, position: Position): Point {
 
 /** Shows one thing at a time, the most urgent first. */
 function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
-  const { asking, problem, lines } = overlay;
+  const { asking, problem, pause, lines } = overlay;
   let content: { key: string; body: ReactNode } | null = null;
   if (asking) {
     content = { key: `question-${asking.id}`, body: <Question record={asking} /> };
@@ -119,6 +119,8 @@ function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
       </p>
     );
     content = { key: "problem", body };
+  } else if (pause) {
+    content = { key: "pause", body: <p className="notch-pause">{pause}</p> };
   } else if (captions && lines.length > 0) {
     content = { key: "transcript", body: <Transcript lines={lines} /> };
   }

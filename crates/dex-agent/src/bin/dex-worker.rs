@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use dex_agent::agent::Agent;
 use dex_agent::model::Model;
 use dex_agent::speech::{Ears, Mouth};
-use dex_core::settings::{KeySlot, ModelChoice, Provider};
+use dex_core::settings::{KeySlot, ModelChoice, Pace, Provider};
 use dex_transport::livekit::{RoomConfig, join_as_agent};
 use secrecy::SecretString;
 use tracing::{error, info};
@@ -40,6 +40,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         provider,
         model: required("DEX_MODEL")?,
         base_url: optional("DEX_BASE_URL")?,
+        pace: Pace::default(),
     };
     let key = optional("DEX_API_KEY")?.map(SecretString::from);
     let speech_url = optional("DEX_SPEECH_URL")?;

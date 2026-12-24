@@ -13,11 +13,11 @@ use dex_core::sentences::Sentences;
 use dex_transport::{AgentEnd, Uplink};
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, watch};
-use tokio::time::timeout;
-use tracing::debug;
+use tokio::time::{Instant, timeout, timeout_at};
+use tracing::{debug, info};
 
 use crate::ServiceError;
-use crate::model::{Exchange, Model, Observation, ToolCall, ToolResult};
+use crate::model::{Exchange, Model, Observation, Report, ToolCall, ToolResult};
 use crate::speech::{Ears, Mouth};
 
 /// Steps after which a turn is stopped, in case the model goes round in circles.
@@ -29,9 +29,13 @@ const MAX_RECORDING: usize = MIC_SAMPLE_RATE as usize * 120;
 /// Shortest utterance worth transcribing.
 const MIN_RECORDING: usize = MIC_SAMPLE_RATE as usize / 4;
 /// How long to wait for the screen to react to an action.
-const REACTION: Duration = Duration::from_millis(900);
+const REACTION: Duration = Duration::from_millis(700);
+/// How long the screen has to stay the same to count as settled: two looks at a busy screen.
+const CALM: Duration = Duration::from_millis(180);
 /// How long to let an animation finish once the screen has reacted.
-const SETTLE: Duration = Duration::from_millis(350);
+const SETTLE: Duration = Duration::from_millis(500);
+/// How long to wait for the list of controls that belongs to a new screen.
+const CONTEXT_LAG: Duration = Duration::from_millis(300);
 
 /// An agent with its senses.
 #[derive(Debug)]
@@ -226,7 +230,12 @@ impl Turn {
         let user = match request {
             Request::Typed(text) => text,
             Request::Spoken(samples) => match &self.agent.ears {
-                Some(ears) => ears.transcribe(&samples).await?,
+                Some(ears) => {
+                    let from = Instant::now();
+                    let text = ears.transcribe(&samples).await?;
+                    info!(ms = millis(from), "transcribed");
+                    text
+                }
                 None => return Ok(()),
             },
         };
@@ -238,15 +247,17 @@ impl Turn {
 
         let mut conversation = self.agent.model.begin(&self.history, &user, &self.observe());
         for _ in 0..MAX_STEPS {
-            let (say, said) = mpsc::channel(64);
+            let from = Instant::now();
+            let (reports, reported) = mpsc::channel(64);
             // Speaking runs alongside, so the first sentence plays while the rest arrives.
             let (step, spoken) = tokio::join!(
                 async {
-                    let step = conversation.step(&say).await;
-                    drop(say);
+                    let step = conversation.step(&reports).await;
+                    drop(reports);
+                    info!(ms = millis(from), "the model answered");
                     step
                 },
-                self.speak(said),
+                self.speak(reported),
             );
             let calls = step?;
             spoken?;
@@ -254,6 +265,7 @@ impl Turn {
                 return Ok(());
             }
             show(&self.messages, AgentState::Thinking).await;
+            let from = Instant::now();
             let (results, touched) = self.act(calls).await;
             // Pointing changes nothing the model needs to look at again.
             let seen = if touched {
@@ -262,6 +274,7 @@ impl Turn {
             } else {
                 None
             };
+            info!(ms = millis(from), "acted and looked again");
             conversation.answer(results, seen.as_ref());
         }
         Err(ServiceError::Stopped(format!("no result after {MAX_STEPS} steps")))
@@ -272,12 +285,22 @@ impl Turn {
     }
 
     /// Captions text as it arrives and voices it sentence by sentence.
-    async fn speak(&self, mut said: mpsc::Receiver<String>) -> Result<(), ServiceError> {
+    async fn speak(&self, mut reported: mpsc::Receiver<Report>) -> Result<(), ServiceError> {
         let (sentences_tx, mut sentences_rx) = mpsc::channel::<String>(64);
         let captions = async move {
             let mut sentences = Sentences::default();
             let mut started = false;
-            while let Some(delta) = said.recv().await {
+            while let Some(report) = reported.recv().await {
+                let delta = match report {
+                    Report::Text(delta) => delta,
+                    Report::Waiting { service, pause } => {
+                        let seconds = u32::try_from(pause.as_secs()).unwrap_or(u32::MAX);
+                        let service = service.to_owned();
+                        let waiting = AgentMessage::Waiting { service, seconds };
+                        let _ = self.messages.send(waiting).await;
+                        continue;
+                    }
+                };
                 if !started {
                     show(&self.messages, AgentState::Speaking).await;
                     started = true;
@@ -320,7 +343,12 @@ impl Turn {
                 _ if stopped => ("skipped because an earlier action did not happen".into(), true),
                 Err(problem) => (problem, true),
                 Ok(action) => {
-                    touched |= !action.is_visual();
+                    let is_input = !action.is_visual();
+                    if is_input && touched {
+                        // What the last one opened has to be there before this one uses it.
+                        self.settle().await;
+                    }
+                    touched |= is_input;
                     self.perform(action).await
                 }
             };
@@ -359,13 +387,30 @@ impl Turn {
         ("the desktop disconnected".into(), true)
     }
 
-    /// Waits until the screen has reacted to an action, or clearly will not.
+    /// Waits until the screen has reacted to an action and come to rest, or clearly will not
+    /// react.
     async fn settle(&mut self) {
         self.screen.mark_unchanged();
-        if let Ok(Ok(())) = timeout(REACTION, self.screen.changed()).await {
-            tokio::time::sleep(SETTLE).await;
+        self.context.mark_unchanged();
+        if !matches!(timeout(REACTION, self.screen.changed()).await, Ok(Ok(()))) {
+            return;
         }
+        let deadline = Instant::now() + SETTLE;
+        // A description from before the last change is of no use.
+        self.context.mark_unchanged();
+        while let Ok(Ok(())) =
+            timeout_at(deadline.min(Instant::now() + CALM), self.screen.changed()).await
+        {
+            self.context.mark_unchanged();
+        }
+        // The old list would send clicks to where things were before.
+        let _ = timeout(CONTEXT_LAG, self.context.changed()).await;
     }
+}
+
+/// Whole milliseconds since `from`, for the log.
+fn millis(from: Instant) -> u64 {
+    u64::try_from(from.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
@@ -423,6 +468,67 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    fn turn() -> (Turn, watch::Sender<Option<Frame>>, watch::Sender<DesktopContext>, DesktopEnd) {
+        let (desktop, end) = dex_transport::local();
+        let (screen_tx, screen) = watch::channel(None);
+        let (context_tx, context) = watch::channel(DesktopContext::default());
+        let turn = Turn {
+            agent: Arc::new(Agent { model: Model::Demo, ears: None, mouth: None }),
+            history: Vec::new(),
+            screen,
+            context,
+            results: Arc::new(tokio::sync::Mutex::new(mpsc::channel(1).1)),
+            messages: end.messages,
+            speech: end.speech,
+            progress: Arc::default(),
+            next_action: 0,
+            generation: Generation::default(),
+        };
+        (turn, screen_tx, context_tx, desktop)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn looks_again_as_soon_as_the_screen_is_calm_and_described() {
+        let (mut turn, screen, context, _desktop) = turn();
+        let from = Instant::now();
+        let ((), took) = tokio::join!(
+            async {
+                for _ in 0..3 {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    screen.send_replace(None);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let app = Some("Notes".into());
+                context.send_replace(DesktopContext { app, ..DesktopContext::default() });
+            },
+            async {
+                turn.settle().await;
+                from.elapsed()
+            }
+        );
+        assert_eq!(turn.observe().context.app.as_deref(), Some("Notes"));
+        assert_eq!(took, Duration::from_millis(440));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn does_not_wait_for_a_screen_that_never_rests_or_never_reacts() {
+        let (mut turn, screen, _context, _desktop) = turn();
+        let from = Instant::now();
+        turn.settle().await;
+        assert_eq!(from.elapsed(), REACTION);
+
+        let film = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                screen.send_replace(None);
+            }
+        });
+        let from = Instant::now();
+        turn.settle().await;
+        film.abort();
+        assert!(from.elapsed() <= Duration::from_millis(50) + SETTLE + CONTEXT_LAG);
     }
 
     #[test]

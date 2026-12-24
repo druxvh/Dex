@@ -46,7 +46,7 @@ use crate::voice::Narrator;
 
 /// Time between two looks at the frontmost application: at least the pause, and then until the
 /// screen changes or the patience runs out.
-const CONTEXT_PAUSE: Duration = Duration::from_millis(300);
+const CONTEXT_PAUSE: Duration = Duration::from_millis(120);
 const CONTEXT_PATIENCE: Duration = Duration::from_millis(700);
 
 /// The user's secrets, read from the OS keychain by the shell.
@@ -460,9 +460,11 @@ async fn describe(
     mut screen: watch::Receiver<Option<Frame>>,
 ) {
     let mut last = None;
+    let mut moved = false;
     loop {
         let now = desktop.context().await;
-        if last.as_ref() != Some(&now) {
+        // After a change the agent waits for a new description, even if it says the same.
+        if moved || last.as_ref() != Some(&now) {
             let message = ClientMessage::Context(now.clone());
             if uplink.send(Uplink::Message(message)).await.is_err() {
                 return;
@@ -471,14 +473,15 @@ async fn describe(
         }
         tokio::time::sleep(CONTEXT_PAUSE).await;
         // A changed screen is a good moment to look again. So is the timeout.
-        let _ = tokio::time::timeout(CONTEXT_PATIENCE, screen.changed()).await;
+        moved =
+            matches!(tokio::time::timeout(CONTEXT_PATIENCE, screen.changed()).await, Ok(Ok(())));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use dex_core::event::{Caption, Speaker as Who};
-    use dex_core::settings::{ModelChoice, Provider};
+    use dex_core::settings::{ModelChoice, Pace, Provider};
 
     use super::*;
 
@@ -590,7 +593,12 @@ mod tests {
     #[tokio::test]
     async fn problems_with_settings_are_reported_before_anything_starts() {
         let choice = |provider, model: &str| {
-            Some(ModelChoice { provider, model: model.into(), base_url: None })
+            Some(ModelChoice {
+                provider,
+                model: model.into(),
+                base_url: None,
+                pace: Pace::default(),
+            })
         };
         let engine = Engine::default();
         let incomplete = Settings { model: choice(Provider::Openai, " "), ..silent() };

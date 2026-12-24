@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ModelChoice } from "../bindings/ModelChoice";
+import type { Pace } from "../bindings/Pace";
 import type { Provider } from "../bindings/Provider";
 import { ipc } from "../lib/ipc";
 import { modelSlot } from "./keys";
@@ -11,6 +12,11 @@ const PROVIDERS: { value: Provider | "demo"; title: string; hint: string }[] = [
   { value: "openai", title: "OpenAI", hint: "GPT models" },
   { value: "gemini", title: "Google", hint: "Gemini models" },
   { value: "compatible", title: "Other", hint: "OpenRouter, Groq, Ollama, LM Studio" },
+];
+
+const PACES: { value: Pace; title: string; hint: string }[] = [
+  { value: "quick", title: "Quick", hint: "Thinks as little as it can" },
+  { value: "careful", title: "Careful", hint: "Thinks longer, for hard tasks" },
 ];
 
 type Props = {
@@ -30,7 +36,8 @@ export function ModelSection({ choice, onChange }: Props) {
     setModels([]);
     setStatus("ready");
     // Model names mean nothing to another provider.
-    const empty = provider === "demo" ? null : { provider, model: "", base_url: null };
+    const pace = choice?.pace ?? "quick";
+    const empty = provider === "demo" ? null : { provider, model: "", base_url: null, pace };
     onChange(swap(choice?.provider ?? "demo", choice, provider, empty));
   };
   const load = (from: ModelChoice) => {
@@ -102,6 +109,14 @@ export function ModelSection({ choice, onChange }: Props) {
             <p className="text-[12px] text-white/50">{models.length} models available.</p>
           )}
           {typeof status === "object" && <Problem>{status.problem}</Problem>}
+          {choice.provider !== "compatible" && (
+            <Choices
+              label="Pace"
+              value={choice.pace}
+              options={PACES}
+              onChange={(pace) => onChange({ ...choice, pace })}
+            />
+          )}
         </>
       )}
     </Section>

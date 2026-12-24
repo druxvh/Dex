@@ -1,17 +1,19 @@
 //! Any server that speaks the OpenAI chat completions protocol.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
-use dex_core::settings::{ModelChoice, Provider};
+use dex_core::settings::{ModelChoice, Pace, Provider};
 use futures_util::StreamExt as _;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Exchange, INSTRUCTIONS, Observation, ToolCall, ToolResult, Units};
+use super::{Exchange, INSTRUCTIONS, Observation, Report, ToolCall, ToolResult, Units};
 use crate::{ServiceError, check, http, tools};
 
 /// Longest line accepted from a server, so a broken one cannot exhaust memory.
@@ -48,6 +50,10 @@ pub struct Chat {
     model: String,
     units: Units,
     key: Option<SecretString>,
+    /// How little the model should think, if it is known to understand that.
+    effort: Option<&'static str>,
+    /// The server refused `effort` before, so later requests leave it out.
+    plain: Arc<AtomicBool>,
 }
 
 impl Chat {
@@ -66,6 +72,8 @@ impl Chat {
             units: if choice.model.contains("gemini") { Units::Thousandths } else { Units::Pixels },
             model: choice.model.clone(),
             key: key.cloned(),
+            effort: least_effort(choice),
+            plain: Arc::default(),
         }
     }
 
@@ -109,10 +117,18 @@ impl Chat {
 
     /// Asks for a reply. Waits when the server wants a pause, because otherwise a free plan
     /// would end most requests halfway through.
-    async fn send(&self, request: &Value) -> Result<reqwest::Response, ServiceError> {
+    async fn send(
+        &self,
+        mut request: Value,
+        reports: &mpsc::Sender<Report>,
+    ) -> Result<reqwest::Response, ServiceError> {
         let mut left = MAX_WAIT;
+        let mut effort = self.effort.filter(|_| !self.plain.load(Ordering::Relaxed));
+        if let Some(effort) = effort {
+            request["reasoning_effort"] = effort.into();
+        }
         loop {
-            let post = self.http.post(format!("{}/chat/completions", self.base_url)).json(request);
+            let post = self.http.post(format!("{}/chat/completions", self.base_url)).json(&request);
             match check(self.service, self.authorize(post).send().await).await {
                 Err(ServiceError::RateLimited { retry_after: Some(wait), .. })
                     if wait.max(MIN_WAIT) <= left =>
@@ -120,9 +136,24 @@ impl Chat {
                     let wait = wait.max(MIN_WAIT);
                     left -= wait;
                     tracing::info!(?wait, "waiting for the rate limit");
+                    let report = Report::Waiting { service: self.service, pause: wait };
+                    // The receiver only goes away when the turn is cancelled.
+                    let _ = reports.send(report).await;
                     tokio::time::sleep(wait).await;
                 }
-                result => return result,
+                // Not every model can be told how much to think, and no list of them stays right.
+                Err(ServiceError::Rejected { .. }) if effort.is_some() => {
+                    effort = None;
+                    if let Some(request) = request.as_object_mut() {
+                        request.remove("reasoning_effort");
+                    }
+                }
+                result => {
+                    if result.is_ok() && effort.is_none() {
+                        self.plain.store(true, Ordering::Relaxed);
+                    }
+                    return result;
+                }
             }
         }
     }
@@ -147,7 +178,7 @@ pub struct Turn {
 impl Turn {
     pub(super) async fn step(
         &mut self,
-        say: &mpsc::Sender<String>,
+        reports: &mpsc::Sender<Report>,
     ) -> Result<Vec<ToolCall>, ServiceError> {
         let service = self.chat.service;
         let tools: Vec<Value> = tools::definitions()
@@ -166,7 +197,7 @@ impl Turn {
             "tools": tools,
             "stream": true,
         });
-        let response = self.chat.send(&request).await?;
+        let response = self.chat.send(request, reports).await?;
 
         let mut reply = Reply::default();
         let mut lines = Lines::default();
@@ -186,7 +217,7 @@ impl Turn {
                 }
                 if let Some(text) = reply.push(&event) {
                     // The receiver only goes away when the turn is cancelled.
-                    let _ = say.send(text).await;
+                    let _ = reports.send(Report::Text(text)).await;
                 }
             }
             if lines.pending.len() > MAX_LINE_BYTES {
@@ -221,6 +252,17 @@ impl Turn {
             self.frame = seen.size(self.chat.units);
             self.messages.push(json!({"role": "user", "content": show(seen, self.chat.units)}));
         }
+    }
+}
+
+/// Returns the least a model can be asked to think, or `None` if it should decide itself.
+fn least_effort(choice: &ModelChoice) -> Option<&'static str> {
+    match (choice.pace, choice.provider) {
+        // The small models think least by default already, and `low` would be more than that.
+        (Pace::Quick, Provider::Gemini) if choice.model.contains("flash-lite") => Some("minimal"),
+        (Pace::Quick, Provider::Gemini | Provider::Openai) => Some("low"),
+        // Other servers often ignore or refuse what they do not know.
+        _ => None,
     }
 }
 
@@ -374,6 +416,7 @@ mod tests {
             provider: Provider::Compatible,
             model: "test-model".into(),
             base_url: Some(format!("{}/v1/", server.uri())),
+            pace: Pace::Quick,
         };
         Chat::new(&choice, Some(&"sk-test".into()))
     }
@@ -418,8 +461,8 @@ mod tests {
         let calls = turn.step(&say).await.unwrap();
 
         assert_eq!(
-            (said.recv().await.unwrap(), said.recv().await.unwrap()),
-            ("On ".into(), "it.".into())
+            [said.recv().await.unwrap(), said.recv().await.unwrap()],
+            [Report::Text("On ".into()), Report::Text("it.".into())]
         );
         assert_eq!(calls.len(), 1);
         assert!(matches!(calls[0].action, Ok(Action::Click { .. })), "{calls:?}");
@@ -443,6 +486,7 @@ mod tests {
             provider: Provider::Compatible,
             model: "google/gemini-test".into(),
             base_url: Some(server.uri()),
+            pace: Pace::Quick,
         };
         let mut turn = Chat::new(&choice, None).begin(&[], "click it", &seen());
         let (say, _said) = mpsc::channel(8);
@@ -467,9 +511,49 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let (say, _said) = mpsc::channel(8);
+        let (say, mut said) = mpsc::channel(8);
         let result = model(&server).begin(&[], "hi", &seen()).step(&say).await;
         assert!(result.is_ok(), "{result:?}");
+        // The user should not wonder why nothing happens.
+        let first = said.recv().await.unwrap();
+        assert_eq!(first, Report::Waiting { service: "The model server", pause: MIN_WAIT });
+    }
+
+    #[tokio::test]
+    async fn a_model_that_cannot_think_less_is_asked_only_once() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"reasoning_effort": "low"})))
+            .respond_with(ResponseTemplate::new(400).set_body_string("unknown value"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(stream(&[
+                json!({"choices": [{"delta": {"content": "Hi."}, "finish_reason": "stop"}]}),
+            ]))
+            .with_priority(9)
+            .expect(2)
+            .mount(&server)
+            .await;
+        let chat = Chat { effort: Some("low"), ..model(&server) };
+        let (say, _said) = mpsc::channel(8);
+        for _ in 0..2 {
+            let result = chat.begin(&[], "hi", &seen()).step(&say).await;
+            assert!(result.is_ok(), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn only_quick_models_with_a_known_api_are_told_to_think_less() {
+        let effort = |provider, model: &str, pace| {
+            least_effort(&ModelChoice { provider, model: model.into(), base_url: None, pace })
+        };
+        let flash = "gemini-3.8-flash";
+        assert_eq!(effort(Provider::Gemini, flash, Pace::Quick), Some("low"));
+        assert_eq!(effort(Provider::Gemini, "gemini-3.5-flash-lite", Pace::Quick), Some("minimal"));
+        assert_eq!(effort(Provider::Gemini, flash, Pace::Careful), None);
+        assert_eq!(effort(Provider::Compatible, flash, Pace::Quick), None);
     }
 
     #[tokio::test]

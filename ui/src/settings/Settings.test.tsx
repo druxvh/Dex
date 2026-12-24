@@ -156,7 +156,7 @@ it("saves the chosen model before starting", async () => {
   fireEvent.click(screen.getByText("Start Dex"));
 
   await waitFor(() => expect(calls).toContainEqual(["set_session", { active: true }]));
-  const saved = { provider: "anthropic", model: "model-b", base_url: null };
+  const saved = { provider: "anthropic", model: "model-b", base_url: null, pace: "quick" };
   expect(calls).toContainEqual([
     "save_settings",
     { settings: expect.objectContaining({ model: saved }) },

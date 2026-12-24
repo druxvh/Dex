@@ -101,6 +101,13 @@ pub enum Event {
     Caption(Caption),
     /// An action changed status.
     Action(ActionRecord),
+    /// The model's server asked for a pause, and Dex goes on after it.
+    Waiting {
+        /// Who asked for it.
+        service: String,
+        /// Length of the pause.
+        seconds: u32,
+    },
     /// The user started speaking over the agent.
     BargeIn,
     /// The kill switch fired.
@@ -187,6 +194,13 @@ pub enum AgentMessage {
         /// The stamp of the request behind it. The desktop drops the action if that
         /// request has been cancelled.
         generation: Generation,
+    },
+    /// The model's server asked for a pause, and the agent goes on after it.
+    Waiting {
+        /// Who asked for it.
+        service: String,
+        /// Length of the pause.
+        seconds: u32,
     },
     /// The agent could not continue.
     Problem {

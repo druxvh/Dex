@@ -1,16 +1,19 @@
 //! Claude, through Anthropic's official SDK.
 
 use anthropic::types::messages::{
-    Base64ImageSourceMediaType, CacheControl, ContentBlock, ContentBlockParam, ImageBlockParam,
-    MessageCreateParams, MessageParam, StopReason, Tool, ToolInputSchema, ToolResultBlockParam,
+    Base64ImageSourceMediaType, CacheControl, ContentBlock, ContentBlockParam, EffortLevel,
+    ImageBlockParam, MessageCreateParams, MessageParam, OutputConfig, StopReason, Tool,
+    ToolInputSchema, ToolResultBlockParam,
 };
 use anthropic::types::models::ModelListParams;
 use anthropic::{ApiErrorKind, CallError, Client};
-use dex_core::settings::ModelChoice;
+use dex_core::settings::{ModelChoice, Pace};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::mpsc;
 
-use super::{Exchange, INSTRUCTIONS, MAX_OUTPUT_TOKENS, Observation, ToolCall, ToolResult, Units};
+use super::{
+    Exchange, INSTRUCTIONS, MAX_OUTPUT_TOKENS, Observation, Report, ToolCall, ToolResult, Units,
+};
 use crate::{ServiceError, tools};
 
 const SERVICE: &str = "Anthropic";
@@ -20,6 +23,7 @@ const SERVICE: &str = "Anthropic";
 pub struct Claude {
     client: Client,
     model: String,
+    pace: Pace,
 }
 
 impl Claude {
@@ -31,7 +35,7 @@ impl Claude {
         let client = Client::builder().api_key(key.expose_secret()).build().map_err(|error| {
             ServiceError::Unreachable { service: SERVICE, detail: error.to_string() }
         })?;
-        Ok(Self { client, model: choice.model.clone() })
+        Ok(Self { client, model: choice.model.clone(), pace: choice.pace })
     }
 
     pub(super) async fn list(&self) -> Result<Vec<String>, ServiceError> {
@@ -57,6 +61,9 @@ impl Claude {
             MessageCreateParams::new(self.model.as_str(), messages, i64::from(MAX_OUTPUT_TOKENS))
                 .system(INSTRUCTIONS)
                 .cache_control(CacheControl::ephemeral());
+        if self.pace == Pace::Quick {
+            params = params.output_config(OutputConfig::new().effort(EffortLevel::Low));
+        }
         for tool in tools::definitions() {
             let schema = ToolInputSchema::try_from(tool.schema)
                 .expect("every tool schema describes an object");
@@ -78,7 +85,7 @@ pub struct Turn {
 impl Turn {
     pub(super) async fn step(
         &mut self,
-        say: &mpsc::Sender<String>,
+        reports: &mpsc::Sender<Report>,
     ) -> Result<Vec<ToolCall>, ServiceError> {
         let mut stream = self
             .client
@@ -90,7 +97,7 @@ impl Turn {
         while let Some(event) = stream.try_next().await.map_err(interrupted)? {
             if let Some(text) = event.text_delta() {
                 // The receiver only goes away when the turn is cancelled.
-                let _ = say.send(text.to_owned()).await;
+                let _ = reports.send(Report::Text(text.to_owned())).await;
             }
         }
         let mut reply = stream.final_message().await.map_err(interrupted)?;
