@@ -6,6 +6,8 @@
 
 mod accessibility;
 mod input;
+#[cfg(target_os = "macos")]
+mod keymap;
 mod overrides;
 
 use std::sync::mpsc::{Sender, channel};
@@ -34,6 +36,9 @@ pub enum ActuationError {
     /// The user moved the mouse while Dex was using it.
     #[error("the user took over the mouse")]
     TakenOver,
+    /// The pointer or the focus is on something else than what was approved.
+    #[error("something else was there by then, so Dex did not go on. Look again")]
+    Changed,
     /// The operating system reported an error.
     #[error("the system refused the input: {0}")]
     Input(String),
@@ -62,6 +67,7 @@ impl Desktop {
         if !has_permission() {
             return Err(ActuationError::Denied);
         }
+        accessibility::limit_waits();
         let mut hands = input::Hands::new(kill)?;
         let (jobs, queue) = channel::<Job>();
         thread::Builder::new()
@@ -75,19 +81,22 @@ impl Desktop {
         Ok(Self { jobs })
     }
 
-    /// Carries out an action unless `generation` has been cancelled.
+    /// Carries out an action on `target`, which is what [`Self::target_of`] returned when the
+    /// action was approved, unless `generation` has been cancelled.
     ///
     /// # Errors
     ///
-    /// Returns [`ActuationError::Cancelled`] or [`ActuationError::TakenOver`] if the user
-    /// intervened, even halfway through typing, or [`ActuationError::Input`] if the
-    /// operating system refused.
+    /// Returns [`ActuationError::Changed`] if it would hit something else by now,
+    /// [`ActuationError::Cancelled`] or [`ActuationError::TakenOver`] if the user intervened,
+    /// all of them even halfway through typing, or [`ActuationError::Input`] if the operating
+    /// system refused.
     pub async fn perform(
         &self,
         action: Action,
+        target: Option<Target>,
         generation: Generation,
     ) -> Result<(), ActuationError> {
-        self.run(move |hands| hands.perform(&action, generation)).await?
+        self.run(move |hands| hands.perform(&action, target.as_ref(), generation)).await?
     }
 
     /// Returns the UI element `action` would affect, or `None` if that is unclear.
@@ -98,7 +107,7 @@ impl Desktop {
                 let (x, y) = hands.locate(at);
                 accessibility::element_at(x, y)
             }
-            Action::Type { .. } | Action::Hotkey { .. } => accessibility::focused_element(),
+            Action::Type { .. } | Action::Hotkey { .. } => accessibility::focus()?.target(),
             _ => None,
         })
         .await

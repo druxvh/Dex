@@ -171,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_text_never_reaches_the_log() {
+    fn descriptions_never_contain_typed_text() {
         let shown = Action::Type { text: "hunter2".into() }.to_string();
         assert_eq!(shown, "Type 7 characters");
     }

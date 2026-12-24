@@ -8,7 +8,7 @@ use dex_actuation::{ActuationError, Desktop};
 use dex_core::action::{Action, ActionId};
 use dex_core::event::{ActionRecord, ActionStatus, ClientMessage, Event};
 use dex_core::kill::Generation;
-use dex_core::safety::{ControlMode, Target, Verdict, evaluate};
+use dex_core::safety::{ControlMode, Target, Verdict, evaluate, is_unchanged};
 use dex_transport::Uplink;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -17,6 +17,9 @@ use crate::Shared;
 
 /// How long a question stays open. Silence means no.
 const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Longest name shown in a question. Some applications use whole documents as a name.
+const MAX_LABEL_CHARS: usize = 80;
 
 /// An action on its way to the operating system.
 #[derive(Debug)]
@@ -29,9 +32,11 @@ pub(crate) struct Act {
 /// Whatever carries out actions. Tests replace it.
 pub(crate) trait Hands: Send + Sync + 'static {
     fn target_of(&self, action: &Action) -> impl Future<Output = Option<Target>> + Send;
+    /// Acts only if `target`, as [`Self::target_of`] returned it, is still what would be hit.
     fn perform(
         &self,
         action: Action,
+        target: Option<Target>,
         generation: Generation,
     ) -> impl Future<Output = Result<(), ActuationError>> + Send;
 }
@@ -42,9 +47,14 @@ impl Hands for Option<Desktop> {
         self.as_ref()?.target_of(action).await
     }
 
-    async fn perform(&self, action: Action, generation: Generation) -> Result<(), ActuationError> {
+    async fn perform(
+        &self,
+        action: Action,
+        target: Option<Target>,
+        generation: Generation,
+    ) -> Result<(), ActuationError> {
         match self {
-            Some(desktop) => desktop.perform(action, generation).await,
+            Some(desktop) => desktop.perform(action, target, generation).await,
             None => Err(ActuationError::Denied),
         }
     }
@@ -103,13 +113,14 @@ impl<H: Hands> Gate<H> {
                     return refusal;
                 }
                 // The approval was for what was there when Dex asked.
-                if self.hands.target_of(&act.action).await != target {
+                let now = self.hands.target_of(&act.action).await;
+                if !is_unchanged(target.as_ref(), now.as_ref()) {
                     let message = "the screen changed while waiting for approval".to_owned();
                     return ActionStatus::Denied { message };
                 }
             }
         }
-        match self.hands.perform(act.action.clone(), act.generation).await {
+        match self.hands.perform(act.action.clone(), target, act.generation).await {
             Ok(()) => ActionStatus::Done,
             Err(ActuationError::Cancelled) => ActionStatus::Cancelled,
             Err(ActuationError::TakenOver) => {
@@ -145,7 +156,11 @@ impl<H: Hands> Gate<H> {
 
 /// Adds what the action would hit, so the user knows what they are approving.
 fn summarize(action: &Action, target: Option<&Target>) -> String {
-    match (action, target.and_then(|target| target.label.as_deref())) {
+    let label = target.and_then(Target::label).map(|label| {
+        let shown: String = label.chars().take(MAX_LABEL_CHARS).collect();
+        if shown.len() < label.len() { shown + "\u{2026}" } else { shown }
+    });
+    match (action, label) {
         (Action::Click { .. }, Some(label)) => format!("{action} \u{201c}{label}\u{201d}"),
         (Action::Type { .. }, Some(label)) => format!("{action} into \u{201c}{label}\u{201d}"),
         _ => action.to_string(),
@@ -175,10 +190,16 @@ mod tests {
         async fn target_of(&self, _: &Action) -> Option<Target> {
             let mut labels = self.labels.lock().unwrap();
             let label = if labels.len() > 1 { labels.remove(0) } else { labels[0] };
-            Some(Target { label: Some(label.into()), ..Target::default() })
+            Some(Target { names: vec![label.into()], ..Target::default() })
         }
 
-        async fn perform(&self, action: Action, _: Generation) -> Result<(), ActuationError> {
+        async fn perform(
+            &self,
+            action: Action,
+            target: Option<Target>,
+            _: Generation,
+        ) -> Result<(), ActuationError> {
+            assert!(target.is_some(), "knows what was approved");
             self.performed.lock().unwrap().push(action);
             Ok(())
         }

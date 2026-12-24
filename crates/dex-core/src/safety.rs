@@ -27,12 +27,67 @@ pub enum ControlMode {
 /// The UI element an action would affect, as reported by the accessibility API.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Target {
-    /// Visible name, such as the title of a button.
-    pub label: Option<String>,
+    /// Every name it goes by, the visible one first and none of them shortened. Empty if
+    /// nothing says what the element does.
+    pub names: Vec<String>,
+    /// The element takes text.
+    pub editable: bool,
     /// The element is a password field.
     pub secure: bool,
     /// The element belongs to Dex, for example its settings.
     pub own: bool,
+    /// What tells it apart from another element with the same name.
+    pub place: Place,
+}
+
+/// Which element it is, as far as the accessibility API can tell.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    /// Process that owns the element.
+    pub process: i32,
+    /// Accessibility role, such as `AXButton`.
+    pub role: String,
+    /// Left, top, right and bottom edge in screen points.
+    pub edges: Option<[i32; 4]>,
+}
+
+/// Points an edge may move without the element counting as another one. Buttons may grow or
+/// lift a little under the pointer.
+const EDGE_TOLERANCE: u32 = 8;
+
+impl Target {
+    /// Returns the name to show to the user.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        self.names.first().map(String::as_str)
+    }
+
+    fn is_still(&self, now: &Self) -> bool {
+        let stayed = match (self.place.edges, now.place.edges) {
+            (Some(before), Some(now)) => {
+                before.iter().zip(now).all(|(edge, now)| edge.abs_diff(now) <= EDGE_TOLERANCE)
+            }
+            (before, now) => before == now,
+        };
+        let unplaced = |target: &Self| Self {
+            place: Place { edges: None, ..target.place.clone() },
+            ..target.clone()
+        };
+        stayed && unplaced(self) == unplaced(now)
+    }
+}
+
+/// Returns whether an action would still hit what the gate, or the user, approved.
+///
+/// Two unidentified targets count as the same, because there is nothing to compare. The
+/// user was told so before approving.
+#[must_use]
+pub fn is_unchanged(approved: Option<&Target>, now: Option<&Target>) -> bool {
+    match (approved, now) {
+        (Some(approved), Some(now)) => approved.is_still(now),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// Why the gate stopped an action.
@@ -51,6 +106,10 @@ pub enum Reason {
     RiskyTarget,
     /// The accessibility API could not say what is under the pointer.
     UnknownTarget,
+    /// A double-click opens files and starts applications.
+    DoubleClick,
+    /// Nothing that takes text has the focus, so letters would act as shortcuts.
+    NoTextField,
     /// The text contains a line break or control character, which can submit or execute it.
     SubmitsText,
     /// The text is longer than [`MAX_UNCONFIRMED_CHARS`].
@@ -68,6 +127,8 @@ impl fmt::Display for Reason {
             Self::OwnWindow => "This would change Dex itself",
             Self::RiskyTarget => "This may be hard to undo",
             Self::UnknownTarget => "Dex can't tell what this would change",
+            Self::DoubleClick => "A double-click can open or start something",
+            Self::NoTextField => "This is not a text field, so letters may act as shortcuts",
             Self::SubmitsText => "This text can submit a form or run a command",
             Self::LongText => "This is a lot of text",
             Self::UnlistedHotkey => "This shortcut can change or close things",
@@ -89,8 +150,8 @@ pub enum Verdict {
 /// Text longer than this needs a confirmation, whatever it says.
 pub const MAX_UNCONFIRMED_CHARS: usize = 500;
 
-/// Whole words in a control's name that suggest an effect outside the current document,
-/// or one that is hard to undo.
+/// Words in a control's name that suggest an effect outside the current document, or one
+/// that is hard to undo. Two words in a row count as one, so "Log Out" is `logout`.
 const RISKY_WORDS: &[&str] = &[
     "accept",
     "agree",
@@ -99,6 +160,7 @@ const RISKY_WORDS: &[&str] = &[
     "authorize",
     "buy",
     "checkout",
+    "clear",
     "close",
     "confirm",
     "delete",
@@ -106,6 +168,7 @@ const RISKY_WORDS: &[&str] = &[
     "discard",
     "empty",
     "erase",
+    "execute",
     "format",
     "grant",
     "install",
@@ -113,6 +176,7 @@ const RISKY_WORDS: &[&str] = &[
     "merge",
     "order",
     "overwrite",
+    "paste",
     "pay",
     "post",
     "publish",
@@ -124,6 +188,7 @@ const RISKY_WORDS: &[&str] = &[
     "restart",
     "restore",
     "revoke",
+    "run",
     "send",
     "share",
     "shut",
@@ -135,6 +200,7 @@ const RISKY_WORDS: &[&str] = &[
     "trust",
     "uninstall",
     "unsubscribe",
+    "upload",
     "wipe",
 ];
 
@@ -178,21 +244,26 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
         | Action::ClearOverlay
         | Action::Scroll { .. }
         | Action::Click { button: MouseButton::Right, .. } => None,
-        Action::Click { .. } => match target.and_then(|target| target.label.as_deref()) {
-            None => Some(Reason::UnknownTarget),
-            Some(label) if is_risky_label(label) => Some(Reason::RiskyTarget),
-            Some(_) => None,
+        Action::Click { double, .. } => match target {
+            Some(target) if target.names.iter().any(|name| is_risky_name(name)) => {
+                Some(Reason::RiskyTarget)
+            }
+            // This only moves the cursor, or selects a word.
+            Some(target) if target.editable => None,
+            Some(target) if !target.names.is_empty() => double.then_some(Reason::DoubleClick),
+            _ => Some(Reason::UnknownTarget),
         },
         Action::Type { text } => {
             if text.chars().any(char::is_control) {
                 Some(Reason::SubmitsText)
             } else if text.chars().count() > MAX_UNCONFIRMED_CHARS {
                 Some(Reason::LongText)
-            } else if target.is_none() {
-                // It could be a password field.
-                Some(Reason::UnknownTarget)
             } else {
-                None
+                match target {
+                    // It could be a password field.
+                    None => Some(Reason::UnknownTarget),
+                    Some(target) => (!target.editable).then_some(Reason::NoTextField),
+                }
             }
         }
         Action::Hotkey { modifiers, key } => {
@@ -201,10 +272,20 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
     }
 }
 
-fn is_risky_label(label: &str) -> bool {
-    label
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| RISKY_WORDS.iter().any(|risky| word.eq_ignore_ascii_case(risky)))
+fn is_risky_name(name: &str) -> bool {
+    let is_risky = |word: &str| {
+        // Tooltips say "Deletes the page".
+        let singular = word.strip_suffix(['s', 'S']).unwrap_or(word);
+        RISKY_WORDS
+            .iter()
+            .any(|risky| word.eq_ignore_ascii_case(risky) || singular.eq_ignore_ascii_case(risky))
+    };
+    let mut before = "";
+    name.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).any(|word| {
+        let pair = format!("{before}{word}");
+        before = word;
+        is_risky(word) || is_risky(&pair)
+    })
 }
 
 fn is_safe_hotkey(modifiers: &[Modifier], key: Key) -> bool {
@@ -244,7 +325,15 @@ mod tests {
     }
 
     fn named(label: &str) -> Target {
-        Target { label: Some(label.into()), ..Target::default() }
+        Target { names: vec![label.into()], ..Target::default() }
+    }
+
+    fn field(label: &str) -> Target {
+        Target { editable: true, ..named(label) }
+    }
+
+    fn typing(text: &str) -> Action {
+        Action::Type { text: text.into() }
     }
 
     fn guarded(action: &Action, target: Option<&Target>) -> Verdict {
@@ -260,15 +349,66 @@ mod tests {
 
     #[test]
     fn risky_clicks_ask_first() {
-        for label in
-            ["Delete", "Move to Trash", "SEND", "Pay $20.00", "Sign out", "Don\u{2019}t Allow"]
-        {
+        for label in [
+            "Delete",
+            "Move to Trash",
+            "SEND",
+            "Pay $20.00",
+            "Sign out",
+            "Log Out",
+            "Check out",
+            "Paste",
+            "Don\u{2019}t Allow",
+        ] {
             assert_eq!(
                 guarded(&click(), Some(&named(label))),
                 Verdict::Confirm(Reason::RiskyTarget),
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn a_risky_name_cannot_hide_behind_another() {
+        let long = format!("{} delete", "very ".repeat(100));
+        for names in [["OK", "Deletes and sends"], ["OK", "Send now"], ["OK", long.as_str()]] {
+            let names = names.map(String::from).to_vec();
+            let target = Target { names, editable: true, ..Target::default() };
+            assert_eq!(
+                guarded(&click(), Some(&target)),
+                Verdict::Confirm(Reason::RiskyTarget),
+                "{target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn double_clicks_ask_unless_they_select_a_word() {
+        let at = Point::new(0.5, 0.5).unwrap();
+        let twice = Action::Click { at, button: MouseButton::Left, double: true };
+        assert_eq!(
+            guarded(&twice, Some(&named("setup.command"))),
+            Verdict::Confirm(Reason::DoubleClick)
+        );
+        assert_eq!(guarded(&twice, Some(&field("Message"))), Verdict::Allow);
+    }
+
+    #[test]
+    fn an_approval_covers_one_element() {
+        let button = |edges, process| Target {
+            place: Place { process, role: "AXButton".into(), edges: Some(edges) },
+            ..named("Delete")
+        };
+        let first = button([10, 10, 90, 30], 1);
+        let same = |now: &Target| is_unchanged(Some(&first), Some(now));
+        assert!(same(&first));
+        assert!(same(&button([8, 8, 92, 32], 1)), "grew a little when hovered");
+        assert!(!same(&button([10, 40, 90, 60], 1)), "the next row");
+        assert!(!same(&button([10, 10, 90, 30], 2)), "another application");
+        assert!(!same(&Target { secure: true, ..first.clone() }));
+        assert!(!is_unchanged(Some(&first), None));
+        assert!(!is_unchanged(None, Some(&first)));
+        assert!(is_unchanged(None, None));
     }
 
     #[test]
@@ -282,19 +422,29 @@ mod tests {
 
     #[test]
     fn dex_cannot_quietly_change_its_own_settings() {
-        let own = Target { label: Some("Guarded".into()), own: true, ..Target::default() };
-        for action in [click(), Action::Type { text: "hi".into() }] {
+        let own = Target { own: true, ..field("Server address") };
+        for action in [click(), typing("hi")] {
             assert_eq!(guarded(&action, Some(&own)), Verdict::Confirm(Reason::OwnWindow));
         }
     }
 
     #[test]
     fn text_that_can_execute_asks_first() {
-        let run = Action::Type { text: "rm -rf ~\n".into() };
-        assert_eq!(guarded(&run, None), Verdict::Confirm(Reason::SubmitsText));
-        let greet = Action::Type { text: "Hello".into() };
-        assert_eq!(guarded(&greet, Some(&named("Message"))), Verdict::Allow);
-        assert_eq!(guarded(&greet, None), Verdict::Confirm(Reason::UnknownTarget));
+        let run = typing("rm -rf ~\n");
+        assert_eq!(guarded(&run, Some(&field("Shell"))), Verdict::Confirm(Reason::SubmitsText));
+        assert_eq!(guarded(&typing("Hello"), Some(&field("Message"))), Verdict::Allow);
+    }
+
+    #[test]
+    fn typing_outside_a_text_field_asks_first() {
+        // A space presses the focused button, and single letters are shortcuts on many sites.
+        for text in [" ", "#", "Hello"] {
+            assert_eq!(
+                guarded(&typing(text), Some(&named("Delete"))),
+                Verdict::Confirm(Reason::NoTextField)
+            );
+            assert_eq!(guarded(&typing(text), None), Verdict::Confirm(Reason::UnknownTarget));
+        }
     }
 
     #[test]
@@ -317,7 +467,7 @@ mod tests {
         #[test]
         fn no_mode_ever_types_a_password(text in ".*", mode in 0..3_usize) {
             let mode = [ControlMode::Guide, ControlMode::Guarded, ControlMode::AskAlways][mode];
-            let target = Target { label: Some("Password".into()), secure: true, own: false };
+            let target = Target { secure: true, ..field("Password") };
             let verdict = evaluate(&Action::Type { text }, Some(&target), mode);
             prop_assert!(matches!(verdict, Verdict::Deny(_)));
         }

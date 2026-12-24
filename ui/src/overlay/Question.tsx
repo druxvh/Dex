@@ -8,6 +8,8 @@ const WHY: Record<Reason, string> = {
   own_window: "This would change Dex itself",
   risky_target: "This may be hard to undo",
   unknown_target: "Dex can’t tell what this would change",
+  double_click: "A double-click can open or start something",
+  no_text_field: "This is not a text field, so letters may act as shortcuts",
   submits_text: "This text can submit a form or run a command",
   long_text: "This is a lot of text",
   unlisted_hotkey: "This shortcut can change or close things",

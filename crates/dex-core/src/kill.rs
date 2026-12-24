@@ -1,5 +1,6 @@
 //! The kill switch: one call cancels everything queued or running.
 
+use std::hash::{BuildHasher as _, RandomState};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,9 @@ use tokio::sync::watch;
 /// request that caused it. Triggering starts a new generation, which makes all earlier
 /// actions stale at once: those waiting in a channel, and those the agent sent before it
 /// learned that it was cancelled.
+///
+/// The first generation is random. A remote agent may still be working on a request from
+/// before the app was restarted, and must not hit a number that is in use again.
 #[derive(Debug, Clone)]
 pub struct KillSwitch {
     current: watch::Sender<u64>,
@@ -22,7 +26,8 @@ pub struct Generation(u64);
 
 impl Default for KillSwitch {
     fn default() -> Self {
-        Self { current: watch::Sender::new(0) }
+        // Half the range is left for counting up.
+        Self { current: watch::Sender::new(RandomState::new().hash_one(()) >> 1) }
     }
 }
 
@@ -104,6 +109,16 @@ mod tests {
         assert!(!kill.is_stale(kill.generation()));
         // Must resolve immediately even though the trigger came first.
         kill.cancelled(before).await;
+    }
+
+    #[test]
+    fn another_run_of_the_app_does_not_reuse_generations() {
+        let [before, now] = [KillSwitch::default(), KillSwitch::default()];
+        let old: Vec<_> = (0..100).map(|_| before.trigger()).collect();
+        for _ in 0..100 {
+            now.trigger();
+            assert!(old.iter().all(|generation| now.is_stale(*generation)));
+        }
     }
 
     #[test]
