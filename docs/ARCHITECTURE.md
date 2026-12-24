@@ -24,13 +24,15 @@ flowchart LR
 
 ## The loops
 
-1. **Perception** (`dex-perception`). Looks at the screen five times a second and passes a
-   frame on only if a 64 by 36 grid of samples changed. The notch's own area is ignored.
+1. **Perception** (`dex-perception`). Looks at the screen five times a second, and faster for a
+   moment after something changed. It passes a frame on only if a 64 by 36 grid of samples
+   changed. What Dex draws itself, the notch and the marks around its pointer, does not count.
    Silero VAD runs locally on the microphone, and only audio around speech leaves this loop.
    When the user starts talking, playback stops at once: that is barge-in.
 2. **Agent** (`dex-agent`). Runs a turn: transcribe if needed, call the model with the
    conversation, the screen and the desktop context, stream sentences to the voice, and turn
-   tool calls into actions. It waits for each result before going on.
+   tool calls into actions. It waits for each result, and for the screen to settle, before
+   going on.
 3. **Safety and actuation** (`dex-runtime/src/actuate.rs`, `dex-actuation`). Finds out what is
    under the pointer, asks the safety gate, asks the user if the gate says so, then acts.
 4. **Overlay** (`src-tauri`, `ui`). Shows what is on the bus. It has no command that could
@@ -39,6 +41,33 @@ flowchart LR
 `dex-runtime::Engine` starts and stops a session, and is all the desktop shell knows about. A
 session can be stopped while it is still starting, and the old one is always gone before the
 next one begins.
+
+## Speed
+
+Most of the time between a request and the first click is the model's. What Dex does about the rest:
+
+- **Pace.** *Quick*, the default, asks each provider for the least thinking the model allows.
+  *Careful* leaves it to the model. A server that refuses the setting is asked again without it.
+- **Several actions per answer.** The model is told to send the steps it is sure of together, so
+  that a click and the typing after it take one round trip.
+- **Waiting for the screen, not the clock.** After an action the agent looks as soon as the screen
+  has reacted and been calm for 180 ms, and goes on after 0.7 s if nothing happened.
+- **Open connections** are kept between turns.
+- When a provider makes Dex wait, for example on a free plan, the notch says so.
+
+The log has the milliseconds of each step. [LIVE.md](LIVE.md) is the plan for what is left.
+
+## Hands
+
+The pointer glides to its target in 140 to 380 ms, along a path that starts and ends gently
+(`dex-actuation/src/glide.rs`). The kill switch is checked right before each step, 8 ms apart, and
+the position after it: if the pointer is not where Dex put it, the user has taken over.
+Scrolling is split into steps with the same checks.
+
+`Desktop` reports what it does as a `Cue`, and `ui/src/overlay/Hands.tsx` draws it: a ring that
+travels by the same formula, a ripple for a click, an outline around the field Dex types into. The
+marks are gone 400 ms after the last movement. Until then, changes in their place are not taken for
+a reaction of the screen.
 
 ## Links
 
@@ -62,7 +91,7 @@ sentence it is sending and those queued behind it.
 **Generations.** The kill switch is a counter. Each request is stamped with the current value,
 and the stamp travels to the agent and back on every action. Triggering the switch raises the
 counter, so an action that was already on its way is stale when it arrives. The check runs
-before every click and every few typed characters. The counter starts at a random number, so a
+before every click, every step of a movement and every few typed characters. The counter starts at a random number, so a
 remote worker that missed a restart of the app cannot hit a stamp that is in use again.
 
 **Triggers.** Esc twice within 400 ms, the tray menu, moving the mouse while Dex uses it, or the
@@ -175,6 +204,12 @@ asleep when nothing goes on. Without moods, only the four states of the agent ar
 **The glass** is a `NSVisualEffectView` behind the page (`src-tauri/src/glass.rs`), because a web
 view can't blur other apps' windows. The page tells it in every frame of an animation where the
 notch is, and nothing once the notch has settled. Other systems get a darker tint instead.
+
+## Windows and the Dock
+
+Opening Dex opens settings. While that window is open, Dex is an application like any other, with
+an icon in the Dock. Closing it leaves the notch and the menu bar icon, and macOS then counts Dex
+as an accessory: only those may draw over another application that fills the screen.
 
 ## Decisions
 

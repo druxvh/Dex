@@ -19,7 +19,7 @@ npm run app
 ```
 
 The first build downloads WebRTC and takes several minutes. Dex starts with a scripted demo that
-needs no key. To connect a model, open **Settings** from the menu bar icon.
+needs no key. Settings opens every time you open Dex, and from the menu bar icon.
 
 To install Dex as an app, build it with a certificate of your own, so that macOS keeps its
 permissions from one build to the next:
@@ -60,6 +60,7 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
   **Ask always** asks before every action. **Full control** does everything without asking.
+- You see what it does: the pointer glides with a ring around it, and the notch says what is next.
 - Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
 - Dex never types into password fields, in any mode.
 - **Settings → History** lists what Dex did. It stays on your Mac, without the text Dex typed, for
