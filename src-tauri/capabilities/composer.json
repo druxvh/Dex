@@ -3,5 +3,10 @@
   "identifier": "composer",
   "description": "The text field under the notch.",
   "windows": ["composer"],
-  "permissions": ["allow-send-text", "allow-close-composer"]
+  "permissions": [
+    "allow-send-text",
+    "allow-close-composer",
+    "allow-load-appearance",
+    "allow-set-glass"
+  ]
 }

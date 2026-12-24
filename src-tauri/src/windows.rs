@@ -2,7 +2,11 @@
 
 use std::sync::PoisonError;
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use dex_core::settings::Position;
+use tauri::{
+    AppHandle, LogicalPosition, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
+};
 
 use crate::Dex;
 
@@ -48,6 +52,9 @@ pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
             return hide_composer(app);
         }
         remember_focus(app);
+        if let Some(place) = composer_place(app)? {
+            window.set_position(place)?;
+        }
         window.show()?;
         return window.set_focus();
     }
@@ -64,12 +71,25 @@ pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
             .always_on_top(true)
             .visible_on_all_workspaces(true)
             .inner_size(width, height);
-    if let Some(monitor) = app.primary_monitor()? {
-        let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
-        let top = COMPOSER_TOP + safe_area_top(app);
-        builder = builder.position((screen.width - width) / 2.0, top);
+    if let Some(place) = composer_place(app)? {
+        builder = builder.position(place.x, place.y);
     }
     builder.build()?.set_focus()
+}
+
+/// Returns where the composer goes: under the notch, on the side the user chose.
+fn composer_place(app: &AppHandle) -> tauri::Result<Option<LogicalPosition<f64>>> {
+    let Some(monitor) = app.primary_monitor()? else { return Ok(None) };
+    let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
+    let room = screen.width - COMPOSER_SIZE.0;
+    let dex = app.state::<Dex>();
+    let position = dex.appearance.lock().unwrap_or_else(PoisonError::into_inner).position;
+    let x = match position {
+        Position::Left => 0.0,
+        Position::Center => room / 2.0,
+        Position::Right => room,
+    };
+    Ok(Some(LogicalPosition::new(x, COMPOSER_TOP + safe_area_top(app))))
 }
 
 /// Hides the text field and gives the focus back to the application the user was in.

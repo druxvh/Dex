@@ -494,19 +494,19 @@ mod tests {
         engine.start(&silent(), &Keys::new()).await.unwrap();
         assert!(engine.ask("where is it?".into()).await);
 
-        let (mut said, mut states) = (String::new(), Vec::new());
+        let (mut said, mut states, mut actions) = (String::new(), Vec::new(), Vec::new());
         while states.last() != Some(&AgentState::Idle) {
             match events.recv().await.unwrap() {
                 Event::Caption(Caption { speaker: Who::Agent, delta, .. }) => said += &delta,
                 Event::State { state } => states.push(state),
                 Event::Problem { message } => panic!("{message}"),
+                Event::Action(record) => actions.push(record),
                 _ => {}
             }
         }
         assert!(said.contains("scripted demo"), "{said}");
         assert!(states.contains(&AgentState::Thinking) && states.contains(&AgentState::Speaking));
-        let log = engine.bus().recent_actions();
-        assert_eq!(log.len(), 2, "one highlight, then cleared: {log:?}");
+        assert_eq!(actions.len(), 2, "one highlight, then cleared: {actions:?}");
     }
 
     #[tokio::test(start_paused = true)]

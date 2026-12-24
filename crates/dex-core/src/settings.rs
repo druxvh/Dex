@@ -151,6 +151,162 @@ pub enum Connection {
     },
 }
 
+/// What the notch is made of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Background {
+    /// Solid black, like the camera housing.
+    #[default]
+    Black,
+    /// Frosted glass that blurs whatever is behind it.
+    Glass,
+}
+
+/// How large the notch is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[expect(missing_docs, reason = "the names say it")]
+pub enum NotchSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+/// Where along the top edge of the screen the notch is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[expect(missing_docs, reason = "the names say it")]
+pub enum Position {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// Colour of the beam, the glow of the eyes and everything Dex points with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[expect(missing_docs, reason = "the names say it")]
+pub enum Accent {
+    #[default]
+    Mint,
+    Blue,
+    Violet,
+    Rose,
+    Amber,
+    White,
+}
+
+/// The light that travels around the notch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum BeamStyle {
+    /// No light.
+    Off,
+    /// Only the thin line on the edge.
+    Line,
+    /// The line, and the light it throws around the notch.
+    #[default]
+    Glow,
+}
+
+/// Shape of the eyes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum EyeShape {
+    /// Tall and narrow.
+    #[default]
+    Pill,
+    /// Circles.
+    Round,
+    /// Wide, with small corners.
+    Block,
+}
+
+/// What the notch does when nothing is going on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum WhenIdle {
+    /// Stays as it is.
+    #[default]
+    Stay,
+    /// Fades, but never goes away: it is the sign that Dex can see the screen.
+    Fade,
+}
+
+/// How Dex looks on the screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct Appearance {
+    /// What the notch is made of.
+    pub background: Background,
+    /// How dark the glass is, in percent. More than 100 counts as 100.
+    pub tint: u8,
+    /// How large the notch is.
+    pub size: NotchSize,
+    /// Where the notch is.
+    pub position: Position,
+    /// Colour of everything that shines.
+    pub accent: Accent,
+    /// The light around the notch.
+    pub beam: BeamStyle,
+    /// Shape of the eyes.
+    pub eyes: EyeShape,
+    /// Whether the eyes show moods, such as sleepy or happy, and not only what Dex does.
+    pub expressive: bool,
+    /// Whether the notch shows Dex's name.
+    pub show_name: bool,
+    /// Whether the notch shows what is said. Questions and problems always show.
+    pub show_captions: bool,
+    /// What happens when nothing is going on.
+    pub when_idle: WhenIdle,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            background: Background::default(),
+            tint: 45,
+            size: NotchSize::default(),
+            position: Position::default(),
+            accent: Accent::default(),
+            beam: BeamStyle::default(),
+            eyes: EyeShape::default(),
+            expressive: true,
+            show_name: true,
+            show_captions: true,
+            when_idle: WhenIdle::default(),
+        }
+    }
+}
+
+/// How long the history of actions is kept on this computer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Retention {
+    /// Nothing is written down.
+    Off,
+    /// Seven days.
+    Week,
+    /// Thirty days.
+    #[default]
+    Month,
+}
+
+impl Retention {
+    /// Returns the number of days, or `None` if nothing is kept.
+    #[must_use]
+    pub fn days(self) -> Option<u32> {
+        match self {
+            Self::Off => None,
+            Self::Week => Some(7),
+            Self::Month => Some(30),
+        }
+    }
+}
+
 /// Everything the user can configure except secrets.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -166,6 +322,10 @@ pub struct Settings {
     pub control: ControlMode,
     /// How the desktop reaches the agent.
     pub connection: Connection,
+    /// How Dex looks.
+    pub appearance: Appearance,
+    /// How long the history is kept.
+    pub history: Retention,
 }
 
 /// A setting cannot work as entered.
@@ -198,6 +358,14 @@ pub enum InvalidSettings {
 }
 
 impl Settings {
+    /// Returns whether a running session has to start again to follow `new`.
+    #[must_use]
+    pub fn needs_restart(&self, new: &Self) -> bool {
+        let looks_like_new =
+            Self { appearance: new.appearance.clone(), history: new.history, ..self.clone() };
+        looks_like_new != *new
+    }
+
     /// Checks that every part is complete and that no address leaks data in plain text.
     ///
     /// # Errors
@@ -383,5 +551,20 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"control":"guide"}"#).unwrap();
         assert_eq!(settings.control, ControlMode::Guide);
         assert_eq!(settings.connection, Connection::Local);
+        assert_eq!(settings.appearance, Appearance::default());
+
+        let part = r#"{"appearance":{"accent":"rose"}}"#;
+        let settings: Settings = serde_json::from_str(part).unwrap();
+        let expected = Appearance { accent: Accent::Rose, ..Appearance::default() };
+        assert_eq!(settings.appearance, expected);
+    }
+
+    #[test]
+    fn a_new_look_does_not_interrupt_a_session() {
+        let old = Settings::default();
+        let appearance = Appearance { background: Background::Glass, ..Appearance::default() };
+        let new = Settings { appearance, history: Retention::Off, ..old.clone() };
+        assert!(!old.needs_restart(&new));
+        assert!(old.needs_restart(&Settings { control: ControlMode::Guide, ..new }));
     }
 }

@@ -1,0 +1,53 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { type Change, initial, type Overlay, reduce } from "./model";
+import { FLASH_MS, lookedAt, moodOf, useMood } from "./mood";
+
+const play = (changes: Change[], from: Overlay = initial) => changes.reduce(reduce, from);
+const asking: Change = {
+  type: "action",
+  id: 1,
+  action: { type: "click", at: { x: 0.9, y: 0.4 }, button: "left", double: false },
+  summary: "Click “Delete”",
+  status: { type: "awaiting_approval", reason: "risky_target" },
+};
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const follow = (start: Overlay, expressive = true) =>
+  renderHook(({ overlay }) => useMood(overlay, expressive), { initialProps: { overlay: start } });
+const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+it("lets a question win over everything else", () => {
+  const overlay = play([{ type: "problem", message: "Oops" }, asking]);
+  expect(moodOf(overlay, "happy")).toBe("asking");
+  expect(lookedAt(overlay, "asking")).toEqual({ x: 0.9, y: 0.4 });
+});
+
+it("wakes up, gets bored, falls asleep, and is back at once", () => {
+  const { result, rerender } = follow(play([{ type: "session", active: true }]));
+  expect(result.current).toBe("waking");
+  pass(FLASH_MS.waking);
+  expect(result.current).toBe("idle");
+  pass(45_000);
+  expect(result.current).toBe("drowsy");
+  pass(75_000);
+  expect(result.current).toBe("asleep");
+  rerender({ overlay: play([{ type: "state", state: "listening" }]) });
+  expect(result.current).toBe("listening");
+  rerender({ overlay: initial });
+  expect(result.current).toBe("idle");
+});
+
+it("shows only the four states when the user wants plain eyes", () => {
+  const { result, rerender } = follow(play([{ type: "session", active: true }]), false);
+  expect(result.current).toBe("idle");
+  pass(300_000);
+  expect(result.current).toBe("idle");
+  rerender({ overlay: play([asking]) });
+  expect(result.current).toBe("listening");
+});

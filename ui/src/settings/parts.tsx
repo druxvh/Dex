@@ -47,6 +47,29 @@ export function Choices<T extends string>(props: {
   );
 }
 
+/** One setting that is on or off. */
+export function Toggle(props: {
+  title: string;
+  hint: string;
+  value: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <label className="flex items-center gap-3 text-[13px]">
+      <span className="flex-1">
+        <span className="block font-medium">{props.title}</span>
+        <span className="block text-[12px] text-white/50">{props.hint}</span>
+      </span>
+      <input
+        type="checkbox"
+        className="size-4 accent-mint"
+        checked={props.value}
+        onChange={(event) => props.onChange(event.target.checked)}
+      />
+    </label>
+  );
+}
+
 /** Keeps what was entered for each option, so that looking at another one loses nothing. */
 export function useKept<T>() {
   const kept = useRef(new Map<string, T>());

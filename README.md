@@ -37,6 +37,11 @@ Keys are stored in your keychain, each for one server, and never sent anywhere e
 Speech is separate: macOS's own voice works offline, and any server with OpenAI's audio API can
 transcribe and speak.
 
+## Make it yours
+
+Settings has an **Appearance** tab with a live preview: black or real frosted glass, accent colour,
+beam, eyes, moods, size, place, and what the notch shows.
+
 ## You stay in control
 
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
@@ -44,6 +49,8 @@ transcribe and speak.
   **Ask always** asks before every action.
 - Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
 - Dex never types into password fields.
+- **Settings → History** lists what Dex did. It stays on your Mac, without the text Dex typed, for
+  30 days, 7 days or not at all.
 - While a session with a real model runs, screenshots go to the provider you chose. Speech is
   detected on your Mac, and only what you say is sent to be transcribed.
 

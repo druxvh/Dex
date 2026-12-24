@@ -3,6 +3,8 @@
 fn main() {
     let commands = tauri_build::AppManifest::new().commands(&[
         "overlay_ready",
+        "load_appearance",
+        "set_glass",
         "notch_bounds",
         "send_text",
         "close_composer",
@@ -13,6 +15,8 @@ fn main() {
         "list_models",
         "open_permission",
         "set_session",
+        "load_history",
+        "clear_history",
     ]);
     let attributes = tauri_build::Attributes::new().app_manifest(commands);
     if let Err(error) = tauri_build::try_build(attributes) {

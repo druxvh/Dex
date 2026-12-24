@@ -115,13 +115,37 @@ have to be encrypted or on this computer, and redirects are not followed.
 OpenAI, Gemini and compatible servers share one adapter for the Chat Completions protocol.
 Claude uses Anthropic's own SDK.
 
+## History
+
+`src-tauri/src/history.rs` listens to the bus and writes what Dex did to `history.db`, a SQLite
+file in the app's data folder that only the user can read. An entry is the summary the user saw,
+the outcome, whether they were asked, and when. There is no column for typed text or
+screenshots, but a summary does name the control: "Click “Send”".
+
+Entries go after 30 days by default, or 7. **Off** deletes everything and writes nothing more.
+Deleted rows are overwritten in the file. If the database can't be opened, Dex works without it.
+
+## Appearance
+
+`dex_core::settings::Appearance` holds how Dex looks. Saving a new look sends it over the bus, and
+a running session goes on. `ui/src/lib/look.ts` turns it into CSS variables, for the notch, the
+composer and the preview in Settings, which is the real notch with made-up content.
+
+**The eyes** show a mood (`ui/src/overlay/mood.ts`). It follows from the agent's state and from
+what just happened: waking up, working, pointing, asking, happy, startled, worried, and drowsy or
+asleep when nothing goes on. Without moods, only the four states of the agent are left.
+
+**The glass** is a `NSVisualEffectView` behind the page (`src-tauri/src/glass.rs`), because a web
+view can't blur other apps' windows. The page tells it in every frame of an animation where the
+notch is, and nothing once the notch has settled. Other systems get a darker tint instead.
+
 ## Decisions
 
-- **No SQLite.** The action log is a ring buffer of 200 entries in memory, without the text that
-  was typed. What was on the user's screen should not outlive the app unless they ask for it.
+- **Black by default.** It matches the camera housing, is readable on anything, and needs no
+  second layer that has to follow the notch.
+- **The notch can fade, but not disappear.** It is the sign that Dex can see the screen. Questions
+  and problems show even without captions.
 - **The notch is a full-screen transparent window** that lets every click through, because it
   also draws highlights anywhere on the screen.
-- **No live blur.** A web view cannot blur other apps' windows. The glass is a gradient that
-  reads as frosted on light and dark backgrounds.
 - **Approval is a shortcut, not a button.** The overlay never takes clicks, and ⌥Y and ⌥N are
   registered only while a question is open.

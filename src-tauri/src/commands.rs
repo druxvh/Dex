@@ -1,18 +1,25 @@
 //! What the windows may ask for. `capabilities/` decides which window may ask for what.
 
+use std::sync::PoisonError;
 use std::time::Duration;
 
+use dex_core::event::Event;
 use dex_core::geometry::Rect;
-use dex_core::settings::{KeySlot, ModelChoice, Settings};
+use dex_core::settings::{Appearance, KeySlot, ModelChoice, Settings};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::spawn_blocking;
-use tauri::{AppHandle, Manager as _, State};
+use tauri::{AppHandle, Manager as _, State, WebviewWindow};
 
+use crate::glass::{self, Pane};
+use crate::history::Entry;
 use crate::{Dex, windows};
 
 /// Longest typed request. Far more than anyone types, far less than what breaks a model.
 const MAX_REQUEST_CHARS: usize = 8_000;
+
+/// Entries of the history that settings shows.
+const HISTORY_SHOWN: u32 = 200;
 
 /// Time for the composer to disappear before Dex looks at the screen.
 const COMPOSER_GONE: Duration = Duration::from_millis(450);
@@ -36,11 +43,45 @@ pub(crate) struct OverlayStart {
     active: bool,
     /// Height of the camera housing in points.
     inset: f64,
+    look: Look,
+}
+
+/// How a window should look.
+#[derive(Debug, Serialize)]
+pub(crate) struct Look {
+    appearance: Appearance,
+    /// Whether [`set_glass`] does anything on this system.
+    can_blur: bool,
+}
+
+impl Look {
+    fn of(dex: &Dex) -> Self {
+        let appearance = dex.appearance.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Self { appearance, can_blur: glass::AVAILABLE }
+    }
 }
 
 #[tauri::command]
 pub(crate) async fn overlay_ready(app: AppHandle, dex: State<'_, Dex>) -> Result<OverlayStart> {
-    Ok(OverlayStart { active: dex.engine.is_active(), inset: windows::safe_area_top(&app) })
+    Ok(OverlayStart {
+        active: dex.engine.is_active(),
+        inset: windows::safe_area_top(&app),
+        look: Look::of(&dex),
+    })
+}
+
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri passes state by value")]
+pub(crate) fn load_appearance(dex: State<'_, Dex>) -> Look {
+    Look::of(&dex)
+}
+
+/// Blurs what is behind a part of the calling window. Runs on the main thread, because it is
+/// not `async`, and that is where `AppKit` has to be used.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri passes the window by value")]
+pub(crate) fn set_glass(window: WebviewWindow, pane: Option<Pane>) -> Result<()> {
+    Ok(glass::place(&window, pane)?)
 }
 
 #[tauri::command]
@@ -104,11 +145,31 @@ pub(crate) async fn save_settings(
     settings: Settings,
 ) -> Result<()> {
     settings.validate()?;
+    let old = dex.store.settings();
     dex.store.save(&settings)?;
-    if dex.engine.is_wanted() {
+    let history = dex.history.clone();
+    let keep = settings.history;
+    spawn_blocking(move || history.keep(keep)).await??;
+
+    let appearance = settings.appearance.clone();
+    *dex.appearance.lock().unwrap_or_else(PoisonError::into_inner) = appearance.clone();
+    dex.engine.bus().publish(Event::Appearance(appearance));
+    if dex.engine.is_wanted() && old.needs_restart(&settings) {
         crate::start(&app).await;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn load_history(dex: State<'_, Dex>) -> Result<Vec<Entry>> {
+    let history = dex.history.clone();
+    Ok(spawn_blocking(move || history.latest(HISTORY_SHOWN)).await??)
+}
+
+#[tauri::command]
+pub(crate) async fn clear_history(dex: State<'_, Dex>) -> Result<()> {
+    let history = dex.history.clone();
+    Ok(spawn_blocking(move || history.clear()).await??)
 }
 
 /// Returns whether a key is stored. The key itself never leaves the Rust side.

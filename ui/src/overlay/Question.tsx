@@ -19,13 +19,13 @@ const WHY: Record<Reason, string> = {
 export function Question({ record }: { record: ActionRecord }) {
   const { action, status, summary } = record;
   return (
-    <div className="mt-2.5 w-85" role="alert">
-      <p className="text-[13px] font-medium text-white">{describe(record) ?? summary}?</p>
+    <div className="question" role="alert">
+      <p className="question-what">{describe(record) ?? summary}?</p>
       {action.type === "type" && <pre className="typed">{visible(action.text)}</pre>}
       {status.type === "awaiting_approval" && (
-        <p className="mt-0.5 text-[12px] text-amber-200/80">{WHY[status.reason]}</p>
+        <p className="mt-0.5 text-amber-200/80">{WHY[status.reason]}</p>
       )}
-      <p className="mt-2 flex justify-center gap-4 text-[12px] text-white/70">
+      <p className="mt-2 flex justify-center gap-4 text-white/70">
         <span>
           <kbd>⌥ Y</kbd> Allow
         </span>

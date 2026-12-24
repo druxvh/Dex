@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Settings as Saved } from "../bindings/Settings";
 import { ipc, onEvent, type SettingsView } from "../lib/ipc";
+import { AppearanceSection } from "./AppearanceSection";
+import { HistorySection } from "./HistorySection";
 import { ModelSection } from "./ModelSection";
 import { Choices, Field, KeyField, Problem, Section, useKept } from "./parts";
 import { VoiceSection } from "./VoiceSection";
+
+const TABS = ["General", "Appearance", "History"] as const;
+type Tab = (typeof TABS)[number];
 
 /** The settings window. */
 export function Settings() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<Saved | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("General");
   const swapConnection = useKept<Saved["connection"]>();
 
   const refresh = useCallback(
@@ -65,7 +71,39 @@ export function Settings() {
 
   return (
     <div className="flex h-screen flex-col">
-      <main className="flex-1 overflow-y-auto px-7">
+      <div role="tablist" className="flex justify-center gap-1 border-b border-white/8 py-2.5">
+        {TABS.map((name) => (
+          <button
+            key={name}
+            type="button"
+            role="tab"
+            className="tab"
+            aria-selected={tab === name}
+            onClick={() => setTab(name)}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      {tab === "Appearance" && (
+        <main className="flex-1 overflow-y-auto px-7">
+          <AppearanceSection
+            appearance={draft.appearance}
+            onChange={(appearance) => change({ appearance })}
+          />
+        </main>
+      )}
+      {tab === "History" && (
+        <main className="flex-1 overflow-y-auto px-7">
+          <HistorySection
+            keep={draft.history}
+            version={view}
+            onChange={(history) => change({ history })}
+          />
+        </main>
+      )}
+      {/* Stays, so that a key that was typed but not saved is not lost. */}
+      <main className="flex-1 overflow-y-auto px-7" hidden={tab !== "General"}>
         <Section title="Permissions" hint="macOS asks once. You can take them back any time.">
           <Permission
             title="Screen Recording"

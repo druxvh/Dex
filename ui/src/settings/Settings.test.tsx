@@ -1,7 +1,8 @@
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import type { SettingsView } from "../lib/ipc";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { HistoryEntry, SettingsView } from "../lib/ipc";
+import { PLAIN_LOOK } from "../lib/look";
 import { Settings } from "./Settings";
 
 const view: SettingsView = {
@@ -11,22 +12,44 @@ const view: SettingsView = {
     voice: { type: "system" },
     control: "guarded",
     connection: { type: "local" },
+    appearance: PLAIN_LOOK.appearance,
+    history: "month",
   },
   screen_allowed: true,
   control_allowed: false,
   active: false,
 };
 
+const click: HistoryEntry = {
+  id: 1,
+  at: 1_798_000_000_000,
+  kind: "done",
+  summary: "Click “Send”",
+  detail: "",
+  asked: true,
+};
+let history: HistoryEntry[] = [];
 let calls: [string, unknown][] = [];
+
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
 
 beforeEach(() => {
   calls = [];
+  history = [click];
   mockWindows("settings");
   mockIPC(
     (command, args) => {
       calls.push([command, args]);
       if (command === "load_settings") return view;
       if (command === "has_key") return false;
+      if (command === "load_history") return history;
+      if (command === "clear_history") history = [];
       if (command === "list_models") return ["model-a", "model-b"];
     },
     { shouldMockEvents: true },
@@ -97,4 +120,36 @@ it("saves the chosen model before starting", async () => {
     "save_settings",
     { settings: expect.objectContaining({ model: saved }) },
   ]);
+});
+
+it("previews a new look and saves it", async () => {
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("radio", { name: /^OpenAI/ }));
+  fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
+  fireEvent.click(screen.getByRole("radio", { name: /^Glass/ }));
+  fireEvent.click(screen.getByRole("radio", { name: "rose" }));
+  fireEvent.click(screen.getByRole("button", { name: "Asleep" }));
+  expect(document.querySelector(".glass")?.getAttribute("data-background")).toBe("glass");
+  expect(document.querySelector("[data-mood]")?.getAttribute("data-mood")).toBe("asleep");
+  expect(calls.some(([command]) => command === "set_glass")).toBe(false); // only a preview
+
+  fireEvent.click(screen.getByRole("tab", { name: "General" }));
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^OpenAI/ }).checked).toBe(true);
+  fireEvent.click(screen.getByRole("radio", { name: /^Demo/ }));
+  fireEvent.click(screen.getByText("Save"));
+  const appearance = { ...PLAIN_LOOK.appearance, background: "glass", accent: "rose" };
+  await waitFor(() =>
+    expect(calls).toContainEqual([
+      "save_settings",
+      { settings: expect.objectContaining({ appearance }) },
+    ]),
+  );
+});
+
+it("shows the history and clears it", async () => {
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+  await screen.findByText("Click “Send” (you allowed it)");
+  fireEvent.click(screen.getByText("Clear history"));
+  await screen.findByText("Nothing yet.");
 });

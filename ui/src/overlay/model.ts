@@ -1,11 +1,21 @@
 import type { ActionRecord } from "../bindings/ActionRecord";
 import type { AgentState } from "../bindings/AgentState";
 import type { Event } from "../bindings/Event";
+import type { Point } from "../bindings/Point";
 import type { Rect } from "../bindings/Rect";
 import type { Speaker } from "../bindings/Speaker";
 
 export type Line = { id: number; speaker: Speaker; text: string; done: boolean };
 export type Highlight = { id: number; area: Rect; label: string | null };
+
+/** Something that just happened, which shows in the eyes for a moment. */
+export type Flash = {
+  /** Grows with every flash, so two of the same kind in a row are two. */
+  id: number;
+  mood: "waking" | "happy" | "startled" | "focused";
+  /** Where on the screen it happened. */
+  at: Point | null;
+};
 
 /** Everything the overlay draws. */
 export type Overlay = {
@@ -17,6 +27,9 @@ export type Overlay = {
   /** The action waiting for the user. */
   asking: ActionRecord | null;
   problem: string | null;
+  flash: Flash | null;
+  /** The current request was cut off, so its end is nothing to be happy about. */
+  interrupted: boolean;
 };
 
 export type Change = Event | { type: "quiet" };
@@ -28,28 +41,44 @@ export const initial: Overlay = {
   highlights: [],
   asking: null,
   problem: null,
+  flash: null,
+  interrupted: false,
 };
 
 /** Applies one thing that happened. */
 export function reduce(overlay: Overlay, change: Change): Overlay {
   switch (change.type) {
-    case "session":
+    case "session": {
+      const { flash, problem } = overlay;
+      if (change.active) return flashed({ ...initial, flash, active: true }, "waking");
       // A problem can be the reason why the session ended, so it stays.
-      return { ...initial, active: change.active, problem: change.active ? null : overlay.problem };
-    case "state":
-      return { ...overlay, state: change.state };
+      return { ...initial, flash, problem };
+    }
+    case "state": {
+      const { state } = change;
+      const next = { ...overlay, state, interrupted: overlay.interrupted && state === "idle" };
+      const answered = overlay.state === "speaking" || overlay.state === "thinking";
+      const well = answered && !overlay.interrupted && !overlay.problem;
+      return state === "idle" && well ? flashed(next, "happy") : next;
+    }
     case "caption":
       return caption(overlay, change.speaker, change.delta, change.done);
     case "action":
       return action(overlay, change);
     case "barge_in":
     case "killed":
-      return { ...overlay, asking: null, highlights: [] };
+      return flashed({ ...overlay, asking: null, highlights: [], interrupted: true }, "startled");
+    case "appearance":
+      return overlay; // not something that happened to Dex
     case "problem":
       return { ...overlay, problem: change.message };
     case "quiet":
       return { ...overlay, lines: [], highlights: [], problem: null };
   }
+}
+
+function flashed(overlay: Overlay, mood: Flash["mood"], at: Point | null = null): Overlay {
+  return { ...overlay, flash: { id: (overlay.flash?.id ?? 0) + 1, mood, at } };
 }
 
 function caption(overlay: Overlay, speaker: Speaker, delta: string, done: boolean): Overlay {
@@ -80,7 +109,9 @@ function action(overlay: Overlay, record: ActionRecord): Overlay {
     }
     case "clear_overlay":
       return { ...overlay, asking, highlights: [] };
-    default:
-      return { ...overlay, asking };
+    default: {
+      const at = "at" in record.action ? record.action.at : null;
+      return flashed({ ...overlay, asking }, "focused", at);
+    }
   }
 }

@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod glass;
+mod history;
 mod store;
 mod windows;
 
@@ -11,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use dex_core::action::ActionId;
 use dex_core::event::{ActionRecord, ActionStatus, Event};
+use dex_core::settings::Appearance;
 use dex_runtime::{Engine, StartError};
 use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -21,6 +24,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
 use tracing_subscriber::EnvFilter;
 
+use crate::history::{History, Recorder};
 use crate::store::Store;
 
 /// Event name on which windows receive everything from the bus.
@@ -39,6 +43,9 @@ const READING_TIME: Duration = Duration::from_millis(600);
 struct Dex {
     engine: Engine,
     store: Store,
+    history: History,
+    /// How the windows look right now.
+    appearance: Mutex<Appearance>,
     /// Process the user was working in when the composer opened.
     previous_app: Mutex<Option<i32>>,
 }
@@ -51,6 +58,8 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::overlay_ready,
+            commands::load_appearance,
+            commands::set_glass,
             commands::notch_bounds,
             commands::send_text,
             commands::close_composer,
@@ -61,6 +70,8 @@ fn main() {
             commands::list_models,
             commands::open_permission,
             commands::set_session,
+            commands::load_history,
+            commands::clear_history,
         ])
         .setup(|app| Ok(setup(app)?))
         .build(tauri::generate_context!());
@@ -85,10 +96,18 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
     let identifier = &app.config().identifier;
     let store = Store::new(&app.path().app_config_dir()?, identifier);
     let first_run = !store.exists();
-    app.manage(Dex { engine: Engine::default(), store, previous_app: Mutex::default() });
+    let settings = store.settings();
+    app.manage(Dex {
+        engine: Engine::default(),
+        store,
+        history: History::open(&app.path().app_data_dir()?.join("history.db"), settings.history)?,
+        appearance: Mutex::new(settings.appearance),
+        previous_app: Mutex::default(),
+    });
 
     let app = app.handle();
     spawn(forward_events(app.clone()));
+    spawn(write_history(app.clone()));
     windows::create_overlay(app)?;
     let toggle_item = create_tray(app)?;
     spawn(follow_session(app.clone(), toggle_item));
@@ -209,6 +228,29 @@ async fn forward_events(app: AppHandle) {
         if question != asking {
             asking = question;
             offer_approval(&app, question);
+        }
+    }
+}
+
+/// Writes down what Dex does, one entry after the other.
+async fn write_history(app: AppHandle) {
+    let mut events = app.state::<Dex>().engine.bus().subscribe();
+    let mut recorder = Recorder::default();
+    loop {
+        let record = match events.recv().await {
+            Ok(event) => recorder.record(&event),
+            Err(RecvError::Lagged(missed)) => {
+                warn!(missed, "the history fell behind");
+                None
+            }
+            Err(RecvError::Closed) => return,
+        };
+        let Some(record) = record else { continue };
+        let history = app.state::<Dex>().history.clone();
+        match spawn_blocking(move || history.add(&record)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!(%error, "could not write to the history"),
+            Err(error) => warn!(%error, "could not write to the history"),
         }
     }
 }

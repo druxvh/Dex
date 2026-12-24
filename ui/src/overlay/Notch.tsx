@@ -1,24 +1,49 @@
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, motion, useIsPresent } from "motion/react";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import type { Point } from "../bindings/Point";
+import type { Position } from "../bindings/Position";
+import { useGlass } from "../lib/glass";
+import { type Look, SCALE } from "../lib/look";
 import { Beam } from "./Beam";
 import { Eyes } from "./Eyes";
 import type { Overlay } from "./model";
+import { lookedAt, type Mood, useMood } from "./mood";
 import { Question } from "./Question";
 import { Transcript } from "./Transcript";
 
 const RADIUS = 28;
 const GROW = { type: "spring", stiffness: 320, damping: 30, mass: 0.9 } as const;
 const FOLDED = { opacity: 0, y: -28, scale: 0.86 };
+const FADED = 0.4;
 
 export type Size = { width: number; height: number };
 
-type Props = { overlay: Overlay; onResize: (size: Size) => void };
+type Props = {
+  overlay: Overlay;
+  look: Look;
+  onResize?: (size: Size) => void;
+  /** Whether this is the preview in settings, which blurs the page instead of the screen. */
+  preview?: boolean;
+  /** Shows this mood instead of the one that follows from `overlay`. */
+  mood?: Mood | undefined;
+};
 
 /** The pill at the top of the screen: Dex's face, and what it is saying. */
-export function Notch({ overlay, onResize }: Props) {
+export function Notch({ overlay, look, onResize, preview = false, mood: forced }: Props) {
   const pill = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const { state } = overlay;
+  const { appearance, can_blur } = look;
+  const { background, beam, position } = appearance;
+  const followed = useMood(overlay, appearance.expressive);
+  const mood = forced ?? followed;
+  const target = lookedAt(overlay, mood);
+  const scale = SCALE[appearance.size];
+  const radius = RADIUS * scale;
+  // Also renders when the notch starts to leave, so the glass leaves with it.
+  const present = useIsPresent();
+  const faded = present && appearance.when_idle === "fade" && isQuiet(overlay);
+  useGlass(pill, radius, !preview && can_blur && background === "glass");
 
   useLayoutEffect(() => {
     const element = pill.current;
@@ -27,7 +52,7 @@ export function Notch({ overlay, onResize }: Props) {
       // The layout size, not the animated one: the spring only transforms.
       const now = { width: element.offsetWidth, height: element.offsetHeight };
       setSize(now);
-      onResize(now);
+      onResize?.(now);
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -36,7 +61,7 @@ export function Notch({ overlay, onResize }: Props) {
   return (
     <motion.div
       initial={FOLDED}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
+      animate={{ opacity: faded ? FADED : 1, y: 0, scale: 1 }}
       exit={FOLDED}
       transition={GROW}
       className="origin-top"
@@ -46,18 +71,23 @@ export function Notch({ overlay, onResize }: Props) {
           ref={pill}
           layout
           transition={GROW}
-          style={{ borderRadius: RADIUS }}
+          style={{ borderRadius: radius }}
           className="notch"
         >
-          <Beam {...size} radius={RADIUS} state={state} part="halo" />
-          <span className="glass" />
-          <Beam {...size} radius={RADIUS} state={state} part="edge" />
+          {beam === "glow" && <Beam {...size} radius={radius} state={state} part="halo" />}
+          <span className="glass" data-background={background} data-preview={preview} />
+          {beam !== "off" && <Beam {...size} radius={radius} state={state} part="edge" />}
           <div className="notch-clip">
             <motion.div layout="position" transition={GROW} className="flex flex-col items-center">
-              <Eyes state={state} />
-              <span className="wordmark">dex</span>
+              <Eyes
+                mood={mood}
+                shape={appearance.eyes}
+                scale={scale}
+                toward={target && directionTo(target, position)}
+              />
+              {appearance.show_name && <span className="wordmark">dex</span>}
             </motion.div>
-            <Body overlay={overlay} />
+            <Body overlay={overlay} captions={appearance.show_captions} />
           </div>
         </motion.div>
       </LayoutGroup>
@@ -65,22 +95,31 @@ export function Notch({ overlay, onResize }: Props) {
   );
 }
 
+/** Nothing is going on and nothing is left to read. */
+function isQuiet({ state, asking, problem, lines, highlights }: Overlay): boolean {
+  return state === "idle" && !asking && !problem && lines.length + highlights.length === 0;
+}
+
+/** The direction from the notch to a spot on the screen, from -1 to 1 each way. */
+export function directionTo({ x, y }: Point, position: Position): Point {
+  const from = { left: 0.1, center: 0.5, right: 0.9 }[position];
+  return { x: Math.max(-1, Math.min(1, (x - from) * 2)), y: Math.min(1, y * 1.3) };
+}
+
 /** Shows one thing at a time, the most urgent first. */
-function Body({ overlay: { asking, problem, lines } }: { overlay: Overlay }) {
+function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
+  const { asking, problem, lines } = overlay;
   let content: { key: string; body: ReactNode } | null = null;
   if (asking) {
     content = { key: `question-${asking.id}`, body: <Question record={asking} /> };
   } else if (problem) {
     const body = (
-      <p
-        className="mt-2 w-85 whitespace-pre-line text-[12.5px] leading-snug text-amber-200/90"
-        role="alert"
-      >
+      <p className="notch-problem" role="alert">
         {problem}
       </p>
     );
     content = { key: "problem", body };
-  } else if (lines.length > 0) {
+  } else if (captions && lines.length > 0) {
     content = { key: "transcript", body: <Transcript lines={lines} /> };
   }
   return (

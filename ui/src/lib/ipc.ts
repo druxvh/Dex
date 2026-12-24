@@ -5,9 +5,10 @@ import type { KeySlot } from "../bindings/KeySlot";
 import type { ModelChoice } from "../bindings/ModelChoice";
 import type { Rect } from "../bindings/Rect";
 import type { Settings } from "../bindings/Settings";
+import type { Look } from "./look";
 
 /** What the overlay needs for its first frame. */
-export type OverlayStart = { active: boolean; inset: number };
+export type OverlayStart = { active: boolean; inset: number; look: Look };
 
 /** Everything the settings window shows. */
 export type SettingsView = {
@@ -17,10 +18,33 @@ export type SettingsView = {
   active: boolean;
 };
 
+/** Where a window wants blurred glass behind it, in points from its top left corner. */
+export type Pane = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius: number;
+  opacity: number;
+};
+
+/** One line of the history. */
+export type HistoryEntry = {
+  id: number;
+  /** Milliseconds since 1970. */
+  at: number;
+  kind: "started" | "ended" | "stopped" | "done" | "denied" | "cancelled" | "failed";
+  summary: string;
+  detail: string;
+  asked: boolean;
+};
+
 /** Calls into the Rust side. Every function rejects with a message meant for the user. */
 export const ipc = {
   overlayReady: () => invoke<OverlayStart>("overlay_ready"),
   notchBounds: (area: Rect | null) => invoke<void>("notch_bounds", { area }),
+  loadAppearance: () => invoke<Look>("load_appearance"),
+  setGlass: (pane: Pane | null) => invoke<void>("set_glass", { pane }),
   sendText: (text: string) => invoke<void>("send_text", { text }),
   closeComposer: () => invoke<void>("close_composer"),
   loadSettings: () => invoke<SettingsView>("load_settings"),
@@ -32,6 +56,8 @@ export const ipc = {
   openPermission: (permission: "screen" | "control") =>
     invoke<void>("open_permission", { permission }),
   setSession: (active: boolean) => invoke<void>("set_session", { active }),
+  loadHistory: () => invoke<HistoryEntry[]>("load_history"),
+  clearHistory: () => invoke<void>("clear_history"),
 };
 
 /** Subscribes to what Dex tells this window. Returns the function that unsubscribes. */
