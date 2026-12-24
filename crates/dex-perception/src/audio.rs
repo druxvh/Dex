@@ -5,6 +5,7 @@
 //! the user interrupt Dex while it is talking.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -67,16 +68,28 @@ pub enum Heard {
 }
 
 /// Plays the agent's voice.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Speaker {
     queue: Arc<Mutex<VecDeque<i16>>>,
     sample_rate: u32,
+    /// Kept between chunks: starting over every few milliseconds can be heard.
+    resampler: Arc<Mutex<AudioResampler>>,
+}
+
+impl fmt::Debug for Speaker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Speaker").field("sample_rate", &self.sample_rate).finish_non_exhaustive()
+    }
 }
 
 impl Speaker {
+    fn new(sample_rate: u32) -> Self {
+        Self { queue: Arc::default(), sample_rate, resampler: Arc::default() }
+    }
+
     /// Queues a chunk behind whatever is still playing.
     pub fn play(&self, chunk: &AudioChunk) {
-        let mut resampler = AudioResampler::default();
+        let mut resampler = self.resampler.lock().unwrap_or_else(PoisonError::into_inner);
         let block = chunk.sample_rate as usize / 100;
         let mut converted = Vec::new();
         for samples in chunk.samples.chunks_exact(block) {
@@ -155,7 +168,7 @@ pub fn open(heard: Option<mpsc::Sender<Heard>>) -> Result<Audio, AudioError> {
         }
     };
 
-    let speaker = Speaker { queue: Arc::default(), sample_rate: out_config.sample_rate() };
+    let speaker = Speaker::new(out_config.sample_rate());
     let stop = Arc::new(AtomicBool::new(false));
     // Half a second of slack before blocks are dropped.
     let (blocks_tx, blocks_rx) = sync_channel(100);
@@ -374,6 +387,24 @@ impl Segmenter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_sounds_the_same_however_it_is_cut() {
+        #[expect(clippy::cast_possible_truncation, reason = "a small amplitude")]
+        let tone: Vec<i16> =
+            (0..4_800).map(|i| ((f64::from(i) * 0.1).sin() * 8_000.0) as i16).collect();
+        let play = |length| {
+            let speaker = Speaker::new(48_000);
+            for samples in tone.chunks(length) {
+                speaker.play(&AudioChunk { sample_rate: 24_000, samples: samples.into() });
+            }
+            let queue = speaker.queue.lock().unwrap();
+            queue.iter().copied().collect::<Vec<_>>()
+        };
+        let whole = play(tone.len());
+        assert_eq!(whole.len(), 9_600);
+        assert!(whole == play(240), "cut into pieces of 10 ms, as they arrive over WebRTC");
+    }
 
     #[test]
     fn utterances_include_the_moment_before_detection() {

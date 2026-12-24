@@ -8,7 +8,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{ServiceError, check};
+use crate::{ServiceError, check, http};
 
 const SERVICE: &str = "The speech server";
 
@@ -29,7 +29,7 @@ impl Ears {
     #[must_use]
     pub fn new(base_url: &str, model: &str, key: Option<SecretString>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: http(),
             base_url: base_url.trim_end_matches('/').to_owned(),
             model: model.to_owned(),
             key,
@@ -73,7 +73,7 @@ impl Mouth {
     #[must_use]
     pub fn new(base_url: &str, model: &str, voice: &str, key: Option<SecretString>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: http(),
             base_url: base_url.trim_end_matches('/').to_owned(),
             model: model.to_owned(),
             voice: voice.to_owned(),

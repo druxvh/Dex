@@ -5,6 +5,8 @@ pub mod model;
 pub mod speech;
 mod tools;
 
+use std::time::Duration;
+
 /// Something an outside service did wrong, worded for the user.
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -43,13 +45,34 @@ pub enum ServiceError {
     Stopped(String),
 }
 
+/// Longest wait for a server to accept a connection.
+const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+
+/// Longest silence before a connection counts as dead. Reasoning models can think for a while
+/// before the first word.
+const SILENCE_LIMIT: Duration = Duration::from_secs(120);
+
+/// Creates the HTTP client for one service.
+fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_LIMIT)
+        .read_timeout(SILENCE_LIMIT)
+        // A redirect would pass screenshots and speech on to a server nobody chose.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        // Fails only without a TLS backend, which is compiled in.
+        .unwrap_or_default()
+}
+
 /// Longest part of an error response shown to the user.
 const MAX_DETAIL_CHARS: usize = 300;
 
 impl ServiceError {
     fn unreachable(service: &'static str, error: &reqwest::Error) -> Self {
         // `without_url` is not needed: no key is ever part of a URL.
-        Self::Unreachable { service, detail: error.to_string() }
+        let detail =
+            if error.is_timeout() { "it did not answer in time".into() } else { error.to_string() };
+        Self::Unreachable { service, detail }
     }
 
     fn from_status(service: &'static str, status: reqwest::StatusCode, body: &str) -> Self {

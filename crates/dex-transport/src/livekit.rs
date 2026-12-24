@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use dex_core::event::{AgentMessage, ClientMessage};
@@ -21,7 +22,7 @@ use livekit::webrtc::audio_stream::native::NativeAudioStream;
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 use livekit_api::access_token::{AccessToken, VideoGrants};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tracing::{debug, warn};
 
 use crate::{AgentEnd, DesktopEnd, Uplink, local};
@@ -145,117 +146,236 @@ async fn publish(room: &Room, track: LocalTrack, source: TrackSource) -> Result<
 /// Desktop side: forwards our uplink into the room and the agent's messages out of it.
 async fn bridge_desktop(
     room: Room,
-    mut events: mpsc::UnboundedReceiver<RoomEvent>,
-    mut end: AgentEnd,
+    events: mpsc::UnboundedReceiver<RoomEvent>,
+    end: AgentEnd,
     mic: NativeAudioSource,
 ) {
-    let screen = tokio::spawn(publish_screen(room.local_participant(), end.screen.clone()));
-    loop {
-        tokio::select! {
-            uplink = end.uplink.recv() => match uplink {
-                Some(Uplink::Message(message)) => send(&room, CONTEXT_TOPIC, &message).await,
-                Some(Uplink::Audio(chunk)) => play_into(&mic, &chunk).await,
-                None => break, // the session dropped its end
-            },
-            event = events.recv() => match event {
-                Some(RoomEvent::DataReceived { payload, topic: Some(topic), participant, .. })
-                    if is_from(participant.as_ref(), AGENT)
-                        && [ACTIONS_TOPIC, TRANSCRIPT_TOPIC].contains(&topic.as_str()) =>
-                {
-                    match serde_json::from_slice::<AgentMessage>(&payload) {
-                        Ok(message) => if end.messages.send(message).await.is_err() { break },
-                        Err(error) => warn!(%error, "ignored a malformed message from the agent"),
-                    }
-                }
-                Some(RoomEvent::TrackSubscribed { track: RemoteTrack::Audio(track), participant, .. })
-                    if is_from(Some(&participant), AGENT) =>
-                {
-                    tokio::spawn(record_from(track, SPEECH_SAMPLE_RATE, end.speech.clone()));
-                }
-                Some(RoomEvent::Disconnected { reason }) => {
-                    let message = format!("Lost the LiveKit connection ({reason:?}). Start Dex again to reconnect.");
-                    let _ = end.messages.send(AgentMessage::Problem { message }).await;
-                    break;
-                }
-                Some(_) => {}
-                None => break,
-            },
+    let AgentEnd { uplink, screen, messages, speech } = end;
+    let participant = room.local_participant();
+    // Side by side, so that a full channel one way never holds up the other. Whichever ends
+    // first ends the session.
+    tokio::select! {
+        () = send_uplink(&participant, uplink, mic) => {}
+        () = receive_from_agent(events, &messages, &speech) => {}
+        () = publish_screen(&participant, screen) => {}
+    }
+    close(&room).await;
+}
+
+/// Runs until the session drops its end.
+async fn send_uplink(
+    participant: &LocalParticipant,
+    mut uplink: mpsc::Receiver<Uplink>,
+    mic: NativeAudioSource,
+) {
+    let mut mic = Feed::new(mic);
+    while let Some(uplink) = uplink.recv().await {
+        match uplink {
+            Uplink::Message(message) => send(participant, CONTEXT_TOPIC, &message).await,
+            Uplink::Audio(chunk) => mic.play(&chunk).await,
         }
     }
-    screen.abort();
-    if let Err(error) = room.close().await {
-        debug!(%error, "closing the room failed");
+}
+
+/// Runs until the room is gone.
+async fn receive_from_agent(
+    mut events: mpsc::UnboundedReceiver<RoomEvent>,
+    messages: &mpsc::Sender<AgentMessage>,
+    speech: &mpsc::Sender<AudioChunk>,
+) {
+    while let Some(event) = events.recv().await {
+        match event {
+            RoomEvent::DataReceived { payload, topic: Some(topic), participant, .. }
+                if is_from(participant.as_ref(), AGENT)
+                    && [ACTIONS_TOPIC, TRANSCRIPT_TOPIC].contains(&topic.as_str()) =>
+            {
+                match serde_json::from_slice::<AgentMessage>(&payload) {
+                    Ok(message) => {
+                        if messages.send(message).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => warn!(%error, "ignored a malformed message from the agent"),
+                }
+            }
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Audio(track), participant, ..
+            } if is_from(Some(&participant), AGENT) => {
+                tokio::spawn(record_from(track, SPEECH_SAMPLE_RATE, speech.clone()));
+            }
+            RoomEvent::Disconnected { reason } => {
+                let message = format!(
+                    "Lost the LiveKit connection ({reason:?}). Start Dex again to reconnect."
+                );
+                let _ = messages.send(AgentMessage::Problem { message }).await;
+                return;
+            }
+            _ => {}
+        }
     }
 }
 
 /// Agent side: forwards the desktop's uplink to the agent and its replies into the room.
 async fn bridge_agent(
     room: Room,
-    mut events: mpsc::UnboundedReceiver<RoomEvent>,
-    mut end: DesktopEnd,
+    events: mpsc::UnboundedReceiver<RoomEvent>,
+    end: DesktopEnd,
     voice: NativeAudioSource,
 ) {
-    let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(64);
-    let screen = Arc::new(end.screen);
-    loop {
-        tokio::select! {
-            message = end.messages.recv() => match message {
-                Some(message) => {
-                    let topic = match message {
-                        AgentMessage::Act { .. } => ACTIONS_TOPIC,
-                        _ => TRANSCRIPT_TOPIC,
-                    };
-                    send(&room, topic, &message).await;
-                }
-                None => break, // the agent dropped its end
-            },
-            Some(chunk) = end.speech.recv() => play_into(&voice, &chunk).await,
-            Some(chunk) = audio_rx.recv() => {
-                if end.uplink.send(Uplink::Audio(chunk)).await.is_err() { break }
-            }
-            event = events.recv() => match event {
-                Some(RoomEvent::DataReceived { payload, topic: Some(topic), participant, .. })
-                    if topic == CONTEXT_TOPIC && is_from(participant.as_ref(), DESKTOP) =>
-                {
-                    let message = match serde_json::from_slice::<ClientMessage>(&payload) {
-                        Ok(message) => message,
-                        Err(error) => {
-                            warn!(%error, "ignored a malformed message from the desktop");
-                            continue;
-                        }
-                    };
-                    match message {
-                        ClientMessage::SpeechStarted { .. } | ClientMessage::Cancel => voice.clear_buffer(),
-                        ClientMessage::SpeechEnded => {
-                            // Let the last words arrive first. Other messages can wait too.
-                            let deadline = tokio::time::Instant::now() + AUDIO_LAG;
-                            while let Ok(Some(chunk)) =
-                                tokio::time::timeout_at(deadline, audio_rx.recv()).await
-                            {
-                                if end.uplink.send(Uplink::Audio(chunk)).await.is_err() { return }
-                            }
-                        }
-                        _ => {}
-                    }
-                    if end.uplink.send(Uplink::Message(message)).await.is_err() { break }
-                }
-                Some(RoomEvent::TrackSubscribed { track, participant, .. })
-                    if is_from(Some(&participant), DESKTOP) =>
-                {
-                    match track {
-                        RemoteTrack::Audio(track) => {
-                            tokio::spawn(record_from(track, MIC_SAMPLE_RATE, audio_tx.clone()));
-                        }
-                        RemoteTrack::Video(track) => {
-                            tokio::spawn(watch_screen(track, Arc::clone(&screen)));
-                        }
-                    }
-                }
-                Some(RoomEvent::Disconnected { .. }) | None => break,
-                Some(_) => {}
-            },
+    let DesktopEnd { uplink, screen, messages, speech } = end;
+    let participant = room.local_participant();
+    let hush = Hush::default();
+    // Side by side: while a sentence plays, the word that interrupts it has to get through.
+    tokio::select! {
+        () = send_replies(&participant, messages, &hush) => {}
+        () = receive_from_desktop(events, &uplink, Arc::new(screen), &hush) => {}
+        () = say(Feed::new(voice), speech, &hush) => {}
+    }
+    close(&room).await;
+}
+
+/// Silences the agent.
+#[derive(Default)]
+struct Hush {
+    now: Notify,
+    /// The interrupted turn may still have finished a sentence, so silence is needed again once
+    /// the agent has moved on.
+    pending: AtomicBool,
+}
+
+impl Hush {
+    fn interrupt(&self) {
+        self.pending.store(true, Ordering::Relaxed);
+        self.now.notify_one();
+    }
+
+    /// The agent reports its state after every interruption.
+    fn agent_moved_on(&self) {
+        if self.pending.swap(false, Ordering::Relaxed) {
+            self.now.notify_one();
         }
     }
+}
+
+/// Runs until the agent drops its end.
+async fn send_replies(
+    participant: &LocalParticipant,
+    mut messages: mpsc::Receiver<AgentMessage>,
+    hush: &Hush,
+) {
+    while let Some(message) = messages.recv().await {
+        let topic = match message {
+            AgentMessage::Act { .. } => ACTIONS_TOPIC,
+            _ => TRANSCRIPT_TOPIC,
+        };
+        if matches!(message, AgentMessage::State { .. }) {
+            hush.agent_moved_on();
+        }
+        send(participant, topic, &message).await;
+    }
+}
+
+/// Plays sentences one after another, and drops all of them when interrupted.
+async fn say(mut voice: Feed, mut speech: mpsc::Receiver<AudioChunk>, hush: &Hush) {
+    loop {
+        let sentence = tokio::select! {
+            biased;
+            () = hush.now.notified() => None,
+            sentence = speech.recv() => match sentence {
+                None => return,
+                sentence => sentence,
+            },
+        };
+        let finished = match sentence {
+            None => false,
+            Some(sentence) => tokio::select! {
+                biased;
+                () = hush.now.notified() => false,
+                () = voice.play(&sentence) => true,
+            },
+        };
+        if !finished {
+            while speech.try_recv().is_ok() {}
+            voice.silence();
+        }
+    }
+}
+
+/// Runs until the room or the agent is gone.
+async fn receive_from_desktop(
+    mut events: mpsc::UnboundedReceiver<RoomEvent>,
+    uplink: &mpsc::Sender<Uplink>,
+    screen: Arc<watch::Sender<Option<Frame>>>,
+    hush: &Hush,
+) {
+    let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(64);
+    loop {
+        let event = tokio::select! {
+            Some(chunk) = audio_rx.recv() => {
+                if uplink.send(Uplink::Audio(chunk)).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            event = events.recv() => event,
+        };
+        let message = match event {
+            None | Some(RoomEvent::Disconnected { .. }) => return,
+            Some(RoomEvent::DataReceived { payload, topic: Some(topic), participant, .. })
+                if topic == CONTEXT_TOPIC && is_from(participant.as_ref(), DESKTOP) =>
+            {
+                match serde_json::from_slice::<ClientMessage>(&payload) {
+                    Ok(message) => message,
+                    Err(error) => {
+                        warn!(%error, "ignored a malformed message from the desktop");
+                        continue;
+                    }
+                }
+            }
+            Some(RoomEvent::TrackSubscribed { track, participant, .. })
+                if is_from(Some(&participant), DESKTOP) =>
+            {
+                match track {
+                    RemoteTrack::Audio(track) => {
+                        tokio::spawn(record_from(track, MIC_SAMPLE_RATE, audio_tx.clone()));
+                    }
+                    RemoteTrack::Video(track) => {
+                        tokio::spawn(watch_screen(track, Arc::clone(&screen)));
+                    }
+                }
+                continue;
+            }
+            // Nobody is left to act for. The desktop may come back, but not to this request.
+            Some(RoomEvent::ParticipantDisconnected(participant))
+                if is_from(Some(&participant), DESKTOP) =>
+            {
+                ClientMessage::Cancel
+            }
+            Some(_) => continue,
+        };
+        match message {
+            ClientMessage::SpeechStarted { .. }
+            | ClientMessage::Text { .. }
+            | ClientMessage::Cancel => hush.interrupt(),
+            ClientMessage::SpeechEnded => {
+                // Let the last words arrive first. Other messages can wait too.
+                let deadline = tokio::time::Instant::now() + AUDIO_LAG;
+                while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, audio_rx.recv()).await
+                {
+                    if uplink.send(Uplink::Audio(chunk)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            ClientMessage::Context(_) | ClientMessage::ActionResult { .. } => {}
+        }
+        if uplink.send(Uplink::Message(message)).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn close(room: &Room) {
     if let Err(error) = room.close().await {
         debug!(%error, "closing the room failed");
     }
@@ -265,7 +385,11 @@ fn is_from(participant: Option<&RemoteParticipant>, identity: &str) -> bool {
     participant.is_some_and(|participant| participant.identity().as_str() == identity)
 }
 
-async fn send<M: serde::Serialize + Sync>(room: &Room, topic: &str, message: &M) {
+async fn send<M: serde::Serialize + Sync>(
+    participant: &LocalParticipant,
+    topic: &str,
+    message: &M,
+) {
     let payload = match serde_json::to_vec(message) {
         Ok(payload) => payload,
         Err(error) => return warn!(%error, "could not encode a message"),
@@ -276,27 +400,59 @@ async fn send<M: serde::Serialize + Sync>(room: &Room, topic: &str, message: &M)
         reliable: true,
         ..DataPacket::default()
     };
-    if let Err(error) = room.local_participant().publish_data(packet).await {
+    if let Err(error) = participant.publish_data(packet).await {
         warn!(%error, topic, "could not send a message");
     }
 }
 
-/// Feeds a chunk into a published audio track, 10 ms at a time as WebRTC expects.
-async fn play_into(source: &NativeAudioSource, chunk: &AudioChunk) {
-    if chunk.sample_rate != source.sample_rate() {
-        return warn!(rate = chunk.sample_rate, "dropped audio with an unexpected sample rate");
+/// Feeds a published audio track, 10 ms at a time as WebRTC expects.
+struct Feed {
+    source: NativeAudioSource,
+    /// Samples that do not fill a frame yet.
+    rest: Vec<i16>,
+}
+
+impl Feed {
+    const fn new(source: NativeAudioSource) -> Self {
+        Self { source, rest: Vec::new() }
     }
-    for samples in chunk.samples.chunks_exact(chunk.sample_rate as usize / 100) {
-        let frame = AudioFrame {
-            data: Cow::Borrowed(samples),
-            sample_rate: chunk.sample_rate,
-            num_channels: 1,
-            samples_per_channel: chunk.sample_rate / 100,
-        };
-        if let Err(error) = source.capture_frame(&frame).await {
-            return debug!(%error, "dropped audio");
+
+    /// Returns when the last whole frame is queued, which can take as long as it plays.
+    async fn play(&mut self, chunk: &AudioChunk) {
+        let sample_rate = self.source.sample_rate();
+        if chunk.sample_rate != sample_rate {
+            return warn!(rate = chunk.sample_rate, "dropped audio with an unexpected sample rate");
+        }
+        self.rest.extend_from_slice(&chunk.samples);
+        for samples in take_frames(&mut self.rest, sample_rate).chunks(frame_length(sample_rate)) {
+            let frame = AudioFrame {
+                data: Cow::Borrowed(samples),
+                sample_rate,
+                num_channels: 1,
+                samples_per_channel: sample_rate / 100,
+            };
+            if let Err(error) = self.source.capture_frame(&frame).await {
+                return debug!(%error, "dropped audio");
+            }
         }
     }
+
+    /// Forgets everything that has not been played.
+    fn silence(&mut self) {
+        self.rest.clear();
+        self.source.clear_buffer();
+    }
+}
+
+/// Samples in 10 ms.
+const fn frame_length(sample_rate: u32) -> usize {
+    sample_rate as usize / 100
+}
+
+/// Takes the whole frames out of `samples`. What is left belongs to the next one.
+fn take_frames(samples: &mut Vec<i16>, sample_rate: u32) -> Vec<i16> {
+    let whole = samples.len() - samples.len() % frame_length(sample_rate);
+    samples.drain(..whole).collect()
 }
 
 async fn record_from(track: RemoteAudioTrack, sample_rate: u32, sink: mpsc::Sender<AudioChunk>) {
@@ -309,8 +465,12 @@ async fn record_from(track: RemoteAudioTrack, sample_rate: u32, sink: mpsc::Send
     }
 }
 
-/// Publishes the screen once its size is known and pushes every new frame.
-async fn publish_screen(participant: LocalParticipant, mut frames: watch::Receiver<Option<Frame>>) {
+/// Publishes the screen once its size is known and pushes every new frame. Never returns: the
+/// session can go on without a picture.
+async fn publish_screen(
+    participant: &LocalParticipant,
+    mut frames: watch::Receiver<Option<Frame>>,
+) {
     let mut published: Option<NativeVideoSource> = None;
     while frames.changed().await.is_ok() {
         let Some(frame) = frames.borrow_and_update().clone() else { continue };
@@ -330,12 +490,14 @@ async fn publish_screen(participant: LocalParticipant, mut frames: watch::Receiv
                 ..TrackPublishOptions::default()
             };
             if let Err(error) = participant.publish_track(LocalTrack::Video(track), options).await {
-                return warn!(%error, "could not share the screen");
+                warn!(%error, "could not share the screen");
+                break;
             }
             published.insert(source).clone()
         };
         source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, to_i420(&frame)));
     }
+    std::future::pending::<()>().await;
 }
 
 async fn watch_screen(track: RemoteVideoTrack, screen: Arc<watch::Sender<Option<Frame>>>) {
@@ -401,6 +563,51 @@ mod tests {
             let got = back.bgra[channel];
             assert!(got.abs_diff(*expected) <= 6, "channel {channel}: {got} vs {expected}");
         }
+    }
+
+    #[test]
+    fn no_sample_is_lost_between_chunks() {
+        // Voice detection works on blocks of 512 samples, WebRTC on 160.
+        let recorded: Vec<i16> = (0..5_120).collect();
+        let (mut rest, mut sent) = (Vec::new(), Vec::new());
+        for block in recorded.chunks(512) {
+            rest.extend_from_slice(block);
+            let frames = take_frames(&mut rest, MIC_SAMPLE_RATE);
+            assert_eq!(frames.len() % 160, 0);
+            sent.extend(frames);
+        }
+        assert_eq!(sent, recorded);
+    }
+
+    #[tokio::test]
+    async fn an_interruption_silences_the_current_sentence_and_those_behind_it() {
+        let voice =
+            NativeAudioSource::new(AudioSourceOptions::default(), SPEECH_SAMPLE_RATE, 1, 1_000);
+        let second = SPEECH_SAMPLE_RATE as usize;
+        let sentence = |seconds| AudioChunk {
+            sample_rate: SPEECH_SAMPLE_RATE,
+            samples: vec![1; seconds * second].into(),
+        };
+        let (speech, queue) = mpsc::channel(4);
+        let hush = Arc::new(Hush::default());
+        let hushed = Arc::clone(&hush);
+        let playing = tokio::spawn(async move { say(Feed::new(voice), queue, &hushed).await });
+        for _ in 0..3 {
+            speech.send(sentence(60)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(speech.capacity(), 2, "one is playing and two wait");
+
+        hush.interrupt();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(speech.capacity(), 4, "all of them are gone");
+
+        // One that was already being made arrives before the agent has moved on.
+        speech.send(sentence(60)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        hush.agent_moved_on();
+        drop(speech);
+        tokio::time::timeout(Duration::from_secs(1), playing).await.unwrap().unwrap();
     }
 
     #[test]

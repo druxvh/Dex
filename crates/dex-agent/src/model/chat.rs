@@ -1,7 +1,5 @@
 //! Any server that speaks the OpenAI chat completions protocol.
 
-use std::time::Duration;
-
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use dex_core::settings::{ModelChoice, Provider};
@@ -12,11 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{Exchange, INSTRUCTIONS, Observation, ToolCall, ToolResult};
-use crate::{ServiceError, check, tools};
-
-/// Longest silence in a stream before the connection counts as dead. Reasoning models can
-/// think for a while before the first word.
-const SILENCE_LIMIT: Duration = Duration::from_secs(120);
+use crate::{ServiceError, check, http, tools};
 
 /// Longest line accepted from a server, so a broken one cannot exhaust memory.
 const MAX_LINE_BYTES: usize = 4 << 20;
@@ -42,7 +36,7 @@ impl Chat {
         };
         let base_url = choice.base_url.as_deref().unwrap_or(default_url);
         Self {
-            http: reqwest::Client::new(),
+            http: http(),
             service,
             base_url: base_url.trim_end_matches('/').to_owned(),
             model: choice.model.clone(),
@@ -132,17 +126,8 @@ impl Turn {
         let mut reply = Reply::default();
         let mut lines = Lines::default();
         let mut body = response.bytes_stream();
-        'stream: loop {
-            let chunk = match tokio::time::timeout(SILENCE_LIMIT, body.next()).await {
-                Ok(Some(chunk)) => {
-                    chunk.map_err(|error| ServiceError::unreachable(service, &error))?
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    let detail = "the reply stalled".to_owned();
-                    return Err(ServiceError::Unreachable { service, detail });
-                }
-            };
+        'stream: while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|error| ServiceError::unreachable(service, &error))?;
             for line in lines.push(&chunk) {
                 let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
                 if data == "[DONE]" {
