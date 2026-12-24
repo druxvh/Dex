@@ -11,7 +11,7 @@ use dex_core::safety::{Target, is_unchanged};
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
 
 use crate::ActuationError;
-use crate::accessibility::{self, Focus};
+use crate::accessibility;
 
 /// Time for an application to notice the pointer before the button goes down.
 const SETTLE: Duration = Duration::from_millis(40);
@@ -101,8 +101,7 @@ impl Hands {
             }
             Action::Type { text } => self.type_text(text, approved, generation),
             Action::Hotkey { modifiers, key } => {
-                let focus = accessibility::focus().and_then(|focus| focus.target());
-                if !is_unchanged(approved, focus.as_ref()) {
+                if !is_unchanged(approved, accessibility::focused().as_ref()) {
                     return Err(ActuationError::Changed);
                 }
                 self.press(modifiers, *key, generation)
@@ -164,13 +163,15 @@ impl Hands {
         let characters: Vec<char> = text.chars().collect();
         let pointer = self.enigo.location().map_err(refused)?;
         let focus = accessibility::focus();
-        if !is_unchanged(approved, focus.as_ref().and_then(Focus::target).as_ref()) {
+        if !is_unchanged(approved, accessibility::focused().as_ref()) {
             return Err(ActuationError::Changed);
         }
         for burst in characters.chunks(TYPING_BURST) {
             self.check_pointer(pointer)?;
             // A dialog that opens meanwhile must not get the rest.
-            if accessibility::focus() != focus {
+            if accessibility::focus() != focus
+                || (focus.is_none() && accessibility::focused().is_some())
+            {
                 return Err(ActuationError::Changed);
             }
             self.check(generation)?;

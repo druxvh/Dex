@@ -1,12 +1,12 @@
 //! Reads the UI through the operating system's accessibility API.
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{Focus, context, element_at, focus, limit_waits};
+pub(crate) use macos::{context, element_at, focus, focused, limit_waits};
 #[cfg(target_os = "macos")]
 pub use macos::{has_permission, request_permission};
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::{Focus, context, element_at, focus, limit_waits};
+pub(crate) use fallback::{context, element_at, focus, focused, limit_waits};
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{has_permission, request_permission};
 
@@ -118,6 +118,22 @@ mod macos {
 
     pub(crate) fn focus() -> Option<Focus> {
         query(&system_wide(), "AXFocusedUIElement").ok().flatten().map(Focus)
+    }
+
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        /// Returns whether some password field keeps other applications from reading keys.
+        safe fn IsSecureEventInputEnabled() -> u8;
+    }
+
+    /// Returns what key presses would go to, or `None` if that is unclear.
+    pub(crate) fn focused() -> Option<Target> {
+        let target = focus().and_then(|focus| focus.target());
+        if target.is_none() && IsSecureEventInputEnabled() != 0 {
+            // Nothing says what has the focus, but it is most likely a password field.
+            return Some(Target { secure: true, ..Target::default() });
+        }
+        target
     }
 
     /// Returns whether a click at a point would reach one of Dex's own windows. Web content
@@ -344,6 +360,10 @@ mod fallback {
 
     pub(crate) fn focus() -> Option<Focus> {
         None
+    }
+
+    pub(crate) fn focused() -> Option<Target> {
+        focus()?.target()
     }
 
     pub(crate) fn context(_display: (u32, u32)) -> DesktopContext {

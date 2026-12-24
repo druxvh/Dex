@@ -3,4 +3,4 @@
 /**
  * How much Dex may do without asking.
  */
-export type ControlMode = "guide" | "guarded" | "ask_always";
+export type ControlMode = "guide" | "guarded" | "ask_always" | "full_control";

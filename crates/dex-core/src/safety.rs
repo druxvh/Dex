@@ -22,6 +22,8 @@ pub enum ControlMode {
     Guarded,
     /// Dex asks before every click, key press and scroll.
     AskAlways,
+    /// Dex does everything without asking, except change its own limits or enter passwords.
+    FullControl,
 }
 
 /// The UI element an action would affect, as reported by the accessibility API.
@@ -218,19 +220,35 @@ pub fn evaluate(action: &Action, target: Option<&Target>, mode: ControlMode) -> 
     if action.is_visual() {
         return Verdict::Allow;
     }
-    if mode == ControlMode::Guide {
-        return Verdict::Deny(Reason::GuideOnly);
-    }
     // Checked before the mode: no setting lets the agent fill in a password.
-    if matches!(action, Action::Type { .. }) && target.is_some_and(|target| target.secure) {
+    if enters_text(action) && target.is_some_and(|target| target.secure) {
         return Verdict::Deny(Reason::PasswordField);
     }
-    if mode == ControlMode::AskAlways {
-        return Verdict::Confirm(Reason::AlwaysAsk);
+    match mode {
+        ControlMode::Guide => Verdict::Deny(Reason::GuideOnly),
+        ControlMode::AskAlways => Verdict::Confirm(Reason::AlwaysAsk),
+        ControlMode::Guarded => risk(action, target).map_or(Verdict::Allow, Verdict::Confirm),
+        // Otherwise a web page could have Dex lift the limits that are left.
+        ControlMode::FullControl if target.is_some_and(|target| target.own) => {
+            Verdict::Confirm(Reason::OwnWindow)
+        }
+        ControlMode::FullControl => Verdict::Allow,
     }
-    match risk(action, target) {
-        Some(reason) => Verdict::Confirm(reason),
-        None => Verdict::Allow,
+}
+
+/// Returns whether an action puts characters into whatever has the focus.
+fn enters_text(action: &Action) -> bool {
+    match action {
+        Action::Type { .. } => true,
+        Action::Hotkey { modifiers, key: Key::Char(c) } => {
+            let is_shortcut =
+                modifiers.iter().any(|held| matches!(held, Modifier::Primary | Modifier::Control));
+            !is_shortcut || c.eq_ignore_ascii_case(&'v')
+        }
+        Action::Hotkey { modifiers, key: Key::Space } => {
+            modifiers.iter().all(|held| *held == Modifier::Shift)
+        }
+        _ => false,
     }
 }
 
@@ -463,13 +481,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn full_control_does_not_ask() {
+        let full = |action: &Action, target: Option<&Target>| {
+            evaluate(action, target, ControlMode::FullControl)
+        };
+        let at = Point::new(0.5, 0.5).unwrap();
+        let twice = Action::Click { at, button: MouseButton::Left, double: true };
+        let search = Action::Hotkey { modifiers: vec![Modifier::Primary], key: Key::Space };
+        let enter = Action::Hotkey { modifiers: vec![], key: Key::Enter };
+        for action in [click(), twice, typing("ls\n"), search, enter] {
+            for target in [None, Some(&named("Delete")), Some(&field("Message"))] {
+                assert_eq!(full(&action, target), Verdict::Allow, "{action} on {target:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn full_control_cannot_quietly_change_dex() {
+        let own = Target { own: true, ..named("Full control") };
+        for action in [click(), typing("hi")] {
+            assert_eq!(
+                evaluate(&action, Some(&own), ControlMode::FullControl),
+                Verdict::Confirm(Reason::OwnWindow)
+            );
+        }
+    }
+
     proptest! {
         #[test]
-        fn no_mode_ever_types_a_password(text in ".*", mode in 0..3_usize) {
-            let mode = [ControlMode::Guide, ControlMode::Guarded, ControlMode::AskAlways][mode];
+        fn no_mode_ever_types_a_password(text in ".*", key in any::<char>(), mode in 0..4_usize) {
+            let mode = [
+                ControlMode::Guide,
+                ControlMode::Guarded,
+                ControlMode::AskAlways,
+                ControlMode::FullControl,
+            ][mode];
             let target = Target { secure: true, ..field("Password") };
-            let verdict = evaluate(&Action::Type { text }, Some(&target), mode);
-            prop_assert!(matches!(verdict, Verdict::Deny(_)));
+            let press = |modifiers: &[Modifier], key| {
+                Action::Hotkey { modifiers: modifiers.into(), key }
+            };
+            for action in [
+                Action::Type { text },
+                press(&[], Key::Char(key)),
+                press(&[Modifier::Shift, Modifier::Alt], Key::Char(key)),
+                press(&[], Key::Space),
+                press(&[Modifier::Primary], Key::Char('v')),
+            ] {
+                let verdict = evaluate(&action, Some(&target), mode);
+                prop_assert!(matches!(verdict, Verdict::Deny(_)), "{action}");
+            }
         }
 
         #[test]
