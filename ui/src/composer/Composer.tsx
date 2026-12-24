@@ -1,14 +1,25 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useGlass } from "../lib/glass";
 import { ipc } from "../lib/ipc";
+import { type Look, lookStyle, PLAIN_LOOK } from "../lib/look";
+
+const RADIUS = 24;
 
 /** A text field for when speaking is not an option. */
 export function Composer() {
   const field = useRef<HTMLInputElement>(null);
+  const pill = useRef<HTMLDivElement>(null);
+  const [look, setLook] = useState<Look>(PLAIN_LOOK);
+  const { background } = look.appearance;
+  useGlass(pill, RADIUS, look.can_blur && background === "glass");
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
-    const focus = () => field.current?.focus();
+    const focus = () => {
+      field.current?.focus();
+      ipc.loadAppearance().then(setLook, console.error);
+    };
     focus();
     window.addEventListener("focus", focus);
     return () => window.removeEventListener("focus", focus);
@@ -27,8 +38,12 @@ export function Composer() {
   };
 
   return (
-    <form onSubmit={submit} className="flex h-screen flex-col items-center px-6 pt-4">
-      <div className="composer-field">
+    <form
+      onSubmit={submit}
+      className="flex h-screen flex-col items-center px-[24px] pt-[16px]"
+      style={lookStyle(look)}
+    >
+      <div ref={pill} className="composer-field" data-background={background}>
         <input
           ref={field}
           value={text}

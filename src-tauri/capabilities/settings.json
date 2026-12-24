@@ -12,6 +12,8 @@
     "allow-set-key",
     "allow-list-models",
     "allow-open-permission",
-    "allow-set-session"
+    "allow-set-session",
+    "allow-load-history",
+    "allow-clear-history"
   ]
 }

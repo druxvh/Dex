@@ -8,6 +8,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { Event } from "../bindings/Event";
 import { Composer } from "../composer/Composer";
 import type { SettingsView } from "../lib/ipc";
+import { PLAIN_LOOK } from "../lib/look";
 import { mount } from "../lib/mount";
 import { Overlay } from "../overlay/Overlay";
 import { Settings } from "../settings/Settings";
@@ -19,16 +20,27 @@ const settings: SettingsView = {
     voice: { type: "system" },
     control: "guarded",
     connection: { type: "local" },
+    appearance: PLAIN_LOOK.appearance,
+    history: "month",
   },
   screen_allowed: true,
   control_allowed: false,
   active: false,
 };
 
+const history = [
+  { id: 4, kind: "ended", summary: "", detail: "", asked: false },
+  { id: 3, kind: "denied", summary: "Click “Delete”", detail: "You said no", asked: true },
+  { id: 2, kind: "done", summary: "Type 12 characters into “Search”", detail: "", asked: false },
+  { id: 1, kind: "started", summary: "", detail: "", asked: false },
+].map((entry) => ({ ...entry, at: Date.now() - (5 - entry.id) * 60_000 }));
+
 mockWindows("overlay");
 mockIPC(
   (command) => {
-    if (command === "overlay_ready") return { active: true, inset: 0 };
+    if (command === "overlay_ready") return { active: true, inset: 0, look: PLAIN_LOOK };
+    if (command === "load_appearance") return PLAIN_LOOK;
+    if (command === "load_history") return history;
     if (command === "load_settings") return settings;
     if (command === "has_key") return true;
     if (command === "list_models") return ["model-a", "model-b"];

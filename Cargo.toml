@@ -31,6 +31,7 @@ livekit = { version = "0.13", features = ["rustls-tls-native-roots"] }
 livekit-api = { version = "0.12", default-features = false, features = ["access-token"] }
 proptest = "1"
 reqwest = { version = "0.13", features = ["json", "stream", "multipart"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 schemars = "1"
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }

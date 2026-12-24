@@ -69,6 +69,39 @@ describe("actions", () => {
   });
 });
 
+describe("flashes", () => {
+  const states = (...names: ("thinking" | "speaking" | "idle" | "listening")[]): Change[] =>
+    names.map((state) => ({ type: "state", state }));
+
+  it("is happy after an answer, but not after being cut off", () => {
+    expect(play(states("thinking", "speaking", "idle")).flash?.mood).toBe("happy");
+    expect(play(states("listening", "idle")).flash).toBeNull();
+    const cut = play([...states("speaking"), { type: "killed" }, ...states("idle")]);
+    expect(cut.flash?.mood).toBe("startled");
+    expect(play(states("thinking", "idle"), cut).flash?.mood).toBe("happy");
+  });
+
+  it("looks at what it clicks, and tells repeated clicks apart", () => {
+    const once = play([click({ type: "done" })]);
+    expect(once.flash).toMatchObject({ mood: "focused", at: { x: 0.5, y: 0.5 } });
+    expect(play([click({ type: "done" })], once).flash?.id).not.toBe(once.flash?.id);
+    expect(play([click({ type: "cancelled" })]).flash).toBeNull();
+  });
+
+  it("wakes up in every session", () => {
+    const first = play([{ type: "session", active: true }]);
+    const second = play(
+      [
+        { type: "session", active: false },
+        { type: "session", active: true },
+      ],
+      first,
+    );
+    expect(second.flash?.mood).toBe("waking");
+    expect(second.flash?.id).not.toBe(first.flash?.id);
+  });
+});
+
 it("keeps the reason a session ended on screen", () => {
   const ended = play([
     { type: "session", active: true },

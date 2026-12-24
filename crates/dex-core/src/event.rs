@@ -6,6 +6,7 @@ use ts_rs::TS;
 use crate::action::{Action, ActionId};
 use crate::kill::Generation;
 use crate::safety::Reason;
+use crate::settings::Appearance;
 
 /// What the agent is doing, shown by the notch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -104,6 +105,8 @@ pub enum Event {
     BargeIn,
     /// The kill switch fired.
     Killed,
+    /// The user chose another look.
+    Appearance(Appearance),
     /// Something went wrong that the user should know about.
     Problem {
         /// What happened and what to do about it.
