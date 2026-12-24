@@ -1,0 +1,67 @@
+<div align="center">
+  <img src="src-tauri/icons/dex.svg" width="96" alt="" />
+  <h1>Dex</h1>
+  <p>A desktop agent that lives in a notch. It sees your screen, talks with you, points at things,<br/>and clicks and types when you let it.</p>
+</div>
+
+> [!NOTE]
+> Dex is an early foundation for macOS 13 and later, developed on Apple silicon. It has not been
+> built on Windows or Linux yet, and there is no signed release.
+
+## Run it
+
+You need [Rust](https://rustup.rs), Node 22 or later, CMake and the Xcode Command Line Tools.
+
+```bash
+npm ci
+npm run app
+```
+
+The first build downloads WebRTC and takes several minutes. Dex starts with a scripted demo that
+needs no key. To connect a model, open **Settings** from the menu bar icon.
+
+| Shortcut                      |                                      |
+| ----------------------------- | ------------------------------------ |
+| <kbd>⌥D</kbd>                 | Ask Dex something                    |
+| <kbd>⌥⇧D</kbd>                | Start or stop a session              |
+| <kbd>Esc</kbd> <kbd>Esc</kbd> | Stop Dex at once                     |
+| <kbd>⌥Y</kbd> / <kbd>⌥N</kbd> | Allow or refuse, while Dex is asking |
+
+## Bring your own model
+
+Choose Anthropic, OpenAI, Google, or any server that speaks OpenAI's Chat Completions protocol,
+such as OpenRouter, Groq, Ollama or LM Studio. The model has to accept images and tool calls.
+Keys are stored in your keychain and only sent to the provider they belong to.
+
+Speech is separate: macOS's own voice works offline, and any server with OpenAI's audio API can
+transcribe and speak.
+
+## You stay in control
+
+- **Guide** only points. **Guarded** asks before anything that looks hard to undo.
+  **Ask always** asks before every action.
+- Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
+- Dex never types into password fields.
+- While a session with a real model runs, screenshots go to the provider you chose. Speech is
+  detected on your Mac, and only what you say is sent to be transcribed.
+
+macOS asks for Screen Recording, Accessibility and Microphone access. Dex works without them, with
+less: it can always be typed to.
+
+## Run the agent elsewhere
+
+The agent can run on another machine and join the desktop over WebRTC through
+[LiveKit](https://livekit.io). Copy `.env.example` to `.env`, fill it in, and:
+
+```bash
+set -a; source .env; set +a
+cargo run --release --bin dex-worker
+```
+
+Then choose **LiveKit room** in Settings.
+
+## Develop
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together.
+[CLAUDE.md](CLAUDE.md) has the commands, rules and which skill to use for what. The skills are
+pinned in `.claude/skills.lock`, and `scripts/setup-skills.sh` installs them.
