@@ -46,9 +46,9 @@ beam, eyes, moods, size, place, and what the notch shows.
 
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
-  **Ask always** asks before every action.
+  **Ask always** asks before every action. **Full control** does everything without asking.
 - Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
-- Dex never types into password fields.
+- Dex never types into password fields, in any mode.
 - **Settings → History** lists what Dex did. It stays on your Mac, without the text Dex typed, for
   30 days, 7 days or not at all.
 - While a session with a real model runs, screenshots go to the provider you chose. Speech is
