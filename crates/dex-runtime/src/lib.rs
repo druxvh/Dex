@@ -369,9 +369,13 @@ impl Engine {
 
     fn open_desktop(&self, mode: ControlMode, problems: &Problems) -> Option<Desktop> {
         let (bus, drawings) = (self.shared.bus.clone(), Arc::clone(&self.drawings));
+        let mark = Mutex::new(None);
         let on_cue = move |cue| {
             bus.publish(Event::Hands { cue });
-            drawings.send_modify(|drawn| drawn.hands = marked(drawn.hands, cue, Instant::now()));
+            let mut mark = mark.lock().unwrap_or_else(PoisonError::into_inner);
+            *mark = marked(*mark, cue, Instant::now());
+            let hands = mark.map(|Mark { area, until, .. }| (area, until));
+            drawings.send_modify(|drawn| drawn.hands = hands);
         };
         match Desktop::open(self.shared.kill.clone(), on_cue) {
             Ok(desktop) => Some(desktop),
@@ -385,17 +389,40 @@ impl Engine {
     }
 }
 
-/// Returns where the overlay marks the work of Dex's hands, and until when.
-fn marked(before: Option<(Rect, Instant)>, cue: Cue, now: Instant) -> Option<(Rect, Instant)> {
-    let busy = now + WHILE_BUSY;
+/// Where the overlay marks the work of Dex's hands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Mark {
+    /// Everywhere the mark may be right now, which is the whole way while the pointer glides.
+    area: Rect,
+    /// Where it ends up.
+    end: Rect,
+    /// When it is gone.
+    until: Instant,
+}
+
+fn marked(before: Option<Mark>, cue: Cue, now: Instant) -> Option<Mark> {
+    let before = before.filter(|mark| now < mark.until);
+    // The last mark may still be fading out where it was.
+    let begin = |way: Rect, end: Rect| {
+        let area = before.map_or(way, |mark| mark.area.around(way));
+        Some(Mark { area, end, until: now + WHILE_BUSY })
+    };
     match cue {
-        Cue::Glide { to, .. } => Some((Rect::between(to, to).grown(MARK.0, MARK.1), busy)),
-        Cue::Typing { area } => {
-            area.map(|area| (area.grown(FIELD_MARK.0, FIELD_MARK.1), busy)).or(before)
+        Cue::Glide { from, to, .. } => begin(
+            Rect::between(from, to).grown(MARK.0, MARK.1),
+            Rect::between(to, to).grown(MARK.0, MARK.1),
+        ),
+        Cue::Typing { area: Some(field) } => {
+            let field = field.grown(FIELD_MARK.0, FIELD_MARK.1);
+            begin(field, field)
         }
-        Cue::Press => before,
+        Cue::Typing { area: None } => before,
+        // The pointer has arrived.
+        Cue::Press => before.map(|mark| Mark { area: mark.end, ..mark }),
         // A shortcut has no mark, and must not bring back an old one.
-        Cue::Rest => before.map(|(area, until)| (area, until.min(now + FADE))),
+        Cue::Rest => {
+            before.map(|mark| Mark { area: mark.end, until: mark.until.min(now + FADE), ..mark })
+        }
     }
 }
 
@@ -541,18 +568,35 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_is_gone_soon_after_the_hands_are_still() {
+    fn a_mark_covers_the_whole_way_and_is_gone_soon_after_the_hands_are_still() {
+        let at = |x, y| dex_core::geometry::Point::new(x, y).unwrap();
+        let holds = |area: Rect, x: f64| area.x.get() <= x && x <= area.x.get() + area.width.get();
+        let start = Instant::now();
+        let glide = Cue::Glide { from: at(0.1, 0.5), to: at(0.8, 0.5), millis: 200 };
+        let gliding = marked(None, glide, start).unwrap();
+        assert!([0.1, 0.4, 0.8].into_iter().all(|x| holds(gliding.area, x)), "{gliding:?}");
+
+        let pressed = marked(Some(gliding), Cue::Press, start).unwrap();
+        assert!(holds(pressed.area, 0.8) && !holds(pressed.area, 0.4), "{pressed:?}");
+        let rested = marked(Some(pressed), Cue::Rest, start).unwrap();
+        assert_eq!((rested.area, rested.until), (pressed.area, start + FADE));
+        // Pressing a shortcut later on draws nothing.
+        assert_eq!(marked(Some(rested), Cue::Rest, start + 2 * FADE), None);
+    }
+
+    #[test]
+    fn a_mark_that_still_fades_is_covered_while_the_next_one_shows() {
         let at = |x, y| dex_core::geometry::Point::new(x, y).unwrap();
         let start = Instant::now();
-        let glide = Cue::Glide { from: at(0.0, 0.0), to: at(0.5, 0.5), millis: 200 };
-        let marks = marked(None, glide, start);
-        let (area, _) = marks.unwrap();
-        assert!(area.x.get() < 0.5 && area.x.get() + area.width.get() > 0.5);
-
-        let rested = marked(marked(marks, Cue::Press, start), Cue::Rest, start);
-        assert_eq!(rested, Some((area, start + FADE)));
-        // Pressing a shortcut later on draws nothing.
-        assert_eq!(marked(rested, Cue::Rest, start + 2 * FADE), rested);
+        let glide = Cue::Glide { from: at(0.8, 0.8), to: at(0.8, 0.8), millis: 0 };
+        let rested = marked(marked(None, glide, start), Cue::Rest, start);
+        let typing = Cue::Typing { area: Some(Rect::between(at(0.1, 0.1), at(0.2, 0.2))) };
+        let covers_both = |now| {
+            let area = marked(rested, typing, now).unwrap().area;
+            area.x.get() < 0.1 && area.x.get() + area.width.get() > 0.8
+        };
+        assert!(covers_both(start));
+        assert!(!covers_both(start + FADE));
     }
 
     #[tokio::test(start_paused = true)]

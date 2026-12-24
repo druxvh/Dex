@@ -65,11 +65,12 @@ impl<'a> Bgra<'a> {
 }
 
 /// How a frame differs from the last one that counted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Difference {
     /// Not at all, or only where nothing matters.
     None,
-    /// Only where Dex is drawing. The frame is worth keeping, but nothing has reacted yet.
+    /// Only where Dex is drawing, or has just stopped to. The frame is worth keeping, but nothing
+    /// has reacted.
     Own,
     /// The screen changed.
     Real,
@@ -81,6 +82,8 @@ pub struct FrameDiffer {
     last: Option<Box<[u8]>>,
     ignore: Option<Rect>,
     own: Option<Rect>,
+    /// The last frame worth keeping may show what Dex drew.
+    stained: bool,
 }
 
 impl FrameDiffer {
@@ -112,14 +115,21 @@ impl FrameDiffer {
             let differs =
                 before.abs_diff(*now) > CELL_THRESHOLD && !is_within(self.ignore, column, row);
             if is_within(self.own, column, row) {
-                if differs && difference == Difference::None {
-                    difference = Difference::Own;
+                if differs {
+                    self.stained = true;
+                    if difference == Difference::None {
+                        difference = Difference::Own;
+                    }
                 }
                 // Dex's drawing must not be what later frames are compared with.
                 *now = *before;
             } else if differs {
                 difference = Difference::Real;
             }
+        }
+        if self.own.is_none() && std::mem::take(&mut self.stained) {
+            // Whoever looks next must not see a drawing that is long gone.
+            difference = difference.max(Difference::Own);
         }
         if difference == Difference::Real {
             self.last = Some(now);
@@ -250,6 +260,28 @@ mod tests {
         differ.set_own(None);
         assert_eq!(differ.compare(frame(&with(false, true, true))), Difference::Real, "a tick");
         assert_eq!(differ.compare(frame(&with(false, true, true))), Difference::None);
+    }
+
+    #[test]
+    fn a_clean_frame_follows_once_dex_stops_drawing() {
+        let at = Fraction::new(0.4).unwrap();
+        let size = Fraction::new(0.2).unwrap();
+        let area = Rect { x: at, y: at, width: size, height: size };
+        let ring =
+            image(|x, y| if (300..340).contains(&x) && (160..200).contains(&y) { 200 } else { 30 });
+        let clean = image(|_, _| 30);
+        let mut differ = FrameDiffer::default();
+        differ.compare(frame(&clean));
+        differ.set_own(Some(area));
+        assert_eq!(differ.compare(frame(&ring)), Difference::Own);
+        assert_eq!(differ.compare(frame(&clean)), Difference::None);
+        differ.set_own(None);
+        assert_eq!(
+            differ.compare(frame(&clean)),
+            Difference::Own,
+            "replaces the one with the ring"
+        );
+        assert_eq!(differ.compare(frame(&clean)), Difference::None);
     }
 
     #[test]

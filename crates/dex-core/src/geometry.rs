@@ -123,6 +123,20 @@ impl Rect {
         }
     }
 
+    /// Returns the smallest rectangle that holds both.
+    #[must_use]
+    pub fn around(self, other: Self) -> Self {
+        let end = |start: Fraction, length: Fraction| start.0 + length.0;
+        let far = |a: f64, b: f64| Fraction(a.max(b).clamp(0.0, 1.0));
+        Self::between(
+            Point { x: Fraction(self.x.0.min(other.x.0)), y: Fraction(self.y.0.min(other.y.0)) },
+            Point {
+                x: far(end(self.x, self.width), end(other.x, other.width)),
+                y: far(end(self.y, self.height), end(other.y, other.height)),
+            },
+        )
+    }
+
     /// Returns the rectangle with a margin on every side, cut off at the edge of the display.
     #[must_use]
     pub fn grown(self, x: f64, y: f64) -> Self {
