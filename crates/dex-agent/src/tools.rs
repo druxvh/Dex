@@ -1,14 +1,15 @@
 //! The tools a model can call, and their translation into [`Action`]s.
 //!
-//! Models are far more precise with pixels than with fractions, so tools take pixel
-//! coordinates in the frame the model was shown. Everything after this module works with
+//! Models are far more precise with whole units than with fractions, so tools take coordinates
+//! in the units the model was given with the screenshot. Everything after this module works with
 //! [`Point`]s.
 
 use dex_core::action::{Action, Key, Modifier, MouseButton};
 use dex_core::geometry::{Fraction, OutOfBounds, Point, Rect};
 use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// A tool as described to the model.
 pub(crate) struct Definition {
@@ -19,13 +20,13 @@ pub(crate) struct Definition {
 
 #[derive(Deserialize, JsonSchema)]
 struct PointAt {
-    /// Left edge of the area in pixels
+    /// Left edge of the area
     x: f64,
-    /// Top edge of the area in pixels
+    /// Top edge of the area
     y: f64,
-    /// Width of the area in pixels
+    /// Width of the area
     width: f64,
-    /// Height of the area in pixels
+    /// Height of the area
     height: f64,
     /// A few words shown next to the highlight
     label: Option<String>,
@@ -33,9 +34,9 @@ struct PointAt {
 
 #[derive(Deserialize, JsonSchema)]
 struct Click {
-    /// Pixels from the left edge of the screenshot
+    /// Distance from the left edge of the screenshot
     x: f64,
-    /// Pixels from the top edge of the screenshot
+    /// Distance from the top edge of the screenshot
     y: f64,
     /// Which button to press. Defaults to the left one
     #[serde(default)]
@@ -56,15 +57,20 @@ struct PressKey {
     /// Keys to hold. "primary" is Command on a Mac and Control elsewhere
     #[serde(default)]
     modifiers: Vec<Modifier>,
-    /// A named key such as "enter", or a single character
+    /// Which key to press. The names are those of [`Key`]
+    #[schemars(
+        with = "String",
+        description = "One of enter, tab, space, backspace, delete, escape, up, down, left, \
+                       right, home, end, page_up, page_down, or a single character"
+    )]
     key: Key,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct Scroll {
-    /// Pixels from the left edge of the screenshot
+    /// Distance from the left edge of the screenshot
     x: f64,
-    /// Pixels from the top edge of the screenshot
+    /// Distance from the top edge of the screenshot
     y: f64,
     /// Lines to scroll. Positive scrolls down
     lines: i32,
@@ -76,7 +82,12 @@ struct Nothing {}
 /// Returns every tool, always in the same order so that prompt caches stay valid.
 pub(crate) fn definitions() -> Vec<Definition> {
     fn define<T: JsonSchema>(name: &'static str, description: &'static str) -> Definition {
-        Definition { name, description, schema: schemars::schema_for!(T).to_value() }
+        let mut settings = SchemaSettings::draft2020_12();
+        settings.meta_schema = None;
+        settings.inline_subschemas = true;
+        let mut schema = settings.into_generator().into_root_schema_for::<T>().to_value();
+        simplify(&mut schema);
+        Definition { name, description, schema }
     }
     vec![
         define::<PointAt>(
@@ -91,6 +102,31 @@ pub(crate) fn definitions() -> Vec<Definition> {
     ]
 }
 
+/// Rewrites a schema with the few keywords that every provider understands.
+fn simplify(schema: &mut Value) {
+    let Some(object) = schema.as_object_mut() else { return };
+    for keyword in ["title", "format", "default"] {
+        object.remove(keyword);
+    }
+    // An optional value may simply be left out.
+    if let Some(kind) = object.get("type").and_then(|kind| kind.get(0)).cloned() {
+        object.insert("type".into(), kind);
+    }
+    // An enum whose variants have a description each.
+    if let Some(Value::Array(variants)) = object.remove("oneOf") {
+        let names = variants.iter().filter_map(|variant| variant.get("const").cloned()).collect();
+        object.insert("type".into(), "string".into());
+        object.insert("enum".into(), names);
+    }
+    if let Some(items) = object.get_mut("items") {
+        simplify(items);
+    }
+    if object.get("type").is_some_and(|kind| kind == "object") {
+        let properties = object.entry("properties").or_insert_with(|| Value::Object(Map::new()));
+        properties.as_object_mut().into_iter().flat_map(Map::values_mut).for_each(simplify);
+    }
+}
+
 /// Translates a tool call. The error is written for the model, so that it can correct itself.
 pub(crate) fn to_action(name: &str, input: Value, frame: (u32, u32)) -> Result<Action, String> {
     fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, String> {
@@ -98,7 +134,7 @@ pub(crate) fn to_action(name: &str, input: Value, frame: (u32, u32)) -> Result<A
     }
     let outside = |error: OutOfBounds| {
         let _ = error;
-        format!("that position is outside the {}x{} screenshot", frame.0, frame.1)
+        format!("that position is outside the screenshot, which is {}x{}", frame.0, frame.1)
     };
     let (width, height) = (f64::from(frame.0), f64::from(frame.1));
     let point = |x: f64, y: f64| Point::new(x / width, y / height).map_err(outside);
@@ -168,6 +204,43 @@ mod tests {
             panic!("expected a highlight")
         };
         assert!((area.width.get() - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn schemas_use_only_what_every_provider_understands() {
+        fn check(schema: &Value) {
+            for (keyword, value) in schema.as_object().unwrap() {
+                match keyword.as_str() {
+                    "type" => assert!(value.is_string(), "{schema}"),
+                    "description" | "enum" | "required" => {}
+                    "items" => check(value),
+                    "properties" => value.as_object().unwrap().values().for_each(check),
+                    other => panic!("{other} in {schema}"),
+                }
+            }
+        }
+        for tool in definitions() {
+            check(&tool.schema);
+            assert!(tool.schema["properties"].is_object(), "{}", tool.name);
+        }
+        let click = &definitions()[2].schema["properties"];
+        assert_eq!(click["button"]["enum"], json!(["left", "right"]));
+    }
+
+    #[test]
+    fn every_key_in_the_description_exists() {
+        let schema = &definitions()[4].schema["properties"]["key"];
+        let description = schema["description"].as_str().unwrap();
+        let (keys, _) = description.split_once(", or ").unwrap();
+        for key in keys.trim_start_matches("One of ").split([',', ' ', '\n']) {
+            if !key.is_empty() {
+                let action = to_action("press_key", json!({"key": key}), FRAME);
+                assert!(action.is_ok(), "{key}: {action:?}");
+            }
+        }
+        assert!(
+            to_action("press_key", json!({"key": "s", "modifiers": ["primary"]}), FRAME).is_ok()
+        );
     }
 
     #[test]

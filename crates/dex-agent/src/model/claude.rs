@@ -10,7 +10,7 @@ use dex_core::settings::ModelChoice;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::mpsc;
 
-use super::{Exchange, INSTRUCTIONS, MAX_OUTPUT_TOKENS, Observation, ToolCall, ToolResult};
+use super::{Exchange, INSTRUCTIONS, MAX_OUTPUT_TOKENS, Observation, ToolCall, ToolResult, Units};
 use crate::{ServiceError, tools};
 
 const SERVICE: &str = "Anthropic";
@@ -62,7 +62,7 @@ impl Claude {
                 .expect("every tool schema describes an object");
             params = params.add_tool(Tool::new(tool.name, schema).description(tool.description));
         }
-        Turn { client: self.client.clone(), params, frame: seen.size() }
+        Turn { client: self.client.clone(), params, frame: seen.size(Units::Pixels) }
     }
 }
 
@@ -136,7 +136,7 @@ impl Turn {
             })
             .collect();
         if let Some(seen) = seen {
-            self.frame = seen.size();
+            self.frame = seen.size(Units::Pixels);
             content.extend(show(seen));
         }
         self.append(MessageParam::user(content));
@@ -152,7 +152,7 @@ fn show(seen: &Observation) -> Vec<ContentBlockParam> {
     if let Some(jpeg) = seen.jpeg() {
         content.push(ImageBlockParam::from_bytes(jpeg, Base64ImageSourceMediaType::Jpeg).into());
     }
-    content.push(ContentBlockParam::text(seen.describe()));
+    content.push(ContentBlockParam::text(seen.describe(Units::Pixels)));
     content
 }
 
@@ -163,7 +163,9 @@ fn failed(error: CallError) -> ServiceError {
             ApiErrorKind::Authentication | ApiErrorKind::PermissionDenied => {
                 ServiceError::Unauthorized { service: SERVICE }
             }
-            ApiErrorKind::RateLimit => ServiceError::RateLimited { service: SERVICE },
+            ApiErrorKind::RateLimit => {
+                ServiceError::RateLimited { service: SERVICE, retry_after: None }
+            }
             _ => ServiceError::Rejected { service: SERVICE, detail: error.to_string() },
         },
         _ => ServiceError::Unreachable { service: SERVICE, detail: error.to_string() },

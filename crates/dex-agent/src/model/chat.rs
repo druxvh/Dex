@@ -1,5 +1,7 @@
 //! Any server that speaks the OpenAI chat completions protocol.
 
+use std::time::Duration;
+
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use dex_core::settings::{ModelChoice, Provider};
@@ -9,11 +11,33 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Exchange, INSTRUCTIONS, Observation, ToolCall, ToolResult};
+use super::{Exchange, INSTRUCTIONS, Observation, ToolCall, ToolResult, Units};
 use crate::{ServiceError, check, http, tools};
 
 /// Longest line accepted from a server, so a broken one cannot exhaust memory.
 const MAX_LINE_BYTES: usize = 4 << 20;
+
+/// Longest total wait for a rate limit within one step. Free plans count per minute.
+const MAX_WAIT: Duration = Duration::from_secs(90);
+/// Shortest wait, so that a server that says "now" is not flooded.
+const MIN_WAIT: Duration = Duration::from_secs(1);
+
+const GEMINI: &str = "Gemini";
+
+/// Parts of the names of Gemini models that cannot do Dex's work. They need another API, or
+/// have no use for tools or pictures.
+const OTHER_GEMINI: &[&str] = &[
+    "audio",
+    "decision",
+    "embedding",
+    "image",
+    "live",
+    "robotics",
+    "transcribe",
+    "transcription",
+    "translate",
+    "tts",
+];
 
 /// A server, a model and a key.
 #[derive(Debug, Clone)]
@@ -22,15 +46,14 @@ pub struct Chat {
     service: &'static str,
     base_url: String,
     model: String,
+    units: Units,
     key: Option<SecretString>,
 }
 
 impl Chat {
     pub(super) fn new(choice: &ModelChoice, key: Option<&SecretString>) -> Self {
         let (service, default_url) = match choice.provider {
-            Provider::Gemini => {
-                ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai")
-            }
+            Provider::Gemini => (GEMINI, "https://generativelanguage.googleapis.com/v1beta/openai"),
             Provider::Compatible => ("The model server", ""),
             Provider::Openai | Provider::Anthropic => ("OpenAI", "https://api.openai.com/v1"),
         };
@@ -39,6 +62,8 @@ impl Chat {
             http: http(),
             service,
             base_url: base_url.trim_end_matches('/').to_owned(),
+            // Other servers offer Gemini too, as `google/gemini-...`.
+            units: if choice.model.contains("gemini") { Units::Thousandths } else { Units::Pixels },
             model: choice.model.clone(),
             key: key.cloned(),
         }
@@ -64,6 +89,7 @@ impl Chat {
             .into_iter()
             // Gemini prefixes its names here but does not require the prefix elsewhere.
             .map(|entry| entry.id.trim_start_matches("models/").to_owned())
+            .filter(|id| self.service != GEMINI || does_chat(id))
             .collect();
         models.sort_unstable();
         Ok(models)
@@ -75,10 +101,30 @@ impl Chat {
             messages.push(json!({"role": "user", "content": exchange.user}));
             messages.push(json!({"role": "assistant", "content": exchange.agent}));
         }
-        let mut content = show(seen);
+        let mut content = show(seen, self.units);
         content.push(json!({"type": "text", "text": user}));
         messages.push(json!({"role": "user", "content": content}));
-        Turn { chat: self.clone(), messages, frame: seen.size() }
+        Turn { chat: self.clone(), messages, frame: seen.size(self.units) }
+    }
+
+    /// Asks for a reply. Waits when the server wants a pause, because otherwise a free plan
+    /// would end most requests halfway through.
+    async fn send(&self, request: &Value) -> Result<reqwest::Response, ServiceError> {
+        let mut left = MAX_WAIT;
+        loop {
+            let post = self.http.post(format!("{}/chat/completions", self.base_url)).json(request);
+            match check(self.service, self.authorize(post).send().await).await {
+                Err(ServiceError::RateLimited { retry_after: Some(wait), .. })
+                    if wait.max(MIN_WAIT) <= left =>
+                {
+                    let wait = wait.max(MIN_WAIT);
+                    left -= wait;
+                    tracing::info!(?wait, "waiting for the rate limit");
+                    tokio::time::sleep(wait).await;
+                }
+                result => return result,
+            }
+        }
     }
 
     fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -114,14 +160,13 @@ impl Turn {
                 }})
             })
             .collect();
-        let request =
-            self.chat.http.post(format!("{}/chat/completions", self.chat.base_url)).json(&json!({
-                "model": self.chat.model,
-                "messages": self.messages,
-                "tools": tools,
-                "stream": true,
-            }));
-        let response = check(service, self.chat.authorize(request).send().await).await?;
+        let request = json!({
+            "model": self.chat.model,
+            "messages": self.messages,
+            "tools": tools,
+            "stream": true,
+        });
+        let response = self.chat.send(&request).await?;
 
         let mut reply = Reply::default();
         let mut lines = Lines::default();
@@ -173,19 +218,24 @@ impl Turn {
         }
         // Tool messages cannot carry images, so the new screen follows as the user.
         if let Some(seen) = seen {
-            self.frame = seen.size();
-            self.messages.push(json!({"role": "user", "content": show(seen)}));
+            self.frame = seen.size(self.chat.units);
+            self.messages.push(json!({"role": "user", "content": show(seen, self.chat.units)}));
         }
     }
 }
 
-fn show(seen: &Observation) -> Vec<Value> {
+/// Returns whether a Gemini model takes part in a chat, going by its name.
+fn does_chat(id: &str) -> bool {
+    id.starts_with("gemini") && !id.split('-').any(|part| OTHER_GEMINI.contains(&part))
+}
+
+fn show(seen: &Observation, units: Units) -> Vec<Value> {
     let mut content = Vec::with_capacity(2);
     if let Some(jpeg) = seen.jpeg() {
         let url = format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg));
         content.push(json!({"type": "image_url", "image_url": {"url": url}}));
     }
-    content.push(json!({"type": "text", "text": seen.describe()}));
+    content.push(json!({"type": "text", "text": seen.describe(units)}));
     content
 }
 
@@ -376,6 +426,73 @@ mod tests {
         // Gemini rejects the next step if its signature is not returned.
         let echoed = &turn.messages.last().unwrap()["tool_calls"][0];
         assert_eq!(echoed["extra_content"]["google"]["thought_signature"], "abc");
+    }
+
+    #[tokio::test]
+    async fn gemini_works_in_thousandths() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(stream(&[
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1",
+                    "function": {"name": "click", "arguments": "{\"x\": 500, \"y\": 250}"}}]},
+                    "finish_reason": "tool_calls"}]}),
+            ]))
+            .mount(&server)
+            .await;
+        let choice = ModelChoice {
+            provider: Provider::Compatible,
+            model: "google/gemini-test".into(),
+            base_url: Some(server.uri()),
+        };
+        let mut turn = Chat::new(&choice, None).begin(&[], "click it", &seen());
+        let (say, _said) = mpsc::channel(8);
+        let calls = turn.step(&say).await.unwrap();
+        let Ok(Action::Click { at, .. }) = &calls[0].action else { panic!("{calls:?}") };
+        assert_eq!(*at, dex_core::geometry::Point::new(0.5, 0.25).unwrap());
+    }
+
+    #[tokio::test]
+    async fn waits_when_the_server_asks_for_a_pause() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(stream(&[
+                json!({"choices": [{"delta": {"content": "Hi."}, "finish_reason": "stop"}]}),
+            ]))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (say, _said) = mpsc::channel(8);
+        let result = model(&server).begin(&[], "hi", &seen()).step(&say).await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn does_not_wait_for_ages() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "3600"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (say, _said) = mpsc::channel(8);
+        let result = model(&server).begin(&[], "hi", &seen()).step(&say).await;
+        assert!(matches!(result, Err(ServiceError::RateLimited { .. })), "{result:?}");
+    }
+
+    #[test]
+    fn only_gemini_models_that_chat_are_offered() {
+        for id in ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-helium"] {
+            assert!(does_chat(id), "{id}");
+        }
+        for id in ["gemini-3.8-live", "gemini-3-flash-image", "text-embedding-004", "veo-3"] {
+            assert!(!does_chat(id), "{id}");
+        }
     }
 
     #[tokio::test]
