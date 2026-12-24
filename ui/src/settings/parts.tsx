@@ -1,4 +1,12 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { KeySlot } from "../bindings/KeySlot";
 import { ipc } from "../lib/ipc";
 import { slotName } from "./keys";
@@ -166,6 +174,9 @@ export function KeyField({ slot, label }: { slot: KeySlot; label: string }) {
   return <SlotField key={slotName(slot)} slot={slot} label={label} />;
 }
 
+/** Keys that were typed but not saved yet, as functions that save one and say if it worked. */
+export const TypedKeys = createContext<Set<() => Promise<boolean>> | null>(null);
+
 function SlotField({ slot, label }: { slot: KeySlot; label: string }) {
   const [key, setKey] = useState("");
   const [stored, setStored] = useState(false);
@@ -185,9 +196,21 @@ function SlotField({ slot, label }: { slot: KeySlot; label: string }) {
         setKey("");
         setProblem(null);
         setStored(value !== null);
+        return true;
       },
-      (reason: unknown) => setProblem(String(reason)),
+      (reason: unknown) => {
+        setProblem(String(reason));
+        return false;
+      },
     );
+
+  const typed = useContext(TypedKeys);
+  useEffect(() => {
+    if (!typed || key.trim() === "") return;
+    const save = () => write(key);
+    typed.add(save);
+    return () => void typed.delete(save);
+  });
 
   return (
     <form

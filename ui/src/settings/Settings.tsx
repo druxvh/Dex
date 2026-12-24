@@ -85,7 +85,8 @@ export function Settings() {
     setProblem(null);
     try {
       await ipc.saveSettings(settings);
-      setDraft(settings);
+      // Saving can take a while, so keep what was changed meanwhile.
+      setDraft((current) => current && { ...current, welcomed: settings.welcomed });
       // The session may have started or ended meanwhile.
       setView((current) => current && { ...current, settings });
       return true;
@@ -102,8 +103,12 @@ export function Settings() {
 
   if (!draft.welcomed) {
     const finish = async (start: boolean) => {
-      if ((await save({ ...draft, welcomed: true })) && start && !view.active) {
+      if (await save({ ...draft, welcomed: true })) {
+        if (!start || view.active) return;
         ipc.setSession(true).catch((reason: unknown) => setProblem(String(reason)));
+      } else if (!start) {
+        // Something is not filled in yet. It stays as an unsaved change.
+        await save({ ...view.settings, welcomed: true });
       }
     };
     return (

@@ -4,7 +4,7 @@ import type { Settings } from "../bindings/Settings";
 import type { AccountView, Profile, SettingsView } from "../lib/ipc";
 import { Look } from "./AppearanceSection";
 import { ModelSection } from "./ModelSection";
-import { Problem } from "./parts";
+import { Problem, TypedKeys } from "./parts";
 import { ControlChoices, Permissions } from "./Settings";
 import { SignIn } from "./SignIn";
 
@@ -29,6 +29,15 @@ const SHORTCUTS = [
 export function Welcome(props: Props) {
   const { view, draft, account, problem, onChange, onDone } = props;
   const [at, setAt] = useState(0);
+  const [typed] = useState(() => new Set<() => Promise<boolean>>());
+  /** Saves a key that was typed on this step, which is gone after it. Says if that worked. */
+  const keep = async () => {
+    const saved = await Promise.all([...typed].map((save) => save()));
+    return saved.every(Boolean);
+  };
+  const go = async (to: number) => {
+    if (typed.size === 0 || (await keep())) setAt(to);
+  };
   const name = account.profile?.name?.split(" ")[0];
 
   const steps: { title: string; text: string; body: ReactNode }[] = [
@@ -90,7 +99,11 @@ export function Welcome(props: Props) {
   return (
     <div className="welcome">
       <header className="titlebar flex justify-end" data-tauri-drag-region>
-        <button type="button" className="button button-quiet" onClick={() => onDone(false)}>
+        <button
+          type="button"
+          className="button button-quiet"
+          onClick={() => void keep().then(() => onDone(false))}
+        >
           Skip
         </button>
       </header>
@@ -105,7 +118,7 @@ export function Welcome(props: Props) {
           {at === 0 && <span className="brand-eyes welcome-eyes" aria-hidden="true" />}
           <h1>{step.title}</h1>
           <p className="welcome-text">{step.text}</p>
-          {step.body}
+          <TypedKeys value={typed}>{step.body}</TypedKeys>
         </motion.div>
       </main>
       <footer className="save-bar">
@@ -116,7 +129,7 @@ export function Welcome(props: Props) {
         </ol>
         <div className="min-w-0 flex-1">{problem && <Problem>{problem}</Problem>}</div>
         {at > 0 && (
-          <button type="button" className="button button-quiet" onClick={() => setAt(at - 1)}>
+          <button type="button" className="button button-quiet" onClick={() => void go(at - 1)}>
             Back
           </button>
         )}
@@ -128,7 +141,7 @@ export function Welcome(props: Props) {
         <button
           type="button"
           className="button button-primary"
-          onClick={() => (isLast ? onDone(true) : setAt(at + 1))}
+          onClick={() => (isLast ? onDone(true) : void go(at + 1))}
         >
           {isLast ? "Start Dex" : at === 0 ? withoutAccount(account) : "Continue"}
         </button>

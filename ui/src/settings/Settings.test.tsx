@@ -33,6 +33,8 @@ let history: HistoryEntry[] = [];
 let calls: [string, unknown][] = [];
 let allowed = false;
 let welcomed = true;
+let refused: string | null = null;
+let saving: Promise<void> | null = null;
 let account: AccountView = { available: false, profile: null };
 
 vi.stubGlobal(
@@ -48,6 +50,8 @@ beforeEach(() => {
   allowed = false;
   history = [click];
   welcomed = true;
+  refused = null;
+  saving = null;
   account = { available: false, profile: null };
   mockWindows("settings");
   mockIPC(
@@ -57,6 +61,12 @@ beforeEach(() => {
         const settings = { ...view.settings, welcomed };
         return { ...view, settings, control_allowed: allowed };
       }
+      if (command === "save_settings") {
+        const { settings } = args as { settings: SettingsView["settings"] };
+        if (settings.model?.model === "") throw "Choose a model.";
+        return saving;
+      }
+      if (command === "set_key" && refused) throw refused;
       if (command === "load_account") return account;
       if (command === "sign_in_ways") {
         return { google: false, github: true, apple: false, email: true };
@@ -241,6 +251,54 @@ it("welcomes new people, and saves what they chose at the end", async () => {
     { settings: { ...view.settings, control: "guide", appearance, welcomed: true } },
   ]);
   screen.getByRole("button", { name: "General" });
+});
+
+it("keeps a key that was typed during the welcome, or says why not", async () => {
+  welcomed = false;
+  refused = "The keychain is locked.";
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Get started" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("radio", { name: /^Google/ }));
+  fireEvent.change(screen.getByLabelText("API key"), { target: { value: "test-value" } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByText("The keychain is locked.");
+  screen.getByText("Choose a brain");
+
+  refused = null;
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByText("Who is in charge?");
+  expect(calls).toContainEqual(["set_key", { slot: "gemini", key: "test-value" }]);
+});
+
+it("skips the welcome even if a model is only half chosen", async () => {
+  welcomed = false;
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Get started" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("radio", { name: /^Anthropic/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  await screen.findByRole("button", { name: "General" });
+  expect(calls).toContainEqual([
+    "save_settings",
+    { settings: { ...view.settings, welcomed: true } },
+  ]);
+  screen.getByText("Unsaved changes");
+});
+
+it("keeps what is changed while it saves", async () => {
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("radio", { name: /^Guide/ }));
+  let saved = () => {};
+  saving = new Promise((done) => {
+    saved = done;
+  });
+  fireEvent.click(screen.getByText("Save"));
+  fireEvent.click(screen.getByRole("radio", { name: /^Ask always/ }));
+  saved();
+  await new Promise((done) => setTimeout(done, 20));
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Ask always/ }).checked).toBe(true);
+  screen.getByText("Unsaved changes");
 });
 
 it("signs in with what the project offers, or goes on without", async () => {
