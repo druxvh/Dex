@@ -1,0 +1,15 @@
+//! Dex domain logic: protocol, event bus, safety gate and settings.
+//!
+//! This crate performs no I/O. Every other crate depends on it, so the rules that
+//! decide what Dex may do to a computer can be tested without one.
+
+pub mod action;
+pub mod bus;
+pub mod differ;
+pub mod event;
+pub mod geometry;
+pub mod kill;
+pub mod media;
+pub mod safety;
+pub mod sentences;
+pub mod settings;

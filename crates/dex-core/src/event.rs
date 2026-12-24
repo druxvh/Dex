@@ -1,0 +1,193 @@
+//! Events on the internal bus, and the messages exchanged with the agent.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::action::{Action, ActionId};
+use crate::kill::Generation;
+use crate::safety::Reason;
+
+/// What the agent is doing, shown by the notch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// Waiting for the user.
+    #[default]
+    Idle,
+    /// The user is speaking.
+    Listening,
+    /// Waiting for the model.
+    Thinking,
+    /// The agent is replying.
+    Speaking,
+}
+
+/// Who a caption belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Speaker {
+    /// The person at the computer.
+    User,
+    /// Dex.
+    Agent,
+}
+
+/// A piece of live transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Caption {
+    /// Who is speaking.
+    pub speaker: Speaker,
+    /// Text to append to this speaker's current line.
+    pub delta: String,
+    /// The line is complete; the next caption starts a new one.
+    pub done: bool,
+}
+
+/// Where an action is in its life.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ActionStatus {
+    /// Waiting for the user to approve or reject it.
+    AwaitingApproval {
+        /// Why the gate asked.
+        reason: Reason,
+    },
+    /// Finished successfully.
+    Done,
+    /// Refused by the safety gate or by the user.
+    Denied {
+        /// Explanation for the user and the model.
+        message: String,
+    },
+    /// Stopped by the kill switch or by the user speaking.
+    Cancelled,
+    /// The operating system refused it.
+    Failed {
+        /// Explanation for the user and the model.
+        message: String,
+    },
+}
+
+/// An action and what became of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ActionRecord {
+    /// Identifier chosen by the agent.
+    pub id: ActionId,
+    /// The action itself.
+    pub action: Action,
+    /// Human-readable summary that never contains typed text.
+    pub summary: String,
+    /// Latest status.
+    pub status: ActionStatus,
+}
+
+/// Something that happened, for any loop or window that cares.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum Event {
+    /// A session started or ended.
+    Session {
+        /// Whether Dex is now watching and listening.
+        active: bool,
+    },
+    /// The agent changed state.
+    State {
+        /// The new state.
+        state: AgentState,
+    },
+    /// Live transcript.
+    Caption(Caption),
+    /// An action changed status.
+    Action(ActionRecord),
+    /// The user started speaking over the agent.
+    BargeIn,
+    /// The kill switch fired.
+    Killed,
+    /// Something went wrong that the user should know about.
+    Problem {
+        /// What happened and what to do about it.
+        message: String,
+    },
+}
+
+/// The active application, so the agent knows what it is looking at.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DesktopContext {
+    /// Name of the frontmost application.
+    pub app: Option<String>,
+    /// Title of its focused window.
+    pub window: Option<String>,
+    /// Controls the user can see, with their positions.
+    pub controls: Vec<Control>,
+}
+
+/// One on-screen control from the accessibility tree.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Control {
+    /// Accessibility role, such as `AXButton`.
+    pub role: String,
+    /// Visible name.
+    pub label: String,
+    /// Centre of the control.
+    pub center: crate::geometry::Point,
+}
+
+/// A message from the desktop to the agent (`context` data channel).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    /// The user typed a request.
+    Text {
+        /// What they typed.
+        text: String,
+        /// Stamp for every action this request leads to.
+        generation: Generation,
+    },
+    /// The user started speaking. Stop talking immediately.
+    SpeechStarted {
+        /// Stamp for every action this request leads to.
+        generation: Generation,
+    },
+    /// The user stopped speaking. The audio since [`Self::SpeechStarted`] is one request.
+    SpeechEnded,
+    /// The desktop changed.
+    Context(DesktopContext),
+    /// An action reached a final status.
+    ActionResult {
+        /// Which action.
+        id: ActionId,
+        /// What became of it.
+        status: ActionStatus,
+    },
+    /// The user hit the kill switch. Abandon the current turn.
+    Cancel,
+}
+
+/// A message from the agent to the desktop (`actions` and `transcript` data channels).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentMessage {
+    /// The agent changed state.
+    State {
+        /// The new state.
+        state: AgentState,
+    },
+    /// Live transcript.
+    Caption(Caption),
+    /// A command to run.
+    Act {
+        /// Identifier to use in [`ClientMessage::ActionResult`].
+        id: ActionId,
+        /// What to do.
+        action: Action,
+        /// The stamp of the request behind it. The desktop drops the action if that
+        /// request has been cancelled.
+        generation: Generation,
+    },
+    /// The agent could not continue.
+    Problem {
+        /// What happened and what to do about it.
+        message: String,
+    },
+}

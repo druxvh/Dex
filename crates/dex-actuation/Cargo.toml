@@ -1,0 +1,23 @@
+[package]
+name = "dex-actuation"
+description = "Turns approved actions into operating system input."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+device_query.workspace = true
+dex-core.workspace = true
+enigo.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[target."cfg(target_os = \"macos\")".dependencies]
+objc2-app-kit = "0.3"
+objc2-application-services = "0.3"
+objc2-core-foundation = "0.3"

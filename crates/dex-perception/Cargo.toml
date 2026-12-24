@@ -1,0 +1,25 @@
+[package]
+name = "dex-perception"
+description = "Screen capture, microphone capture and voice activity detection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cpal.workspace = true
+dex-core.workspace = true
+image.workspace = true
+libwebrtc.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+voice_activity_detector.workspace = true
+
+[target."cfg(target_os = \"macos\")".dependencies]
+objc2-core-graphics = "0.3"

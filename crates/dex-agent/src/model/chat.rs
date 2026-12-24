@@ -1,0 +1,432 @@
+//! Any server that speaks the OpenAI chat completions protocol.
+
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
+use dex_core::settings::{ModelChoice, Provider};
+use futures_util::StreamExt as _;
+use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::{Exchange, INSTRUCTIONS, Observation, ToolCall, ToolResult};
+use crate::{ServiceError, check, tools};
+
+/// Longest silence in a stream before the connection counts as dead. Reasoning models can
+/// think for a while before the first word.
+const SILENCE_LIMIT: Duration = Duration::from_secs(120);
+
+/// Longest line accepted from a server, so a broken one cannot exhaust memory.
+const MAX_LINE_BYTES: usize = 4 << 20;
+
+/// A server, a model and a key.
+#[derive(Debug, Clone)]
+pub struct Chat {
+    http: reqwest::Client,
+    service: &'static str,
+    base_url: String,
+    model: String,
+    key: Option<SecretString>,
+}
+
+impl Chat {
+    pub(super) fn new(choice: &ModelChoice, key: Option<&SecretString>) -> Self {
+        let (service, default_url) = match choice.provider {
+            Provider::Gemini => {
+                ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai")
+            }
+            Provider::Compatible => ("The model server", ""),
+            Provider::Openai | Provider::Anthropic => ("OpenAI", "https://api.openai.com/v1"),
+        };
+        let base_url = choice.base_url.as_deref().unwrap_or(default_url);
+        Self {
+            http: reqwest::Client::new(),
+            service,
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            model: choice.model.clone(),
+            key: key.cloned(),
+        }
+    }
+
+    pub(super) async fn list(&self) -> Result<Vec<String>, ServiceError> {
+        #[derive(Deserialize)]
+        struct List {
+            data: Vec<Entry>,
+        }
+        #[derive(Deserialize)]
+        struct Entry {
+            id: String,
+        }
+        let request = self.http.get(format!("{}/models", self.base_url));
+        let response = check(self.service, self.authorize(request).send().await).await?;
+        let list: List = response
+            .json()
+            .await
+            .map_err(|error| ServiceError::unreachable(self.service, &error))?;
+        let mut models: Vec<String> = list
+            .data
+            .into_iter()
+            // Gemini prefixes its names here but does not require the prefix elsewhere.
+            .map(|entry| entry.id.trim_start_matches("models/").to_owned())
+            .collect();
+        models.sort_unstable();
+        Ok(models)
+    }
+
+    pub(super) fn begin(&self, history: &[Exchange], user: &str, seen: &Observation) -> Turn {
+        let mut messages = vec![json!({"role": "system", "content": INSTRUCTIONS})];
+        for exchange in history {
+            messages.push(json!({"role": "user", "content": exchange.user}));
+            messages.push(json!({"role": "assistant", "content": exchange.agent}));
+        }
+        let mut content = show(seen);
+        content.push(json!({"type": "text", "text": user}));
+        messages.push(json!({"role": "user", "content": content}));
+        Turn { chat: self.clone(), messages, frame: seen.size() }
+    }
+
+    fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.key {
+            Some(key) => request.bearer_auth(key.expose_secret()),
+            None => request,
+        }
+    }
+}
+
+/// A conversation in the OpenAI format.
+#[derive(Debug)]
+pub struct Turn {
+    chat: Chat,
+    messages: Vec<Value>,
+    /// Size of the latest screenshot, which tool coordinates refer to.
+    frame: (u32, u32),
+}
+
+impl Turn {
+    pub(super) async fn step(
+        &mut self,
+        say: &mpsc::Sender<String>,
+    ) -> Result<Vec<ToolCall>, ServiceError> {
+        let service = self.chat.service;
+        let tools: Vec<Value> = tools::definitions()
+            .into_iter()
+            .map(|tool| {
+                json!({"type": "function", "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.schema,
+                }})
+            })
+            .collect();
+        let request =
+            self.chat.http.post(format!("{}/chat/completions", self.chat.base_url)).json(&json!({
+                "model": self.chat.model,
+                "messages": self.messages,
+                "tools": tools,
+                "stream": true,
+            }));
+        let response = check(service, self.chat.authorize(request).send().await).await?;
+
+        let mut reply = Reply::default();
+        let mut lines = Lines::default();
+        let mut body = response.bytes_stream();
+        'stream: loop {
+            let chunk = match tokio::time::timeout(SILENCE_LIMIT, body.next()).await {
+                Ok(Some(chunk)) => {
+                    chunk.map_err(|error| ServiceError::unreachable(service, &error))?
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    let detail = "the reply stalled".to_owned();
+                    return Err(ServiceError::Unreachable { service, detail });
+                }
+            };
+            for line in lines.push(&chunk) {
+                let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
+                if data == "[DONE]" {
+                    break 'stream;
+                }
+                let event: Value = serde_json::from_str(data).map_err(|error| {
+                    ServiceError::Unreachable { service, detail: error.to_string() }
+                })?;
+                if let Some(message) = event.pointer("/error/message").and_then(Value::as_str) {
+                    return Err(ServiceError::Rejected { service, detail: message.to_owned() });
+                }
+                if let Some(text) = reply.push(&event) {
+                    // The receiver only goes away when the turn is cancelled.
+                    let _ = say.send(text).await;
+                }
+            }
+            if lines.pending.len() > MAX_LINE_BYTES {
+                let detail = "the reply is malformed".to_owned();
+                return Err(ServiceError::Unreachable { service, detail });
+            }
+        }
+        match reply.finish_reason.as_deref() {
+            Some("stop" | "tool_calls" | "function_call") => {}
+            Some("length") => {
+                return Err(ServiceError::Stopped("the reply was too long".into()));
+            }
+            Some(other) => return Err(ServiceError::Stopped(other.to_owned())),
+            // Tool calls in a reply that was cut off may be incomplete.
+            None => {
+                let detail = "the reply was cut off".to_owned();
+                return Err(ServiceError::Unreachable { service, detail });
+            }
+        }
+        let calls = reply.calls(self.frame);
+        self.messages.push(reply.into_message());
+        Ok(calls)
+    }
+
+    pub(super) fn answer(&mut self, results: Vec<ToolResult>, seen: Option<&Observation>) {
+        for result in results {
+            let text = if result.failed { format!("Error: {}", result.text) } else { result.text };
+            self.messages.push(json!({"role": "tool", "tool_call_id": result.id, "content": text}));
+        }
+        // Tool messages cannot carry images, so the new screen follows as the user.
+        if let Some(seen) = seen {
+            self.frame = seen.size();
+            self.messages.push(json!({"role": "user", "content": show(seen)}));
+        }
+    }
+}
+
+fn show(seen: &Observation) -> Vec<Value> {
+    let mut content = Vec::with_capacity(2);
+    if let Some(jpeg) = seen.jpeg() {
+        let url = format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg));
+        content.push(json!({"type": "image_url", "image_url": {"url": url}}));
+    }
+    content.push(json!({"type": "text", "text": seen.describe()}));
+    content
+}
+
+/// Splits a byte stream into lines without breaking characters that span two chunks.
+#[derive(Default)]
+struct Lines {
+    pending: Vec<u8>,
+}
+
+impl Lines {
+    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        self.pending.extend_from_slice(chunk);
+        let Some(end) = self.pending.iter().rposition(|byte| *byte == b'\n') else {
+            return Vec::new();
+        };
+        let rest = self.pending.split_off(end + 1);
+        let complete = std::mem::replace(&mut self.pending, rest);
+        String::from_utf8_lossy(&complete).lines().map(str::to_owned).collect()
+    }
+}
+
+/// A reply assembled from stream events.
+#[derive(Default)]
+struct Reply {
+    text: String,
+    calls: Vec<PartialCall>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Default)]
+struct PartialCall {
+    id: String,
+    name: String,
+    arguments: String,
+    /// Opaque data, such as Gemini's thought signature, that must be sent back unchanged.
+    extra: Option<Value>,
+}
+
+impl Reply {
+    /// Adds an event and returns the text it contained.
+    fn push(&mut self, event: &Value) -> Option<String> {
+        let choice = event.pointer("/choices/0")?;
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            self.finish_reason = Some(reason.to_owned());
+        }
+        let delta = &choice["delta"];
+        for call in delta["tool_calls"].as_array().into_iter().flatten() {
+            self.push_call(call);
+        }
+        let text = delta["content"].as_str().filter(|text| !text.is_empty())?;
+        self.text.push_str(text);
+        Some(text.to_owned())
+    }
+
+    fn push_call(&mut self, delta: &Value) {
+        let id = delta["id"].as_str().filter(|id| !id.is_empty());
+        // Some servers leave out the index. Then a new id marks a new call.
+        let index = match delta["index"].as_u64() {
+            Some(index) => usize::try_from(index).unwrap_or(usize::MAX),
+            None if id.is_some() => self.calls.len(),
+            None => self.calls.len().saturating_sub(1),
+        };
+        // Calls arrive in order, so anything beyond the next one is nonsense.
+        if index > self.calls.len() {
+            return;
+        }
+        if index == self.calls.len() {
+            self.calls.push(PartialCall::default());
+        }
+        let call = &mut self.calls[index];
+        if let Some(id) = id {
+            id.clone_into(&mut call.id);
+        }
+        if let Some(name) = delta.pointer("/function/name").and_then(Value::as_str) {
+            call.name.push_str(name);
+        }
+        if let Some(arguments) = delta.pointer("/function/arguments").and_then(Value::as_str) {
+            call.arguments.push_str(arguments);
+        }
+        if let Some(extra) = delta.get("extra_content") {
+            call.extra = Some(extra.clone());
+        }
+    }
+
+    fn calls(&self, frame: (u32, u32)) -> Vec<ToolCall> {
+        self.calls
+            .iter()
+            .map(|call| {
+                // A tool without parameters may come with no arguments at all.
+                let arguments =
+                    if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
+                let action = serde_json::from_str(arguments)
+                    .map_err(|error| format!("invalid input: {error}"))
+                    .and_then(|input| tools::to_action(&call.name, input, frame));
+                ToolCall { id: call.id.clone(), action }
+            })
+            .collect()
+    }
+
+    fn into_message(self) -> Value {
+        let mut message = json!({"role": "assistant", "content": self.text});
+        if !self.calls.is_empty() {
+            message["tool_calls"] = self
+                .calls
+                .into_iter()
+                .map(|call| {
+                    let mut value = json!({
+                        "id": call.id,
+                        "type": "function",
+                        "function": {"name": call.name, "arguments": call.arguments},
+                    });
+                    if let Some(extra) = call.extra {
+                        value["extra_content"] = extra;
+                    }
+                    value
+                })
+                .collect();
+        }
+        message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use dex_core::action::Action;
+    use dex_core::media::Frame;
+    use wiremock::matchers::{body_partial_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    fn model(server: &MockServer) -> Chat {
+        let choice = ModelChoice {
+            provider: Provider::Compatible,
+            model: "test-model".into(),
+            base_url: Some(format!("{}/v1/", server.uri())),
+        };
+        Chat::new(&choice, Some(&"sk-test".into()))
+    }
+
+    fn seen() -> Observation {
+        let screen = Frame { width: 100, height: 100, bgra: vec![0; 40_000].into() };
+        Observation { screen: Some(screen), ..Observation::default() }
+    }
+
+    fn stream(events: &[Value]) -> ResponseTemplate {
+        let mut body = String::new();
+        for event in events {
+            write!(body, "data: {event}\n\n").unwrap();
+        }
+        body.push_str("data: [DONE]\n\n");
+        ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+    }
+
+    #[tokio::test]
+    async fn streams_text_and_assembles_a_split_tool_call() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("authorization", "Bearer sk-test"))
+            .and(body_partial_json(json!({"model": "test-model", "stream": true})))
+            .respond_with(stream(&[
+                json!({"choices": [{"delta": {"content": "On "}}]}),
+                json!({"choices": [{"delta": {"content": "it."}}]}),
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1",
+                    "extra_content": {"google": {"thought_signature": "abc"}},
+                    "function": {"name": "click", "arguments": "{\"x\": 50,"}}]}}]}),
+                json!({"choices": [{"delta": {"tool_calls": [{"index": 0,
+                    "function": {"arguments": " \"y\": 25}"}}]}}]}),
+                json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+            ]))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut turn = model(&server).begin(&[], "click it", &seen());
+        let (say, mut said) = mpsc::channel(8);
+        let calls = turn.step(&say).await.unwrap();
+
+        assert_eq!(
+            (said.recv().await.unwrap(), said.recv().await.unwrap()),
+            ("On ".into(), "it.".into())
+        );
+        assert_eq!(calls.len(), 1);
+        assert!(matches!(calls[0].action, Ok(Action::Click { .. })), "{calls:?}");
+        // Gemini rejects the next step if its signature is not returned.
+        let echoed = &turn.messages.last().unwrap()["tool_calls"][0];
+        assert_eq!(echoed["extra_content"]["google"]["thought_signature"], "abc");
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_cut_off_runs_nothing() {
+        let server = MockServer::start().await;
+        let body = format!(
+            "data: {}\n\n",
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1",
+                "function": {"name": "clear_highlights", "arguments": "{}"}}]}}]})
+        );
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let (say, _said) = mpsc::channel(8);
+        let result = model(&server).begin(&[], "hi", &seen()).step(&say).await;
+        assert!(matches!(result, Err(ServiceError::Unreachable { .. })), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn a_wrong_key_is_explained_without_showing_it() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("bad key sk-test"))
+            .mount(&server)
+            .await;
+        let error = model(&server).list().await.unwrap_err();
+        assert!(matches!(error, ServiceError::Unauthorized { .. }));
+        assert!(!error.to_string().contains("sk-test"), "{error}");
+    }
+
+    #[test]
+    fn characters_split_across_chunks_survive() {
+        let mut lines = Lines::default();
+        let bytes = "data: caf\u{e9}\n".as_bytes();
+        assert_eq!(lines.push(&bytes[..10]), Vec::<String>::new());
+        assert_eq!(lines.push(&bytes[10..]), ["data: caf\u{e9}"]);
+    }
+}

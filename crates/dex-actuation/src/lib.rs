@@ -1,0 +1,127 @@
+//! Turns approved actions into operating system input.
+//!
+//! Nothing in this crate decides whether an action is allowed. That is the job of
+//! [`dex_core::safety`], which needs to know what an action would hit; [`Desktop`] answers
+//! that question through the accessibility API.
+
+mod accessibility;
+mod input;
+mod overrides;
+
+use std::sync::mpsc::{Sender, channel};
+use std::thread;
+
+use dex_core::action::Action;
+use dex_core::event::DesktopContext;
+use dex_core::kill::{Generation, KillSwitch};
+use dex_core::safety::Target;
+use tokio::sync::oneshot;
+
+pub use accessibility::{has_permission, request_permission};
+pub use overrides::watch_overrides;
+
+/// An action could not be carried out.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ActuationError {
+    /// The user has not granted the permission.
+    #[error(
+        "Dex can't use the mouse and keyboard. Allow it under System Settings, Privacy & Security, Accessibility"
+    )]
+    Denied,
+    /// The kill switch fired.
+    #[error("stopped by the user")]
+    Cancelled,
+    /// The user moved the mouse while Dex was using it.
+    #[error("the user took over the mouse")]
+    TakenOver,
+    /// The operating system reported an error.
+    #[error("the system refused the input: {0}")]
+    Input(String),
+    /// The worker thread is gone.
+    #[error("input control has stopped")]
+    Closed,
+}
+
+type Job = Box<dyn FnOnce(&mut input::Hands) + Send>;
+
+/// Controls the mouse and keyboard, and inspects the UI.
+///
+/// Cloning is cheap; all clones share one worker thread, so input never interleaves.
+#[derive(Debug, Clone)]
+pub struct Desktop {
+    jobs: Sender<Job>,
+}
+
+impl Desktop {
+    /// Starts the worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ActuationError::Denied`] without the accessibility permission.
+    pub fn open(kill: KillSwitch) -> Result<Self, ActuationError> {
+        if !has_permission() {
+            return Err(ActuationError::Denied);
+        }
+        let mut hands = input::Hands::new(kill)?;
+        let (jobs, queue) = channel::<Job>();
+        thread::Builder::new()
+            .name("dex-input".into())
+            .spawn(move || {
+                for job in queue {
+                    job(&mut hands);
+                }
+            })
+            .map_err(|error| ActuationError::Input(error.to_string()))?;
+        Ok(Self { jobs })
+    }
+
+    /// Carries out an action unless `generation` has been cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ActuationError::Cancelled`] or [`ActuationError::TakenOver`] if the user
+    /// intervened, even halfway through typing, or [`ActuationError::Input`] if the
+    /// operating system refused.
+    pub async fn perform(
+        &self,
+        action: Action,
+        generation: Generation,
+    ) -> Result<(), ActuationError> {
+        self.run(move |hands| hands.perform(&action, generation)).await?
+    }
+
+    /// Returns the UI element `action` would affect, or `None` if that is unclear.
+    pub async fn target_of(&self, action: &Action) -> Option<Target> {
+        let action = action.clone();
+        self.run(move |hands| match action {
+            Action::Click { at, .. } => {
+                let (x, y) = hands.locate(at);
+                accessibility::element_at(x, y)
+            }
+            Action::Type { .. } | Action::Hotkey { .. } => accessibility::focused_element(),
+            _ => None,
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// Describes the frontmost application and its visible controls.
+    pub async fn context(&self) -> DesktopContext {
+        self.run(|hands| accessibility::context(hands.display())).await.unwrap_or_default()
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut input::Hands) -> T + Send + 'static,
+    ) -> Result<T, ActuationError> {
+        let (reply, answer) = oneshot::channel();
+        self.jobs
+            .send(Box::new(move |hands| {
+                // The caller may have stopped waiting.
+                let _ = reply.send(job(hands));
+            }))
+            .map_err(|_| ActuationError::Closed)?;
+        answer.await.map_err(|_| ActuationError::Closed)
+    }
+}
