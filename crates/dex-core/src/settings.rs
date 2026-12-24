@@ -344,6 +344,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// How long the history is kept.
     pub history: Retention,
+    /// Whether the user has been through the welcome.
+    pub welcomed: bool,
 }
 
 /// A setting cannot work as entered.
@@ -379,8 +381,12 @@ impl Settings {
     /// Returns whether a running session has to start again to follow `new`.
     #[must_use]
     pub fn needs_restart(&self, new: &Self) -> bool {
-        let looks_like_new =
-            Self { appearance: new.appearance.clone(), history: new.history, ..self.clone() };
+        let looks_like_new = Self {
+            appearance: new.appearance.clone(),
+            history: new.history,
+            welcomed: new.welcomed,
+            ..self.clone()
+        };
         looks_like_new != *new
     }
 

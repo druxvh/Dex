@@ -39,6 +39,18 @@ export type HistoryEntry = {
   asked: boolean;
 };
 
+/** Who is signed in. The sign-in itself is never sent here. */
+export type Profile = { name: string | null; email: string | null };
+
+/** `available` is false for a build without accounts. */
+export type AccountView = { available: boolean; profile: Profile | null };
+
+/** A way to sign in. */
+export type Way = "google" | "github" | "apple" | { email: string };
+
+/** Which ways to sign in are switched on. */
+export type Ways = { google: boolean; github: boolean; apple: boolean; email: boolean };
+
 /** Calls into the Rust side. Every function rejects with a message meant for the user. */
 export const ipc = {
   overlayReady: () => invoke<OverlayStart>("overlay_ready"),
@@ -58,6 +70,12 @@ export const ipc = {
   setSession: (active: boolean) => invoke<void>("set_session", { active }),
   loadHistory: () => invoke<HistoryEntry[]>("load_history"),
   clearHistory: () => invoke<void>("clear_history"),
+  loadAccount: () => invoke<AccountView>("load_account"),
+  signInWays: () => invoke<Ways>("sign_in_ways"),
+  /** Takes until the user is back from the browser. Null if they gave up. */
+  signIn: (way: Way) => invoke<Profile | null>("sign_in", { way }),
+  cancelSignIn: () => invoke<void>("cancel_sign_in"),
+  signOut: () => invoke<void>("sign_out"),
 };
 
 /** Subscribes to what Dex tells this window. Returns the function that unsubscribes. */

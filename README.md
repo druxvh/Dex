@@ -49,8 +49,11 @@ transcribe and speak.
 
 ## Make it yours
 
-Settings has an **Appearance** tab with a live preview: black or real frosted glass, accent colour,
-beam, eyes, moods, size, place, and what the notch shows.
+**Settings → Appearance** has a live preview: black or real frosted glass, accent colour, light,
+eyes, moods, size, place, and what the notch shows.
+
+The first start walks you through all of it. People can sign in, once you connect a project of your
+own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything works too.
 
 ## You stay in control
 

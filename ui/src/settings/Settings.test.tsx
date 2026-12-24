@@ -1,7 +1,7 @@
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HistoryEntry, SettingsView } from "../lib/ipc";
+import type { AccountView, HistoryEntry, SettingsView } from "../lib/ipc";
 import { PLAIN_LOOK } from "../lib/look";
 import { Settings } from "./Settings";
 
@@ -14,6 +14,7 @@ const view: SettingsView = {
     connection: { type: "local" },
     appearance: PLAIN_LOOK.appearance,
     history: "month",
+    welcomed: true,
   },
   screen_allowed: true,
   control_allowed: false,
@@ -31,6 +32,8 @@ const click: HistoryEntry = {
 let history: HistoryEntry[] = [];
 let calls: [string, unknown][] = [];
 let allowed = false;
+let welcomed = true;
+let account: AccountView = { available: false, profile: null };
 
 vi.stubGlobal(
   "ResizeObserver",
@@ -44,11 +47,21 @@ beforeEach(() => {
   calls = [];
   allowed = false;
   history = [click];
+  welcomed = true;
+  account = { available: false, profile: null };
   mockWindows("settings");
   mockIPC(
     (command, args) => {
       calls.push([command, args]);
-      if (command === "load_settings") return { ...view, control_allowed: allowed };
+      if (command === "load_settings") {
+        const settings = { ...view.settings, welcomed };
+        return { ...view, settings, control_allowed: allowed };
+      }
+      if (command === "load_account") return account;
+      if (command === "sign_in_ways") {
+        return { google: false, github: true, apple: false, email: true };
+      }
+      if (command === "sign_in") return { name: "Ada Lovelace", email: "ada@example.com" };
       if (command === "has_key") return false;
       if (command === "load_history") return history;
       if (command === "clear_history") history = [];
@@ -203,4 +216,53 @@ it("shows the history and clears it", async () => {
   await screen.findByText("Click “Send” (you allowed it)");
   fireEvent.click(screen.getByText("Clear history"));
   await screen.findByText("Nothing yet.");
+});
+
+it("welcomes new people, and saves what they chose at the end", async () => {
+  welcomed = false;
+  render(<Settings />);
+  await screen.findByText("Meet Dex");
+  const next = (name = "Continue") => fireEvent.click(screen.getByRole("button", { name }));
+  next("Get started");
+  screen.getByText("Screen Recording");
+  next();
+  screen.getByRole("radio", { name: /^Demo/ });
+  next();
+  fireEvent.click(screen.getByRole("radio", { name: /^Guide/ }));
+  next();
+  fireEvent.click(screen.getByRole("radio", { name: "rose" }));
+  next();
+  expect(calls.some(([command]) => command === "save_settings")).toBe(false);
+  next("Start Dex");
+  await waitFor(() => expect(calls).toContainEqual(["set_session", { active: true }]));
+  const appearance = { ...PLAIN_LOOK.appearance, accent: "rose" };
+  expect(calls).toContainEqual([
+    "save_settings",
+    { settings: { ...view.settings, control: "guide", appearance, welcomed: true } },
+  ]);
+  screen.getByRole("button", { name: "General" });
+});
+
+it("signs in with what the project offers, or goes on without", async () => {
+  welcomed = false;
+  account = { available: true, profile: null };
+  render(<Settings />);
+  await screen.findByRole("button", { name: "Continue without an account" });
+  const github = await screen.findByRole("button", { name: "Continue with GitHub" });
+  expect(screen.queryByText("Continue with Google")).toBeNull();
+  fireEvent.click(github);
+  await screen.findByText("Let Dex see and act");
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  await screen.findByText("Hello, Ada");
+  expect(calls).toContainEqual(["sign_in", { way: "github" }]);
+});
+
+it("signs out", async () => {
+  account = { available: true, profile: { name: null, email: "ada@example.com" } };
+  render(<Settings />);
+  await open("Account");
+  screen.getByText("ada@example.com");
+  fireEvent.click(screen.getByText("Sign out"));
+  await screen.findByRole("button", { name: "Continue with GitHub" });
+  expect(calls.some(([command]) => command === "sign_out")).toBe(true);
 });

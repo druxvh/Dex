@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use dex_account::Session;
 use dex_core::settings::{KeySlot, Settings};
 use dex_runtime::Keys;
 use keyring::Entry;
@@ -17,6 +18,9 @@ pub(crate) struct Store {
     /// Name under which the keychain files Dex's keys.
     service: String,
 }
+
+/// Name of the entry in the keychain that says who is signed in.
+const SIGN_IN: &str = "sign-in";
 
 impl Store {
     pub(crate) fn new(directory: &Path, service: &str) -> Self {
@@ -68,14 +72,7 @@ impl Store {
 
     /// Returns one stored key. Blocks like [`Self::keys`].
     pub(crate) fn key(&self, slot: &KeySlot) -> Option<SecretString> {
-        match self.entry(slot).and_then(|entry| entry.get_password()) {
-            Ok(key) => Some(key.into()),
-            Err(keyring::Error::NoEntry) => None,
-            Err(error) => {
-                warn!(%error, slot = %slot.account(), "could not read a key");
-                None
-            }
-        }
+        self.read(&slot.account())
     }
 
     /// Stores a key, or removes it if `key` is `None`. Blocks like [`Self::keys`].
@@ -84,18 +81,39 @@ impl Store {
         slot: &KeySlot,
         key: Option<&SecretString>,
     ) -> Result<(), keyring::Error> {
-        let entry = self.entry(slot)?;
-        match key {
-            Some(key) => entry.set_password(key.expose_secret()),
+        self.write(&slot.account(), key)
+    }
+
+    /// Returns the sign-in of whoever is signed in. Blocks like [`Self::keys`].
+    pub(crate) fn account(&self) -> Option<Session> {
+        Session::from_secret(&self.read(SIGN_IN)?)
+    }
+
+    /// Remembers a sign-in, or forgets the one there is. Blocks like [`Self::keys`].
+    pub(crate) fn set_account(&self, session: Option<&Session>) -> Result<(), keyring::Error> {
+        self.write(SIGN_IN, session.map(Session::to_secret).as_ref())
+    }
+
+    fn read(&self, name: &str) -> Option<SecretString> {
+        match Entry::new(&self.service, name).and_then(|entry| entry.get_password()) {
+            Ok(secret) => Some(secret.into()),
+            Err(keyring::Error::NoEntry) => None,
+            Err(error) => {
+                warn!(%error, name, "could not read from the keychain");
+                None
+            }
+        }
+    }
+
+    fn write(&self, name: &str, secret: Option<&SecretString>) -> Result<(), keyring::Error> {
+        let entry = Entry::new(&self.service, name)?;
+        match secret {
+            Some(secret) => entry.set_password(secret.expose_secret()),
             None => match entry.delete_credential() {
                 Err(keyring::Error::NoEntry) => Ok(()),
                 other => other,
             },
         }
-    }
-
-    fn entry(&self, slot: &KeySlot) -> Result<Entry, keyring::Error> {
-        Entry::new(&self.service, &slot.account())
     }
 }
 

@@ -133,6 +133,13 @@ Gemini gets and gives positions in thousandths of the screen, because it is trai
 others use pixels of the screenshot. When a server asks for a pause, as free plans do every few
 requests, the adapter waits for up to 90 seconds per step.
 
+## Accounts
+
+Signing in is optional and changes nothing about what Dex may do. `dex-account` opens the user's
+own browser and waits for it on `127.0.0.1`, so Dex never sees a password. The session is in the
+keychain, and the settings window learns a name and an address. [ACCOUNTS.md](ACCOUNTS.md) has the
+details and how to connect a project.
+
 ## Permissions
 
 macOS ties a permission to the signature of the app. Without a certificate every build counts as

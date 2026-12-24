@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod commands;
 mod glass;
 mod history;
@@ -25,6 +26,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
 use tracing_subscriber::EnvFilter;
 
+use crate::account::Account;
 use crate::commands::Permission;
 use crate::history::{History, Recorder};
 use crate::store::Store;
@@ -49,6 +51,7 @@ struct Dex {
     engine: Engine,
     store: Store,
     history: History,
+    account: Account,
     /// How the windows look right now.
     appearance: Mutex<Appearance>,
     /// Permissions that macOS was asked about anew since Dex started.
@@ -79,6 +82,11 @@ fn main() {
             commands::set_session,
             commands::load_history,
             commands::clear_history,
+            commands::load_account,
+            commands::sign_in_ways,
+            commands::sign_in,
+            commands::cancel_sign_in,
+            commands::sign_out,
         ])
         .setup(|app| Ok(setup(app)?))
         .build(tauri::generate_context!());
@@ -106,6 +114,7 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
         engine: Engine::default(),
         store,
         history: History::open(&app.path().app_data_dir()?.join("history.db"), settings.history)?,
+        account: Account::open(),
         appearance: Mutex::new(settings.appearance),
         renewed: Mutex::default(),
         previous_app: Mutex::default(),
@@ -115,6 +124,7 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
     spawn(forward_events(app.clone()));
     spawn(write_history(app.clone()));
     spawn(await_control(app.clone()));
+    spawn(account::renew(app.clone()));
     windows::create_overlay(app)?;
     let toggle_item = create_tray(app)?;
     spawn(follow_session(app.clone(), toggle_item));

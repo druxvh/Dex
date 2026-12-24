@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sign-in-ways"
+description = "Enables the sign_in_ways command without any pre-configured scope."
+commands.allow = ["sign_in_ways"]
+
+[[permission]]
+identifier = "deny-sign-in-ways"
+description = "Denies the sign_in_ways command without any pre-configured scope."
+commands.deny = ["sign_in_ways"]

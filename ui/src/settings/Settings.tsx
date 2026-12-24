@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Settings as Saved } from "../bindings/Settings";
-import { ipc, onEvent, type SettingsView } from "../lib/ipc";
+import { type AccountView, ipc, onEvent, type Profile, type SettingsView } from "../lib/ipc";
+import { AccountSection } from "./AccountSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { HistorySection } from "./HistorySection";
 import { Icon, type IconName } from "./Icon";
 import { ModelSection } from "./ModelSection";
 import { Card, Choices, Field, KeyField, Problem, Row, Section, useKept } from "./parts";
 import { VoiceSection } from "./VoiceSection";
+import { Welcome } from "./Welcome";
 
 const PAGES = {
   General: { icon: "general", about: "What Dex may do, and where it thinks." },
@@ -14,6 +16,7 @@ const PAGES = {
   Voice: { icon: "voice", about: "How Dex hears you and talks back." },
   Appearance: { icon: "appearance", about: "How Dex looks on your screen." },
   History: { icon: "history", about: "What Dex did on this computer." },
+  Account: { icon: "account", about: "Who you are to Dex. You do not need one." },
 } satisfies Record<string, { icon: IconName; about: string }>;
 type Page = keyof typeof PAGES;
 
@@ -21,13 +24,15 @@ type Page = keyof typeof PAGES;
 export function Settings() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<Saved | null>(null);
+  const [account, setAccount] = useState<AccountView>({ available: false, profile: null });
   const [problem, setProblem] = useState<string | null>(null);
   const [page, setPage] = useState<Page>("General");
 
   const refresh = useCallback(
     () =>
-      ipc.loadSettings().then(
-        (loaded) => {
+      Promise.all([ipc.loadSettings(), ipc.loadAccount()]).then(
+        ([loaded, account]) => {
+          setAccount(account);
           // Pages load again when this changes, so keep it as long as nothing did.
           setView((current) =>
             JSON.stringify(current) === JSON.stringify(loaded) ? current : loaded,
@@ -76,12 +81,13 @@ export function Settings() {
   const change = (part: Partial<Saved>) => setDraft({ ...draft, ...part });
   const changed = JSON.stringify(draft) !== JSON.stringify(view.settings);
 
-  const save = async () => {
+  const save = async (settings = draft) => {
     setProblem(null);
     try {
-      await ipc.saveSettings(draft);
+      await ipc.saveSettings(settings);
+      setDraft(settings);
       // The session may have started or ended meanwhile.
-      setView((current) => current && { ...current, settings: draft });
+      setView((current) => current && { ...current, settings });
       return true;
     } catch (reason) {
       setProblem(String(reason));
@@ -92,6 +98,26 @@ export function Settings() {
     if (!view.active && !(await save())) return;
     ipc.setSession(!view.active).catch((reason: unknown) => setProblem(String(reason)));
   };
+  const setProfile = (profile: Profile | null) => setAccount({ ...account, profile });
+
+  if (!draft.welcomed) {
+    const finish = async (start: boolean) => {
+      if ((await save({ ...draft, welcomed: true })) && start && !view.active) {
+        ipc.setSession(true).catch((reason: unknown) => setProblem(String(reason)));
+      }
+    };
+    return (
+      <Welcome
+        view={view}
+        draft={draft}
+        account={account}
+        problem={problem}
+        onChange={change}
+        onSignedIn={setProfile}
+        onDone={(start) => void finish(start)}
+      />
+    );
+  }
 
   return (
     <div className="shell">
@@ -149,6 +175,15 @@ export function Settings() {
               keep={draft.history}
               version={view}
               onChange={(history) => change({ history })}
+            />
+          </main>
+        )}
+        {page === "Account" && (
+          <main className="page">
+            <AccountSection
+              account={account}
+              onChange={setProfile}
+              onWelcome={() => change({ welcomed: false })}
             />
           </main>
         )}

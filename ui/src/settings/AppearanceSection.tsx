@@ -19,57 +19,12 @@ export function AppearanceSection({ appearance, onChange }: Props) {
       </div>
       <Section title="Surface">
         <Card>
-          <Segments
-            label="Background"
-            value={appearance.background}
-            options={[
-              { value: "black", title: "Black", hint: "Solid, like the camera housing." },
-              { value: "glass", title: "Glass", hint: "Blurs whatever is behind it." },
-            ]}
-            onChange={(background) => change({ background })}
-          />
-          {appearance.background === "glass" && (
-            <label className="row">
-              <span className="row-title flex-1">Darkness of the glass</span>
-              <input
-                type="range"
-                className="range"
-                min={15}
-                max={90}
-                step={5}
-                value={appearance.tint}
-                onChange={(event) => change({ tint: Number(event.target.value) })}
-              />
-              <span className="w-9 text-right tabular-nums">{appearance.tint}%</span>
-            </label>
-          )}
-          <Row title="Accent" hint="For the light, the eyes and everything Dex points at.">
-            <Swatches value={appearance.accent} onChange={(accent) => change({ accent })} />
-          </Row>
-          <Segments
-            label="Light"
-            value={appearance.beam}
-            options={[
-              { value: "glow", title: "Glow", hint: "A line of light that shines around it." },
-              { value: "line", title: "Line", hint: "Only the thin line on the edge." },
-              { value: "off", title: "Off", hint: "No light." },
-            ]}
-            onChange={(beam) => change({ beam })}
-          />
+          <Surface appearance={appearance} onChange={onChange} />
         </Card>
       </Section>
       <Section title="Face">
         <Card>
-          <Segments
-            label="Eyes"
-            value={appearance.eyes}
-            options={[
-              { value: "pill", title: "Pill", hint: "Tall and narrow." },
-              { value: "round", title: "Round", hint: "Two circles." },
-              { value: "block", title: "Block", hint: "Wide, like a small robot." },
-            ]}
-            onChange={(eyes) => change({ eyes })}
-          />
+          <EyeShapes appearance={appearance} onChange={onChange} />
           <Toggle
             title="Moods"
             hint="Gets sleepy, smiles, frowns and looks at what it does."
@@ -131,6 +86,79 @@ export function AppearanceSection({ appearance, onChange }: Props) {
         </Card>
       </Section>
     </>
+  );
+}
+
+/** The few settings that say the most about how Dex looks. */
+export function Look({ appearance, onChange }: Props) {
+  return (
+    <div className="grid gap-2.5">
+      <Preview appearance={appearance} />
+      <Card>
+        <Surface appearance={appearance} onChange={onChange} />
+        <EyeShapes appearance={appearance} onChange={onChange} />
+      </Card>
+    </div>
+  );
+}
+
+function Surface({ appearance, onChange }: Props) {
+  const change = (part: Partial<Appearance>) => onChange({ ...appearance, ...part });
+  return (
+    <>
+      <Segments
+        label="Background"
+        value={appearance.background}
+        options={[
+          { value: "black", title: "Black", hint: "Solid, like the camera housing." },
+          { value: "glass", title: "Glass", hint: "Blurs whatever is behind it." },
+        ]}
+        onChange={(background) => change({ background })}
+      />
+      {appearance.background === "glass" && (
+        <label className="row">
+          <span className="row-title flex-1">Darkness of the glass</span>
+          <input
+            type="range"
+            className="range"
+            min={15}
+            max={90}
+            step={5}
+            value={appearance.tint}
+            onChange={(event) => change({ tint: Number(event.target.value) })}
+          />
+          <span className="w-9 text-right tabular-nums">{appearance.tint}%</span>
+        </label>
+      )}
+      <Row title="Accent" hint="For the light, the eyes and everything Dex points at.">
+        <Swatches value={appearance.accent} onChange={(accent) => change({ accent })} />
+      </Row>
+      <Segments
+        label="Light"
+        value={appearance.beam}
+        options={[
+          { value: "glow", title: "Glow", hint: "A line of light that shines around it." },
+          { value: "line", title: "Line", hint: "Only the thin line on the edge." },
+          { value: "off", title: "Off", hint: "No light." },
+        ]}
+        onChange={(beam) => change({ beam })}
+      />
+    </>
+  );
+}
+
+function EyeShapes({ appearance, onChange }: Props) {
+  return (
+    <Segments
+      label="Eyes"
+      value={appearance.eyes}
+      options={[
+        { value: "pill", title: "Pill", hint: "Tall and narrow." },
+        { value: "round", title: "Round", hint: "Two circles." },
+        { value: "block", title: "Block", hint: "Wide, like a small robot." },
+      ]}
+      onChange={(eyes) => onChange({ ...appearance, eyes })}
+    />
   );
 }
 
