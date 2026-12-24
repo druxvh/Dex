@@ -1,0 +1,305 @@
+//! Mouse and keyboard injection.
+
+use std::thread;
+use std::time::{Duration, Instant};
+
+use device_query::{DeviceQuery, DeviceState, Keycode};
+use dex_core::action::{Action, Key, Modifier, MouseButton};
+use dex_core::geometry::Point;
+use dex_core::kill::{Generation, KillSwitch, OverrideDetector};
+use dex_core::safety::{Target, is_unchanged};
+use enigo::{Axis, Button, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
+
+use crate::ActuationError;
+use crate::accessibility::{self, Focus};
+
+/// Time for an application to notice the pointer before the button goes down.
+const SETTLE: Duration = Duration::from_millis(40);
+/// How long the user may take to let go of the modifier keys, for example after approving
+/// an action with a shortcut.
+const RELEASE_PATIENCE: Duration = Duration::from_millis(1_500);
+/// Characters typed between two looks at the kill switch.
+const TYPING_BURST: usize = 8;
+/// Pause between bursts. Some applications drop characters that arrive faster.
+const TYPING_PAUSE: Duration = Duration::from_millis(12);
+/// Most lines one scroll action may cover.
+const MAX_SCROLL: i32 = 50;
+
+pub(crate) struct Hands {
+    enigo: Enigo,
+    keyboard: DeviceState,
+    kill: KillSwitch,
+    last_click: Option<Instant>,
+    /// Two clicks closer together than this are a double-click.
+    double_click: Duration,
+}
+
+impl Hands {
+    pub(crate) fn new(kill: KillSwitch) -> Result<Self, ActuationError> {
+        // Dex explains the permission itself instead of surprising the user with a prompt.
+        let settings = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
+        let enigo = Enigo::new(&settings).map_err(|error| match error {
+            enigo::NewConError::NoPermission => ActuationError::Denied,
+            other => ActuationError::Input(other.to_string()),
+        })?;
+        Ok(Self {
+            enigo,
+            keyboard: DeviceState::new(),
+            kill,
+            last_click: None,
+            double_click: double_click(),
+        })
+    }
+
+    /// Size of the main display in the units the mouse moves in.
+    pub(crate) fn display(&self) -> (u32, u32) {
+        let (width, height) = self.enigo.main_display().unwrap_or_default();
+        (width.unsigned_abs(), height.unsigned_abs())
+    }
+
+    pub(crate) fn locate(&self, point: Point) -> (i32, i32) {
+        let (width, height) = self.display();
+        point.to_pixels(width, height)
+    }
+
+    pub(crate) fn perform(
+        &mut self,
+        action: &Action,
+        approved: Option<&Target>,
+        generation: Generation,
+    ) -> Result<(), ActuationError> {
+        self.check(generation)?;
+        if !action.is_visual() {
+            self.wait_for_modifiers()?;
+            self.check(generation)?;
+        }
+        match action {
+            // The overlay draws these.
+            Action::Annotate { .. } | Action::ClearOverlay => Ok(()),
+            Action::Click { at, button, double } => {
+                if let Some(last) = self.last_click {
+                    thread::sleep(self.double_click.saturating_sub(last.elapsed()));
+                }
+                let expected = self.move_to(*at, generation)?;
+                // The pointer may have revealed a button that was not there before, or the
+                // user may have nudged it. The click lands wherever it is now.
+                let (x, y) = self.enigo.location().map_err(refused)?;
+                if !is_unchanged(approved, accessibility::element_at(x, y).as_ref()) {
+                    return Err(ActuationError::Changed);
+                }
+                self.check(generation)?;
+                let button = match button {
+                    MouseButton::Left => Button::Left,
+                    MouseButton::Right => Button::Right,
+                };
+                for _ in 0..if *double { 2 } else { 1 } {
+                    self.check_pointer(expected)?;
+                    self.enigo.button(button, Direction::Click).map_err(refused)?;
+                    self.last_click = Some(Instant::now());
+                }
+                Ok(())
+            }
+            Action::Type { text } => self.type_text(text, approved, generation),
+            Action::Hotkey { modifiers, key } => {
+                let focus = accessibility::focus().and_then(|focus| focus.target());
+                if !is_unchanged(approved, focus.as_ref()) {
+                    return Err(ActuationError::Changed);
+                }
+                self.press(modifiers, *key, generation)
+            }
+            Action::Scroll { at, lines } => {
+                self.move_to(*at, generation)?;
+                let lines = (*lines).clamp(-MAX_SCROLL, MAX_SCROLL);
+                self.enigo.scroll(lines, Axis::Vertical).map_err(refused)
+            }
+        }
+    }
+
+    fn check(&self, generation: Generation) -> Result<(), ActuationError> {
+        if self.kill.is_stale(generation) { Err(ActuationError::Cancelled) } else { Ok(()) }
+    }
+
+    /// Waits until the user holds no modifier, which would turn a click into another command.
+    fn wait_for_modifiers(&self) -> Result<(), ActuationError> {
+        const POLL: Duration = Duration::from_millis(20);
+        let deadline = Instant::now() + RELEASE_PATIENCE;
+        while self.keyboard.get_keys().into_iter().any(is_modifier) {
+            if Instant::now() > deadline {
+                return Err(ActuationError::Input("a modifier key is being held down".into()));
+            }
+            thread::sleep(POLL);
+        }
+        Ok(())
+    }
+
+    /// Moves the pointer, then makes sure the user did not grab the mouse meanwhile.
+    fn move_to(
+        &mut self,
+        point: Point,
+        generation: Generation,
+    ) -> Result<(i32, i32), ActuationError> {
+        let target = self.locate(point);
+        self.enigo.move_mouse(target.0, target.1, Coordinate::Abs).map_err(refused)?;
+        thread::sleep(SETTLE);
+        self.check(generation)?;
+        self.check_pointer(target)?;
+        Ok(target)
+    }
+
+    /// Treats a pointer that is no longer where Dex left it as the user taking over.
+    fn check_pointer(&self, expected: (i32, i32)) -> Result<(), ActuationError> {
+        let actual = self.enigo.location().map_err(refused)?;
+        if OverrideDetector::pointer_moved(expected, actual) {
+            return Err(ActuationError::TakenOver);
+        }
+        Ok(())
+    }
+
+    fn type_text(
+        &mut self,
+        text: &str,
+        approved: Option<&Target>,
+        generation: Generation,
+    ) -> Result<(), ActuationError> {
+        let characters: Vec<char> = text.chars().collect();
+        let pointer = self.enigo.location().map_err(refused)?;
+        let focus = accessibility::focus();
+        if !is_unchanged(approved, focus.as_ref().and_then(Focus::target).as_ref()) {
+            return Err(ActuationError::Changed);
+        }
+        for burst in characters.chunks(TYPING_BURST) {
+            self.check_pointer(pointer)?;
+            // A dialog that opens meanwhile must not get the rest.
+            if accessibility::focus() != focus {
+                return Err(ActuationError::Changed);
+            }
+            self.check(generation)?;
+            self.enigo.text(&burst.iter().collect::<String>()).map_err(refused)?;
+            thread::sleep(TYPING_PAUSE);
+        }
+        Ok(())
+    }
+
+    fn press(
+        &mut self,
+        modifiers: &[Modifier],
+        key: Key,
+        generation: Generation,
+    ) -> Result<(), ActuationError> {
+        let stroke = Stroke::of(key)?;
+        self.check(generation)?;
+        let mut held: Vec<enigo::Key> =
+            modifiers.iter().map(|modifier| modifier_key(*modifier)).collect();
+        if stroke.shift && !modifiers.contains(&Modifier::Shift) {
+            held.push(enigo::Key::Shift);
+        }
+        let mut result = Ok(());
+        let mut down = 0;
+        for modifier in &held {
+            result = self.enigo.key(*modifier, Direction::Press);
+            if result.is_err() {
+                break;
+            }
+            down += 1;
+        }
+        if result.is_ok() {
+            result = match stroke.key {
+                Ok(key) => self.enigo.key(key, Direction::Click),
+                Err(code) => self.enigo.raw(code, Direction::Click),
+            };
+        }
+        // Release whatever went down even after an error: a stuck Command key would turn
+        // the user's next keystroke into a shortcut.
+        for modifier in held[..down].iter().rev() {
+            result = self.enigo.key(*modifier, Direction::Release).and(result);
+        }
+        result.map_err(refused)
+    }
+}
+
+/// Returns how fast the user double-clicks, plus some room.
+fn double_click() -> Duration {
+    const DEFAULT: Duration = Duration::from_millis(500);
+    #[cfg(target_os = "macos")]
+    let setting = Duration::try_from_secs_f64(objc2_app_kit::NSEvent::doubleClickInterval());
+    #[cfg(not(target_os = "macos"))]
+    let setting = Ok::<_, std::convert::Infallible>(DEFAULT);
+    setting.unwrap_or(DEFAULT) + Duration::from_millis(50)
+}
+
+const fn is_modifier(key: Keycode) -> bool {
+    matches!(
+        key,
+        Keycode::LControl
+            | Keycode::RControl
+            | Keycode::LShift
+            | Keycode::RShift
+            | Keycode::LAlt
+            | Keycode::RAlt
+            | Keycode::LOption
+            | Keycode::ROption
+            | Keycode::Command
+            | Keycode::RCommand
+            | Keycode::LMeta
+            | Keycode::RMeta
+    )
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "used as a `map_err` callback")]
+fn refused(error: enigo::InputError) -> ActuationError {
+    ActuationError::Input(error.to_string())
+}
+
+const fn modifier_key(modifier: Modifier) -> enigo::Key {
+    match modifier {
+        #[cfg(target_os = "macos")]
+        Modifier::Primary => enigo::Key::Meta,
+        #[cfg(not(target_os = "macos"))]
+        Modifier::Primary => enigo::Key::Control,
+        Modifier::Control => enigo::Key::Control,
+        Modifier::Alt => enigo::Key::Alt,
+        Modifier::Shift => enigo::Key::Shift,
+    }
+}
+
+/// How to press a key on the keyboard the user has.
+struct Stroke {
+    /// A named key, or the code of a character key.
+    key: Result<enigo::Key, u16>,
+    /// The character is only on the shifted layer.
+    shift: bool,
+}
+
+impl Stroke {
+    fn of(key: Key) -> Result<Self, ActuationError> {
+        #[cfg(target_os = "macos")]
+        if let Key::Char(character) = key {
+            // `enigo` would press A for a character it cannot find.
+            let (code, shift) = crate::keymap::find(character).ok_or_else(|| {
+                ActuationError::Input(format!("this keyboard has no key for {character}"))
+            })?;
+            return Ok(Self { key: Err(code), shift });
+        }
+        Ok(Self { key: Ok(named_key(key)), shift: false })
+    }
+}
+
+const fn named_key(key: Key) -> enigo::Key {
+    match key {
+        Key::Enter => enigo::Key::Return,
+        Key::Tab => enigo::Key::Tab,
+        Key::Space => enigo::Key::Space,
+        Key::Backspace => enigo::Key::Backspace,
+        Key::Delete => enigo::Key::Delete,
+        Key::Escape => enigo::Key::Escape,
+        Key::Up => enigo::Key::UpArrow,
+        Key::Down => enigo::Key::DownArrow,
+        Key::Left => enigo::Key::LeftArrow,
+        Key::Right => enigo::Key::RightArrow,
+        Key::Home => enigo::Key::Home,
+        Key::End => enigo::Key::End,
+        Key::PageUp => enigo::Key::PageUp,
+        Key::PageDown => enigo::Key::PageDown,
+        Key::Char(c) => enigo::Key::Unicode(c),
+    }
+}

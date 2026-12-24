@@ -1,0 +1,23 @@
+[package]
+name = "dex-core"
+description = "Dex domain logic: protocol, event bus, safety gate and settings. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+ts-rs.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

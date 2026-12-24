@@ -1,0 +1,23 @@
+[package]
+name = "dex-transport"
+description = "Links between the desktop app and the agent: in-process or LiveKit WebRTC."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dex-core.workspace = true
+libwebrtc.workspace = true
+livekit.workspace = true
+livekit-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+futures-util.workspace = true

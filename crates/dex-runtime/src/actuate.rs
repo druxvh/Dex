@@ -1,0 +1,324 @@
+//! The actuation loop: every action passes the safety gate, one at a time.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use dex_actuation::{ActuationError, Desktop};
+use dex_core::action::{Action, ActionId};
+use dex_core::event::{ActionRecord, ActionStatus, ClientMessage, Event};
+use dex_core::kill::Generation;
+use dex_core::safety::{ControlMode, Target, Verdict, evaluate, is_unchanged};
+use dex_transport::Uplink;
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+use crate::Shared;
+
+/// How long a question stays open. Silence means no.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Longest name shown in a question. Some applications use whole documents as a name.
+const MAX_LABEL_CHARS: usize = 80;
+
+/// An action on its way to the operating system.
+#[derive(Debug)]
+pub(crate) struct Act {
+    pub(crate) id: ActionId,
+    pub(crate) action: Action,
+    pub(crate) generation: Generation,
+}
+
+/// Whatever carries out actions. Tests replace it.
+pub(crate) trait Hands: Send + Sync + 'static {
+    fn target_of(&self, action: &Action) -> impl Future<Output = Option<Target>> + Send;
+    /// Acts only if `target`, as [`Self::target_of`] returned it, is still what would be hit.
+    fn perform(
+        &self,
+        action: Action,
+        target: Option<Target>,
+        generation: Generation,
+    ) -> impl Future<Output = Result<(), ActuationError>> + Send;
+}
+
+/// `None` stands for a missing permission: Dex can still point at things.
+impl Hands for Option<Desktop> {
+    async fn target_of(&self, action: &Action) -> Option<Target> {
+        self.as_ref()?.target_of(action).await
+    }
+
+    async fn perform(
+        &self,
+        action: Action,
+        target: Option<Target>,
+        generation: Generation,
+    ) -> Result<(), ActuationError> {
+        match self {
+            Some(desktop) => desktop.perform(action, target, generation).await,
+            None => Err(ActuationError::Denied),
+        }
+    }
+}
+
+/// Runs actions in order until the agent or the session ends.
+pub(crate) async fn actuate<H: Hands>(
+    shared: Arc<Shared>,
+    mode: ControlMode,
+    hands: H,
+    mut acts: mpsc::Receiver<Act>,
+    uplink: mpsc::Sender<Uplink>,
+) {
+    let gate = Gate { shared, mode, hands };
+    while let Some(act) = acts.recv().await {
+        let (status, summary) = gate.handle(&act).await;
+        gate.publish(&act, summary, status.clone());
+        // Sent even for stale actions, so the agent never waits for an answer in vain.
+        let result = ClientMessage::ActionResult { id: act.id, status };
+        if uplink.send(Uplink::Message(result)).await.is_err() {
+            return;
+        }
+    }
+}
+
+struct Gate<H> {
+    shared: Arc<Shared>,
+    mode: ControlMode,
+    hands: H,
+}
+
+impl<H: Hands> Gate<H> {
+    /// Returns what became of the action, and a description that names its target.
+    async fn handle(&self, act: &Act) -> (ActionStatus, String) {
+        if self.shared.kill.is_stale(act.generation) {
+            return (ActionStatus::Cancelled, act.action.to_string());
+        }
+        if act.action.is_visual() {
+            // The overlay draws it when it sees the event.
+            return (ActionStatus::Done, act.action.to_string());
+        }
+        let target = self.hands.target_of(&act.action).await;
+        let summary = summarize(&act.action, target.as_ref());
+        (self.run(act, target, &summary).await, summary)
+    }
+
+    async fn run(&self, act: &Act, target: Option<Target>, summary: &str) -> ActionStatus {
+        match evaluate(&act.action, target.as_ref(), self.mode) {
+            Verdict::Allow => {}
+            Verdict::Deny(reason) => {
+                return ActionStatus::Denied { message: reason.to_string() };
+            }
+            Verdict::Confirm(reason) => {
+                self.publish(act, summary.to_owned(), ActionStatus::AwaitingApproval { reason });
+                if let Err(refusal) = self.ask(act).await {
+                    return refusal;
+                }
+                // The approval was for what was there when Dex asked.
+                let now = self.hands.target_of(&act.action).await;
+                if !is_unchanged(target.as_ref(), now.as_ref()) {
+                    let message = "the screen changed while waiting for approval".to_owned();
+                    return ActionStatus::Denied { message };
+                }
+            }
+        }
+        match self.hands.perform(act.action.clone(), target, act.generation).await {
+            Ok(()) => ActionStatus::Done,
+            Err(ActuationError::Cancelled) => ActionStatus::Cancelled,
+            Err(ActuationError::TakenOver) => {
+                self.shared.stop_now();
+                ActionStatus::Cancelled
+            }
+            Err(error) => ActionStatus::Failed { message: error.to_string() },
+        }
+    }
+
+    async fn ask(&self, act: &Act) -> Result<(), ActionStatus> {
+        let answer = self.shared.approvals.ask(act.id);
+        tokio::select! {
+            biased;
+            () = self.shared.kill.cancelled(act.generation) => Err(ActionStatus::Cancelled),
+            answer = timeout(PATIENCE, answer) => match answer {
+                Ok(Ok(true)) => Ok(()),
+                Ok(_) => Err(ActionStatus::Denied { message: "the user said no".into() }),
+                Err(_) => Err(ActionStatus::Denied { message: "the user did not answer".into() }),
+            },
+        }
+    }
+
+    fn publish(&self, act: &Act, summary: String, status: ActionStatus) {
+        self.shared.bus.publish(Event::Action(ActionRecord {
+            id: act.id,
+            action: act.action.clone(),
+            summary,
+            status,
+        }));
+    }
+}
+
+/// Adds what the action would hit, so the user knows what they are approving.
+fn summarize(action: &Action, target: Option<&Target>) -> String {
+    let label = target.and_then(Target::label).map(|label| {
+        let shown: String = label.chars().take(MAX_LABEL_CHARS).collect();
+        if shown.len() < label.len() { shown + "\u{2026}" } else { shown }
+    });
+    match (action, label) {
+        (Action::Click { .. }, Some(label)) => format!("{action} \u{201c}{label}\u{201d}"),
+        (Action::Type { .. }, Some(label)) => format!("{action} into \u{201c}{label}\u{201d}"),
+        _ => action.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use dex_core::action::MouseButton;
+    use dex_core::geometry::Point;
+    use tokio::sync::broadcast;
+
+    use super::*;
+
+    /// Records what reached the operating system. `labels` are the names of whatever is
+    /// under the pointer, one per look; the last one stays.
+    #[derive(Clone, Default)]
+    struct FakeHands {
+        labels: Arc<Mutex<Vec<&'static str>>>,
+        performed: Arc<Mutex<Vec<Action>>>,
+    }
+
+    #[expect(clippy::unused_async_trait_impl, reason = "the fake answers at once")]
+    impl Hands for FakeHands {
+        async fn target_of(&self, _: &Action) -> Option<Target> {
+            let mut labels = self.labels.lock().unwrap();
+            let label = if labels.len() > 1 { labels.remove(0) } else { labels[0] };
+            Some(Target { names: vec![label.into()], ..Target::default() })
+        }
+
+        async fn perform(
+            &self,
+            action: Action,
+            target: Option<Target>,
+            _: Generation,
+        ) -> Result<(), ActuationError> {
+            assert!(target.is_some(), "knows what was approved");
+            self.performed.lock().unwrap().push(action);
+            Ok(())
+        }
+    }
+
+    struct Rig {
+        shared: Arc<Shared>,
+        hands: FakeHands,
+        events: broadcast::Receiver<Event>,
+        acts: mpsc::Sender<Act>,
+        results: mpsc::Receiver<Uplink>,
+    }
+
+    impl Rig {
+        fn new(labels: &[&'static str]) -> Self {
+            let shared = Arc::new(Shared::default());
+            let hands =
+                FakeHands { labels: Arc::new(Mutex::new(labels.into())), ..FakeHands::default() };
+            let (acts, acts_rx) = mpsc::channel(4);
+            let (uplink, results) = mpsc::channel(4);
+            let events = shared.bus.subscribe();
+            tokio::spawn(actuate(
+                Arc::clone(&shared),
+                ControlMode::Guarded,
+                hands.clone(),
+                acts_rx,
+                uplink,
+            ));
+            Self { shared, hands, events, acts, results }
+        }
+
+        async fn click(&self, id: u64) {
+            let at = Point::new(0.5, 0.5).unwrap();
+            let action = Action::Click { at, button: MouseButton::Left, double: false };
+            let generation = self.shared.kill.generation();
+            self.acts.send(Act { id: ActionId(id), action, generation }).await.unwrap();
+        }
+
+        async fn until_asked(&mut self) -> ActionId {
+            loop {
+                if let Event::Action(ActionRecord {
+                    id,
+                    summary,
+                    status: ActionStatus::AwaitingApproval { .. },
+                    ..
+                }) = self.events.recv().await.unwrap()
+                {
+                    assert!(summary.contains("Delete"), "names the target: {summary}");
+                    return id;
+                }
+            }
+        }
+
+        async fn result(&mut self) -> ActionStatus {
+            match self.results.recv().await.unwrap() {
+                Uplink::Message(ClientMessage::ActionResult { status, .. }) => status,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+
+        fn performed(&self) -> usize {
+            self.hands.performed.lock().unwrap().len()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn harmless_actions_run_straight_away() {
+        let mut rig = Rig::new(&["Bold"]);
+        rig.click(1).await;
+        assert_eq!(rig.result().await, ActionStatus::Done);
+        assert_eq!(rig.performed(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn risky_actions_run_only_after_approval() {
+        let mut rig = Rig::new(&["Delete"]);
+        rig.click(1).await;
+        let id = rig.until_asked().await;
+        assert_eq!(rig.performed(), 0, "nothing may happen before the answer");
+        assert!(!rig.shared.approvals.resolve(ActionId(99), true), "wrong action");
+        assert!(rig.shared.approvals.resolve(id, true));
+        assert_eq!(rig.result().await, ActionStatus::Done);
+        assert_eq!(rig.performed(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_no_or_silence_means_no() {
+        for answer in [Some(false), None] {
+            let mut rig = Rig::new(&["Delete"]);
+            rig.click(1).await;
+            let id = rig.until_asked().await;
+            if let Some(answer) = answer {
+                assert!(rig.shared.approvals.resolve(id, answer));
+            }
+            assert!(matches!(rig.result().await, ActionStatus::Denied { .. }));
+            assert_eq!(rig.performed(), 0);
+            assert!(!rig.shared.approvals.resolve(id, true), "too late to approve");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_approval_does_not_carry_over_to_something_else() {
+        let mut rig = Rig::new(&["Delete draft", "Delete account"]);
+        rig.click(1).await;
+        let id = rig.until_asked().await;
+        assert!(rig.shared.approvals.resolve(id, true));
+        assert!(matches!(rig.result().await, ActionStatus::Denied { .. }));
+        assert_eq!(rig.performed(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_kill_switch_stops_waiting_and_queued_actions() {
+        let mut rig = Rig::new(&["Delete"]);
+        rig.click(1).await;
+        rig.click(2).await;
+        rig.until_asked().await;
+        rig.shared.kill.trigger();
+        assert_eq!(rig.result().await, ActionStatus::Cancelled);
+        assert_eq!(rig.result().await, ActionStatus::Cancelled);
+        assert_eq!(rig.performed(), 0);
+    }
+}

@@ -1,0 +1,77 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/druxvh/Dex"
+publish = false
+
+[workspace.dependencies]
+dex-core = { path = "crates/dex-core" }
+dex-perception = { path = "crates/dex-perception" }
+dex-actuation = { path = "crates/dex-actuation" }
+dex-transport = { path = "crates/dex-transport" }
+dex-agent = { path = "crates/dex-agent" }
+dex-runtime = { path = "crates/dex-runtime" }
+
+anthropic = { version = "0.2", features = ["schemars"] }
+anyhow = "1"
+base64 = "0.22"
+cpal = "0.18"
+device_query = "4"
+enigo = "0.6"
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+keyring = "4.1"
+libwebrtc = "0.5"
+livekit = { version = "0.13", features = ["rustls-tls-native-roots"] }
+livekit-api = { version = "0.12", default-features = false, features = ["access-token"] }
+proptest = "1"
+reqwest = { version = "0.13", features = ["json", "stream", "multipart"] }
+schemars = "1"
+secrecy = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13", features = ["macos-private-api", "tray-icon"] }
+tauri-build = "2.8"
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-single-instance = "2"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ts-rs = { version = "12", features = ["no-serde-warnings"] }
+url = "2"
+voice_activity_detector = "0.2"
+wiremock = "0.6"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+print_stdout = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+# Names like `dex_core::settings::Settings` read better at the call site.
+module_name_repetitions = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+# Media and tensor code is unusable at opt-level 0, even while developing.
+[profile.dev.package."*"]
+opt-level = 1

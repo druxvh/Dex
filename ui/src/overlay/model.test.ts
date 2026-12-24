@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import type { ActionRecord } from "../bindings/ActionRecord";
+import { type Change, initial, type Overlay, reduce } from "./model";
+
+const play = (changes: Change[], from: Overlay = initial) => changes.reduce(reduce, from);
+
+const say = (speaker: "user" | "agent", delta: string, done = false): Change => ({
+  type: "caption",
+  speaker,
+  delta,
+  done,
+});
+
+const click = (status: ActionRecord["status"]): Change => ({
+  type: "action",
+  id: 7,
+  action: { type: "click", at: { x: 0.5, y: 0.5 }, button: "left", double: false },
+  summary: "Click “Delete”",
+  status,
+});
+
+const highlight: Change = {
+  type: "action",
+  id: 3,
+  action: { type: "annotate", area: { x: 0, y: 0, width: 0.1, height: 0.1 }, label: "Here" },
+  summary: "Highlight “Here”",
+  status: { type: "done" },
+};
+
+describe("transcript", () => {
+  it("joins the pieces of a line and keeps the question above the answer", () => {
+    const { lines } = play([
+      say("user", "Where?", true),
+      say("agent", "Up "),
+      say("agent", "there"),
+    ]);
+    expect(lines.map(({ speaker, text }) => [speaker, text])).toEqual([
+      ["user", "Where?"],
+      ["agent", "Up there"],
+    ]);
+  });
+
+  it("starts a new line after a finished one, with a key of its own", () => {
+    const first = play([say("agent", "One."), say("agent", "", true)]);
+    const second = play([say("agent", "Two.")], first);
+    expect(second.lines.map((line) => line.text)).toEqual(["Two."]);
+    expect(second.lines[0]?.id).not.toBe(first.lines[0]?.id);
+  });
+
+  it("ignores the end of a line that never began", () => {
+    expect(play([say("agent", "", true)])).toEqual(initial);
+  });
+});
+
+describe("actions", () => {
+  it("asks until that action is settled", () => {
+    const asked = play([click({ type: "awaiting_approval", reason: "risky_target" })]);
+    expect(asked.asking?.id).toBe(7);
+    expect(play([highlight], asked).asking?.id).toBe(7);
+    expect(play([click({ type: "done" })], asked).asking).toBeNull();
+    expect(play([{ type: "killed" }], asked).asking).toBeNull();
+  });
+
+  it("clears highlights when the user moves on", () => {
+    const pointing = play([highlight]);
+    expect(pointing.highlights).toHaveLength(1);
+    expect(play([say("user", "Thanks", true)], pointing).highlights).toEqual([]);
+    expect(play([{ type: "killed" }], pointing).highlights).toEqual([]);
+  });
+});
+
+it("keeps the reason a session ended on screen", () => {
+  const ended = play([
+    { type: "session", active: true },
+    { type: "problem", message: "Lost the connection" },
+    { type: "session", active: false },
+  ]);
+  expect(ended).toMatchObject({ active: false, problem: "Lost the connection" });
+  expect(play([{ type: "session", active: true }], ended).problem).toBeNull();
+});

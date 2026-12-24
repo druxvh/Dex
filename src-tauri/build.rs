@@ -1,0 +1,22 @@
+//! Generates one permission per command, so each window can be given only what it needs.
+
+fn main() {
+    let commands = tauri_build::AppManifest::new().commands(&[
+        "overlay_ready",
+        "notch_bounds",
+        "send_text",
+        "close_composer",
+        "load_settings",
+        "save_settings",
+        "has_key",
+        "set_key",
+        "list_models",
+        "open_permission",
+        "set_session",
+    ]);
+    let attributes = tauri_build::Attributes::new().app_manifest(commands);
+    if let Err(error) = tauri_build::try_build(attributes) {
+        // A build script can only fail by exiting, and cargo shows what it printed.
+        println!("cargo::error={error:#}");
+    }
+}

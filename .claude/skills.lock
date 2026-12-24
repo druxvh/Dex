@@ -1,0 +1,23 @@
+# Third-party Claude Code skills used to develop Dex, pinned to reviewed commits.
+# Install or refresh with: scripts/setup-skills.sh
+# Bump a commit only after reading the upstream diff: skills are instructions the agent follows.
+#
+# repo<TAB>commit<TAB>source path<TAB>destination under .claude/
+# A source ending in /* copies every child directory or file into the destination.
+actionbook/rust-skills	5c40d3ad785193231b7d0dbfb8e1eb447e5edd94	skills/*	skills
+actionbook/rust-skills	5c40d3ad785193231b7d0dbfb8e1eb447e5edd94	commands/sync-crate-skills.md	commands/sync-crate-skills.md
+actionbook/rust-skills	5c40d3ad785193231b7d0dbfb8e1eb447e5edd94	commands/create-llms-for-skills.md	commands/create-llms-for-skills.md
+actionbook/rust-skills	5c40d3ad785193231b7d0dbfb8e1eb447e5edd94	commands/create-llms-from-source.md	commands/create-llms-from-source.md
+actionbook/rust-skills	5c40d3ad785193231b7d0dbfb8e1eb447e5edd94	commands/create-skills-via-llms.md	commands/create-skills-via-llms.md
+actionbook/rust-skills	5c40d3ad785193231b7d0dbfb8e1eb447e5edd94	commands/clean-crate-skills.md	commands/clean-crate-skills.md
+leonardomso/rust-skills	0e94a9e517cb2539bfd30694f5d785f610c27374	SKILL.md	skills/rust-skills/SKILL.md
+leonardomso/rust-skills	0e94a9e517cb2539bfd30694f5d785f610c27374	rules	skills/rust-skills/rules
+leonardomso/rust-skills	0e94a9e517cb2539bfd30694f5d785f610c27374	references	skills/rust-skills/references
+trailofbits/skills	c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5	plugins/rust-review	skills/rust-review
+trailofbits/skills	c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5	plugins/testing-handbook-skills/skills/cargo-fuzz	skills/cargo-fuzz
+microsoft/rust-guidelines	28f83063c12243ff21247bf19f7d746328b5c293	src/guidelines	skills/ms-rust-guidelines/guidelines
+full-stack-skills/tauri-skills	ec476b097e46d9cc9a41dd0409efb9e2376fa059	skills/*	skills
+dchuk/claude-code-tauri-skills	855352dfbc2527f5a7e4ed307782d2a487bffd66	tauri/*	skills
+wshobson/agents	dcc9d9131f7005a1b21e215919c591c916f7900f	plugins/systems-programming/skills/rust-async-patterns	skills/rust-async-patterns
+geoffjay/claude-plugins	0ab5ae1b22bf5b9f9c1a1c458304cb7b1bb1034a	plugins/rust-tokio-expert/skills/*	skills
+TerminalSkills/skills	7e76370418c652bea0e656b351cdc1644b446fee	skills/tokio	skills/skills-tokio

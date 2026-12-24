@@ -1,0 +1,222 @@
+//! The three windows: the overlay with the notch, the composer and settings.
+
+use std::sync::PoisonError;
+
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+use crate::Dex;
+
+pub(crate) const OVERLAY: &str = "overlay";
+pub(crate) const COMPOSER: &str = "composer";
+pub(crate) const SETTINGS: &str = "settings";
+
+/// Size of the composer window. The text field inside is smaller, to leave room for its shadow.
+const COMPOSER_SIZE: (f64, f64) = (560.0, 120.0);
+/// Distance between the top of the screen and the composer, which leaves room for the notch.
+const COMPOSER_TOP: f64 = 96.0;
+
+/// Creates the overlay: it covers the main display, lets every click through and can
+/// never take the focus.
+pub(crate) fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
+    let window = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("overlay.html".into()))
+        .title("Dex")
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .build()?;
+    window.set_ignore_cursor_events(true)?;
+    float(&window)?;
+    window.show()
+}
+
+/// Covers the main display again, in case displays were added, removed or resized.
+pub(crate) fn fit_overlay(app: &AppHandle) -> tauri::Result<()> {
+    app.get_webview_window(OVERLAY).map_or(Ok(()), |window| float(&window))
+}
+
+/// Shows the text field, or hides it if it is open.
+pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(COMPOSER) {
+        if window.is_visible()? {
+            return hide_composer(app);
+        }
+        remember_focus(app);
+        window.show()?;
+        return window.set_focus();
+    }
+    remember_focus(app);
+    let (width, height) = COMPOSER_SIZE;
+    let mut builder =
+        WebviewWindowBuilder::new(app, COMPOSER, WebviewUrl::App("composer.html".into()))
+            .title("Ask Dex")
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .resizable(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .inner_size(width, height);
+    if let Some(monitor) = app.primary_monitor()? {
+        let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
+        let top = COMPOSER_TOP + safe_area_top(app);
+        builder = builder.position((screen.width - width) / 2.0, top);
+    }
+    builder.build()?.set_focus()
+}
+
+/// Hides the text field and gives the focus back to the application the user was in.
+pub(crate) fn hide_composer(app: &AppHandle) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
+    window.hide()?;
+    release_focus(app)
+}
+
+#[cfg(target_os = "macos")]
+fn remember_focus(app: &AppHandle) {
+    let front = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
+    let dex = app.state::<Dex>();
+    *dex.previous_app.lock().unwrap_or_else(PoisonError::into_inner) =
+        front.map(|app| app.processIdentifier());
+}
+
+#[cfg(not(target_os = "macos"))]
+fn remember_focus(_app: &AppHandle) {}
+
+/// Lets the user go on where they were, once one of Dex's windows is gone.
+#[cfg(target_os = "macos")]
+fn release_focus(app: &AppHandle) -> tauri::Result<()> {
+    use objc2::runtime::NSObjectProtocol as _;
+    use objc2::{MainThreadMarker, sel};
+    use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
+
+    let is_open = |label| {
+        app.get_webview_window(label).is_some_and(|window| window.is_visible().unwrap_or(false))
+    };
+    // Hiding the application is how macOS activates the previous one. The overlay opts out.
+    if !is_open(SETTINGS) && !is_open(COMPOSER) {
+        return app.hide();
+    }
+    let dex = app.state::<Dex>();
+    let previous = dex.previous_app.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some(previous) = previous else { return Ok(()) };
+    app.run_on_main_thread(move || {
+        let Some(marker) = MainThreadMarker::new() else { return };
+        let Some(previous) =
+            NSRunningApplication::runningApplicationWithProcessIdentifier(previous)
+        else {
+            return;
+        };
+        // Since macOS 14 the active application has to agree.
+        let app = NSApplication::sharedApplication(marker);
+        if app.respondsToSelector(sel!(yieldActivationToApplication:)) {
+            app.yieldActivationToApplication(&previous);
+        }
+        previous.activateWithOptions(NSApplicationActivationOptions::empty());
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn release_focus(_app: &AppHandle) -> tauri::Result<()> {
+    Ok(())
+}
+
+/// Shows settings, creating the window the first time.
+pub(crate) fn open_settings(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(SETTINGS) {
+        window.show()?;
+        window.unminimize()?;
+        return window.set_focus();
+    }
+    let window = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
+        .title("Dex Settings")
+        .inner_size(720.0, 640.0)
+        .min_inner_size(560.0, 480.0)
+        .center()
+        .build()?;
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        // Only hidden, so that whatever has not been saved is still there next time.
+        if let WindowEvent::CloseRequested { api, .. } = event
+            && let Some(window) = handle.get_webview_window(SETTINGS)
+        {
+            api.prevent_close();
+            crate::log(window.hide().and_then(|()| release_focus(&handle)));
+        }
+    });
+    window.set_focus()
+}
+
+/// Covers the main display with a window, above the menu bar and on every space.
+#[cfg(target_os = "macos")]
+fn float(window: &WebviewWindow) -> tauri::Result<()> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSScreen, NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
+
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        let Some(marker) = MainThreadMarker::new() else { return };
+        let Ok(pointer) = target.ns_window() else { return };
+        #[expect(unsafe_code, reason = "Tauri hands out the window as a raw pointer")]
+        // SAFETY: `ns_window` returns the live NSWindow behind `target`, which outlives this
+        // closure, and AppKit may only be used on the main thread, which is where this runs.
+        let window = unsafe { &*pointer.cast::<NSWindow>() };
+        window.setLevel(NSStatusWindowLevel + 1);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        // Stays when `hide_composer` hides the rest of the application.
+        window.setCanHide(false);
+        // Position and size at once: AppKit measures from the bottom left, so setting them one
+        // after the other leaves the window in the wrong place.
+        if let Some(screen) = NSScreen::screens(marker).firstObject() {
+            window.setFrame_display(screen.frame(), true);
+        }
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn float(window: &WebviewWindow) -> tauri::Result<()> {
+    let Some(monitor) = window.primary_monitor()? else { return Ok(()) };
+    window.set_size(*monitor.size())?;
+    window.set_position(*monitor.position())
+}
+
+/// Returns the height of the camera housing at the top of the main display, in points.
+#[cfg(target_os = "macos")]
+pub(crate) fn safe_area_top(app: &AppHandle) -> f64 {
+    use std::sync::mpsc::channel;
+
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+
+    fn read(marker: MainThreadMarker) -> f64 {
+        // The first screen is the one with the menu bar. `mainScreen` follows the focus.
+        NSScreen::screens(marker).firstObject().map_or(0.0, |screen| screen.safeAreaInsets().top)
+    }
+    if let Some(marker) = MainThreadMarker::new() {
+        return read(marker);
+    }
+    let (send, receive) = channel();
+    let asked = app.run_on_main_thread(move || {
+        if let Some(marker) = MainThreadMarker::new() {
+            let _ = send.send(read(marker));
+        }
+    });
+    asked.ok().and_then(|()| receive.recv().ok()).unwrap_or(0.0)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn safe_area_top(_app: &AppHandle) -> f64 {
+    0.0
+}

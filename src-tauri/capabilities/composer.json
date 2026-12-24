@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "composer",
+  "description": "The text field under the notch.",
+  "windows": ["composer"],
+  "permissions": ["allow-send-text", "allow-close-composer"]
+}

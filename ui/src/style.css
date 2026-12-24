@@ -1,0 +1,366 @@
+@import "tailwindcss";
+@import "@fontsource/exo-2/latin-300-italic.css";
+
+@theme {
+  --color-ink: #0c0d11;
+  --color-mint: #8ef3e3;
+  --color-iris: #93a4ff;
+  --color-frost: #f2fffc;
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mark: "Exo 2", system-ui, sans-serif;
+}
+
+@layer base {
+  body {
+    -webkit-font-smoothing: antialiased;
+    cursor: default;
+    user-select: none;
+  }
+
+  .overlay,
+  .composer {
+    background: transparent;
+    overflow: hidden;
+  }
+
+  .settings {
+    background: var(--color-ink);
+    color: #e9ebf0;
+    color-scheme: dark;
+  }
+
+  kbd {
+    padding: 1px 6px;
+    border: 1px solid rgb(255 255 255 / 0.16);
+    border-radius: 6px;
+    background: rgb(255 255 255 / 0.07);
+    font: 500 11px / 1.4 var(--font-sans);
+    color: rgb(255 255 255 / 0.82);
+  }
+}
+
+@layer components {
+  /* Dark frosted glass. The window behind it belongs to other applications, which the web
+     view cannot blur, so depth comes from light: a bright upper edge and a soft shadow. */
+  .glass,
+  .composer-field {
+    background:
+      radial-gradient(120% 90% at 50% -20%, rgb(255 255 255 / 0.13), transparent 60%),
+      linear-gradient(180deg, rgb(33 36 44 / 0.94), rgb(12 13 17 / 0.95));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.14),
+      inset 0 0 0 1px rgb(255 255 255 / 0.06),
+      0 10px 28px -10px rgb(0 0 0 / 0.55),
+      0 2px 6px rgb(0 0 0 / 0.25);
+  }
+
+  .glass {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+
+  .notch {
+    position: relative;
+    will-change: transform;
+  }
+
+  .notch-clip {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 9px 38px 12px;
+    overflow: hidden;
+    border-radius: inherit;
+    text-align: center;
+  }
+
+  .wordmark {
+    margin-top: 1px;
+    padding-left: 0.16em; /* balances the letter-spacing after the last letter */
+    font: italic 300 14px / 1 var(--font-mark);
+    letter-spacing: 0.16em;
+    color: rgb(242 255 252 / 0.86);
+    transform: skewX(-6deg);
+  }
+
+  /* The beam is a group of soft lights that travel along the edge. On the edge a mask lets
+     them show only in a thin ring. Behind the glass they become its halo. */
+  .beam {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    transition: opacity 0.5s ease;
+  }
+
+  .beam-edge {
+    overflow: hidden;
+    padding: 2px;
+    mask:
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
+    opacity: 0.8;
+  }
+
+  .beam-halo {
+    opacity: 0.22;
+  }
+
+  .beam-halo[data-state="thinking"] {
+    opacity: 0.4;
+  }
+
+  .beam-halo[data-state="listening"],
+  .beam-halo[data-state="speaking"] {
+    opacity: 0.62;
+  }
+
+  .beam-edge:not([data-state="idle"]) {
+    opacity: 1;
+  }
+
+  .beam-edge[data-still="true"] {
+    background: linear-gradient(120deg, var(--color-mint), transparent 40% 60%, var(--color-iris));
+  }
+
+  .light {
+    position: absolute;
+    top: -60px;
+    left: -60px;
+    width: 120px;
+    height: 120px;
+    border-radius: 50%;
+    will-change: transform;
+  }
+
+  .beam-halo .light {
+    top: -48px;
+    left: -48px;
+    width: 96px;
+    height: 96px;
+  }
+
+  .light-head {
+    background: radial-gradient(closest-side, #fff 0, var(--color-mint) 34%, transparent);
+  }
+
+  .light-body {
+    background: radial-gradient(closest-side, var(--color-mint) 0, transparent);
+  }
+
+  .light-tail,
+  .light-counter {
+    background: radial-gradient(closest-side, var(--color-iris) 0, transparent);
+  }
+
+  .beam-halo .light-head {
+    background: radial-gradient(closest-side, rgb(142 243 227 / 0.8), transparent);
+  }
+
+  .eye-lid {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #fff, #d6fbf4);
+  }
+
+  .eye-glow {
+    position: absolute;
+    inset: -9px -10px;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, rgb(142 243 227 / 0.55), transparent);
+    opacity: 0.35;
+  }
+
+  .transcript {
+    width: 340px;
+    max-height: 104px;
+    margin-top: 9px;
+    overflow: hidden;
+    font-size: 13.5px;
+    line-height: 1.45;
+    text-wrap: pretty;
+  }
+
+  .transcript[data-scrolled="true"] {
+    mask: linear-gradient(180deg, transparent, #000 26px);
+  }
+
+  .said-user {
+    margin-bottom: 3px;
+    color: rgb(255 255 255 / 0.5);
+  }
+
+  .said-agent {
+    color: rgb(255 255 255 / 0.94);
+  }
+
+  .typed {
+    margin-top: 6px;
+    padding: 6px 9px;
+    border-radius: 9px;
+    background: rgb(0 0 0 / 0.35);
+    font:
+      12px / 1.45 ui-monospace,
+      monospace;
+    color: rgb(255 255 255 / 0.9);
+    text-align: left;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .highlight {
+    position: absolute;
+    border: 2px solid var(--color-mint);
+    border-radius: 12px;
+    background: rgb(142 243 227 / 0.07);
+    box-shadow:
+      0 0 0 1px rgb(0 0 0 / 0.35),
+      0 0 26px rgb(142 243 227 / 0.4);
+  }
+
+  .highlight-pulse {
+    position: absolute;
+    inset: -2px;
+    border: 2px solid var(--color-mint);
+    border-radius: inherit;
+    animation: pulse-out 1.8s ease-out infinite;
+  }
+
+  .highlight-label {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    max-width: 280px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: rgb(14 16 21 / 0.94);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--color-frost);
+    white-space: nowrap;
+    transform: translateX(-50%);
+  }
+
+  .highlight-label[data-above="true"] {
+    top: auto;
+    bottom: calc(100% + 8px);
+  }
+
+  .target {
+    position: absolute;
+    width: 34px;
+    height: 34px;
+    margin: -17px 0 0 -17px;
+    border: 2px solid #fcd34d;
+    border-radius: 50%;
+    box-shadow:
+      0 0 0 1px rgb(0 0 0 / 0.35),
+      0 0 18px rgb(252 211 77 / 0.6);
+  }
+
+  .composer-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 12px 14px 12px 20px;
+    border-radius: 24px;
+  }
+
+  .composer-field input {
+    flex: 1;
+    background: none;
+    outline: none;
+    font-size: 15px;
+    color: #fff;
+    caret-color: var(--color-mint);
+  }
+
+  .composer-field input::placeholder {
+    color: rgb(255 255 255 / 0.42);
+  }
+
+  .field {
+    width: 100%;
+    height: 34px;
+    padding: 0 11px;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    border-radius: 9px;
+    background: rgb(255 255 255 / 0.05);
+    font-size: 13px;
+    color: inherit;
+  }
+
+  .choice {
+    position: relative; /* keeps the hidden radio button inside, or it stretches the page */
+    display: block;
+    padding: 9px 13px;
+    border: 1px solid rgb(255 255 255 / 0.1);
+    border-radius: 11px;
+    background: rgb(255 255 255 / 0.03);
+  }
+
+  .button {
+    height: 34px;
+    padding: 0 14px;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    border-radius: 9px;
+    background: rgb(255 255 255 / 0.08);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .field:focus-visible,
+  .button:focus-visible,
+  .choice:has(:focus-visible) {
+    outline: 2px solid var(--color-mint);
+    outline-offset: 1px;
+  }
+
+  .button:disabled {
+    opacity: 0.45;
+  }
+
+  .button:hover:not(:disabled) {
+    background: rgb(255 255 255 / 0.14);
+  }
+
+  .button-primary {
+    border-color: transparent;
+    background: var(--color-mint);
+    color: #07211d;
+  }
+
+  .button-primary:hover:not(:disabled) {
+    background: #b3f8ed;
+  }
+
+  .choice:has(:checked) {
+    border-color: rgb(142 243 227 / 0.65);
+    background: rgb(142 243 227 / 0.08);
+  }
+}
+
+@keyframes pulse-out {
+  from {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.07);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .highlight-pulse {
+    animation: none;
+    opacity: 0;
+  }
+}

@@ -1,0 +1,256 @@
+//! The Dex desktop shell: windows, tray, shortcuts and settings around the engine.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod store;
+mod windows;
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use dex_core::action::ActionId;
+use dex_core::event::{ActionRecord, ActionStatus, Event};
+use dex_runtime::{Engine, StartError};
+use tauri::async_runtime::{spawn, spawn_blocking};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{App, AppHandle, Emitter as _, Manager as _, Wry};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt as _, ShortcutState};
+use tokio::sync::broadcast::error::RecvError;
+use tracing::{error, warn};
+use tracing_subscriber::EnvFilter;
+
+use crate::store::Store;
+
+/// Event name on which windows receive everything from the bus.
+const CHANNEL: &str = "dex";
+
+const TOGGLE_COMPOSER: &str = "Alt+KeyD";
+const TOGGLE_SESSION: &str = "Alt+Shift+KeyD";
+const APPROVE: &str = "Alt+KeyY";
+const REJECT: &str = "Alt+KeyN";
+
+/// Time a question has to be on screen before it can be approved, so that an answer to the
+/// last one does not approve the next.
+const READING_TIME: Duration = Duration::from_millis(600);
+
+/// State shared by every command and shortcut.
+struct Dex {
+    engine: Engine,
+    store: Store,
+    /// Process the user was working in when the composer opened.
+    previous_app: Mutex<Option<i32>>,
+}
+
+fn main() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+    let result = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| log(windows::open_settings(app))))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            commands::overlay_ready,
+            commands::notch_bounds,
+            commands::send_text,
+            commands::close_composer,
+            commands::load_settings,
+            commands::save_settings,
+            commands::has_key,
+            commands::set_key,
+            commands::list_models,
+            commands::open_permission,
+            commands::set_session,
+        ])
+        .setup(|app| Ok(setup(app)?))
+        .build(tauri::generate_context!());
+    match result {
+        Ok(app) => app.run(|_, event| {
+            // Dex lives in the menu bar, so closing its last window does not end it.
+            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
+                api.prevent_exit();
+            }
+        }),
+        Err(error) => {
+            error!(%error, "Dex could not start");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn setup(app: &mut App) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+    let identifier = &app.config().identifier;
+    let store = Store::new(&app.path().app_config_dir()?, identifier);
+    let first_run = !store.exists();
+    app.manage(Dex { engine: Engine::default(), store, previous_app: Mutex::default() });
+
+    let app = app.handle();
+    spawn(forward_events(app.clone()));
+    windows::create_overlay(app)?;
+    let toggle_item = create_tray(app)?;
+    spawn(follow_session(app.clone(), toggle_item));
+
+    let shortcuts = app.global_shortcut();
+    // Another application may already own a shortcut. The menu still works then.
+    for (keys, run) in [
+        (TOGGLE_COMPOSER, (|app| log(windows::toggle_composer(app))) as fn(&AppHandle)),
+        (TOGGLE_SESSION, toggle_session),
+    ] {
+        let registered = shortcuts.on_shortcut(keys, move |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                run(app);
+            }
+        });
+        if let Err(error) = registered {
+            warn!(%error, keys, "could not register a shortcut");
+        }
+    }
+    if first_run {
+        windows::open_settings(app)?;
+    }
+    Ok(())
+}
+
+/// Creates the menu bar icon and returns the item that starts and stops a session.
+fn create_tray(app: &AppHandle) -> anyhow::Result<MenuItem<Wry>> {
+    let toggle = MenuItem::with_id(app, "toggle", "Start Dex", true, Some("Alt+Shift+D"))?;
+    let ask = MenuItem::with_id(app, "ask", "Type a Request\u{2026}", true, Some("Alt+D"))?;
+    let settings = MenuItem::with_id(app, "settings", "Settings\u{2026}", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Dex", true, None::<&str>)?;
+    let line = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&toggle, &ask, &line, &settings, &quit])?;
+    TrayIconBuilder::new()
+        .icon_templated(tauri::include_image!("icons/tray.png"))
+        .tooltip("Dex")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "toggle" => toggle_session(app),
+            "ask" => log(windows::toggle_composer(app)),
+            "settings" => log(windows::open_settings(app)),
+            "quit" => {
+                app.state::<Dex>().engine.stop();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .build(app)?;
+    Ok(toggle)
+}
+
+fn toggle_session(app: &AppHandle) {
+    if app.state::<Dex>().engine.is_wanted() {
+        app.state::<Dex>().engine.stop();
+    } else {
+        let app = app.clone();
+        spawn(async move { start(&app).await });
+    }
+}
+
+/// Starts a session with the saved settings. If that fails, the overlay says why and
+/// settings opens.
+async fn start(app: &AppHandle) {
+    let dex = app.state::<Dex>();
+    let store = dex.store.clone();
+    let saved = spawn_blocking(move || {
+        let settings = store.settings();
+        let keys = store.keys(&settings);
+        (settings, keys)
+    });
+    let problem = match saved.await {
+        Ok((settings, keys)) => match dex.engine.start(&settings, &keys).await {
+            Ok(()) | Err(StartError::Stopped) => return,
+            Err(error) => error.to_string(),
+        },
+        Err(error) => error.to_string(),
+    };
+    warn!(problem, "could not start a session");
+    dex.engine.bus().publish(Event::Problem { message: problem });
+    log(windows::open_settings(app));
+}
+
+/// Passes everything on the bus to the windows, and offers the approval shortcuts exactly
+/// while there is something to approve.
+async fn forward_events(app: AppHandle) {
+    let mut events = app.state::<Dex>().engine.bus().subscribe();
+    let mut asking: Option<ActionId> = None;
+    loop {
+        let event = match events.recv().await {
+            Ok(event) => event,
+            Err(RecvError::Lagged(missed)) => {
+                warn!(missed, "the overlay fell behind");
+                continue;
+            }
+            Err(RecvError::Closed) => return,
+        };
+        let question = match &event {
+            Event::Action(ActionRecord {
+                id,
+                status: ActionStatus::AwaitingApproval { .. },
+                ..
+            }) => Some(*id),
+            Event::Action(ActionRecord { id, .. }) if asking == Some(*id) => None,
+            Event::Session { .. } => None,
+            _ => asking,
+        };
+        if matches!(event, Event::Session { active: true }) {
+            log(windows::fit_overlay(&app));
+        }
+        // Emit first, so the user never approves something that is not on screen yet.
+        let concerns_settings = matches!(event, Event::Session { .. } | Event::Problem { .. });
+        let targets = [Some(windows::OVERLAY), concerns_settings.then_some(windows::SETTINGS)];
+        for window in targets.into_iter().flatten() {
+            if let Err(error) = app.emit_to(window, CHANNEL, &event) {
+                warn!(%error, window, "could not reach a window");
+            }
+        }
+        if question != asking {
+            asking = question;
+            offer_approval(&app, question);
+        }
+    }
+}
+
+fn offer_approval(app: &AppHandle, question: Option<ActionId>) {
+    let shortcuts = app.global_shortcut();
+    let asked = Instant::now();
+    for (keys, approve) in [(APPROVE, true), (REJECT, false)] {
+        if shortcuts.is_registered(keys)
+            && let Err(error) = shortcuts.unregister(keys)
+        {
+            warn!(%error, keys, "could not release a shortcut");
+        }
+        let Some(id) = question else { continue };
+        let registered = shortcuts.on_shortcut(keys, move |app, _, event| {
+            let is_answer = !approve || asked.elapsed() >= READING_TIME;
+            if event.state == ShortcutState::Pressed && is_answer {
+                app.state::<Dex>().engine.resolve(id, approve);
+            }
+        });
+        if let Err(error) = registered {
+            warn!(%error, keys, "could not register a shortcut");
+        }
+    }
+}
+
+/// Keeps the menu in step with the session.
+async fn follow_session(app: AppHandle, toggle: MenuItem<Wry>) {
+    let mut events = app.state::<Dex>().engine.bus().subscribe();
+    loop {
+        match events.recv().await {
+            Ok(Event::Session { active }) => {
+                log(toggle.set_text(if active { "Stop Dex" } else { "Start Dex" }));
+            }
+            Err(RecvError::Closed) => return,
+            _ => {}
+        }
+    }
+}
+
+fn log(result: tauri::Result<()>) {
+    if let Err(error) = result {
+        error!(%error, "a window or menu operation failed");
+    }
+}
