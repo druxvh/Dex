@@ -23,11 +23,6 @@ impl Store {
         Self { file: directory.join("settings.json"), service: service.to_owned() }
     }
 
-    /// Returns whether the user has saved settings before.
-    pub(crate) fn exists(&self) -> bool {
-        self.file.exists()
-    }
-
     /// Returns the saved settings, or the defaults if there are none or they are damaged.
     pub(crate) fn settings(&self) -> Settings {
         let text = match fs::read_to_string(&self.file) {
@@ -114,12 +109,10 @@ mod tests {
     fn settings_survive_a_restart() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::new(&directory.path().join("new"), "test");
-        assert!(!store.exists());
         assert_eq!(store.settings(), Settings::default());
 
         let settings = Settings { control: ControlMode::Guide, ..Settings::default() };
         store.save(&settings).unwrap();
-        assert!(store.exists());
         assert_eq!(store.settings(), settings);
     }
 

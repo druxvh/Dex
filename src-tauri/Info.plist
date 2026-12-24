@@ -4,7 +4,5 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Dex listens to your requests while a session is running.</string>
-  <key>LSUIElement</key>
-  <true/>
 </dict>
 </plist>

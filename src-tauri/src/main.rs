@@ -19,7 +19,7 @@ use dex_runtime::{Engine, StartError};
 use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{App, AppHandle, Emitter as _, Manager as _, Wry};
+use tauri::{App, AppHandle, Emitter as _, Manager as _, RunEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt as _, ShortcutState};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
@@ -83,11 +83,13 @@ fn main() {
         .setup(|app| Ok(setup(app)?))
         .build(tauri::generate_context!());
     match result {
-        Ok(app) => app.run(|_, event| {
+        Ok(app) => app.run(|app, event| match event {
             // Dex lives in the menu bar, so closing its last window does not end it.
-            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
-                api.prevent_exit();
-            }
+            RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            // Someone clicked its icon in the Dock or opened it again.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => log(windows::open_settings(app)),
+            _ => {}
         }),
         Err(error) => {
             error!(%error, "Dex could not start");
@@ -97,12 +99,8 @@ fn main() {
 }
 
 fn setup(app: &mut App) -> anyhow::Result<()> {
-    #[cfg(target_os = "macos")]
-    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-
     let identifier = &app.config().identifier;
     let store = Store::new(&app.path().app_config_dir()?, identifier);
-    let first_run = !store.exists();
     let settings = store.settings();
     app.manage(Dex {
         engine: Engine::default(),
@@ -136,9 +134,7 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
             warn!(%error, keys, "could not register a shortcut");
         }
     }
-    if first_run {
-        windows::open_settings(app)?;
-    }
+    windows::open_settings(app)?;
     Ok(())
 }
 

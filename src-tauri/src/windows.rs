@@ -148,19 +148,42 @@ fn release_focus(_app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Shows Dex in the Dock and the app switcher, or only in the menu bar.
+///
+/// The notch alone is not something to switch to, and only an application without a Dock icon may
+/// draw over another one that fills the screen. Settings is a window like any other.
+#[cfg(target_os = "macos")]
+fn show_in_dock(app: &AppHandle, shown: bool) -> tauri::Result<()> {
+    use tauri::ActivationPolicy::{Accessory, Regular};
+
+    app.set_activation_policy(if shown { Regular } else { Accessory })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_in_dock(_app: &AppHandle, _shown: bool) -> tauri::Result<()> {
+    Ok(())
+}
+
 /// Shows settings, creating the window the first time.
 pub(crate) fn open_settings(app: &AppHandle) -> tauri::Result<()> {
+    show_in_dock(app, true)?;
     if let Some(window) = app.get_webview_window(SETTINGS) {
         window.show()?;
         window.unminimize()?;
         return window.set_focus();
     }
-    let window = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
-        .title("Dex Settings")
-        .inner_size(720.0, 640.0)
-        .min_inner_size(560.0, 480.0)
-        .center()
-        .build()?;
+    let builder = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
+        .title("Dex")
+        .inner_size(880.0, 640.0)
+        .min_inner_size(720.0, 520.0)
+        .center();
+    // The page draws up to the upper edge, around the buttons that close the window.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(LogicalPosition::new(18.0, 22.0));
+    let window = builder.build()?;
     let handle = app.clone();
     window.on_window_event(move |event| {
         // Only hidden, so that whatever has not been saved is still there next time.
@@ -168,7 +191,11 @@ pub(crate) fn open_settings(app: &AppHandle) -> tauri::Result<()> {
             && let Some(window) = handle.get_webview_window(SETTINGS)
         {
             api.prevent_close();
-            crate::log(window.hide().and_then(|()| release_focus(&handle)));
+            let hidden = window
+                .hide()
+                .and_then(|()| release_focus(&handle))
+                .and_then(|()| show_in_dock(&handle, false));
+            crate::log(hidden);
         }
     });
     window.set_focus()
