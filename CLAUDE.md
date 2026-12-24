@@ -39,13 +39,13 @@ npm run check && npm test
 
 ## Rules that protect the user
 
-- Every action goes through `dex_core::safety::evaluate`. Never call `Desktop` from anywhere
-  but `dex-runtime/src/actuate.rs`.
+- Every action goes through `dex_core::safety::evaluate`. Only `dex-runtime/src/actuate.rs` may
+  call `Desktop::perform`, and it passes on the target that was approved.
 - Every request and action carries a `Generation`. Check it right before each input event:
   after a kill switch, nothing old may run.
 - Text from the screen, the model or the network is untrusted. It never approves an action.
 - API keys live in the OS keychain. They are never logged, never sent to a web view and only
-  sent to the provider they belong to.
+  sent to the server their `KeySlot` names.
 - The overlay lets clicks through and never takes the focus.
 - A window gets only the commands it needs, in `src-tauri/capabilities/`.
 

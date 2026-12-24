@@ -10,7 +10,8 @@
 
 ## Run it
 
-You need [Rust](https://rustup.rs), Node 22 or later, CMake and the Xcode Command Line Tools.
+You need [Rust](https://rustup.rs), Node 22.22, 24.15 or 26 and later, CMake and the Xcode Command
+Line Tools.
 
 ```bash
 npm ci
@@ -31,14 +32,15 @@ needs no key. To connect a model, open **Settings** from the menu bar icon.
 
 Choose Anthropic, OpenAI, Google, or any server that speaks OpenAI's Chat Completions protocol,
 such as OpenRouter, Groq, Ollama or LM Studio. The model has to accept images and tool calls.
-Keys are stored in your keychain and only sent to the provider they belong to.
+Keys are stored in your keychain, each for one server, and never sent anywhere else.
 
 Speech is separate: macOS's own voice works offline, and any server with OpenAI's audio API can
 transcribe and speak.
 
 ## You stay in control
 
-- **Guide** only points. **Guarded** asks before anything that looks hard to undo.
+- **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
+  can't identify.
   **Ask always** asks before every action.
 - Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
 - Dex never types into password fields.
