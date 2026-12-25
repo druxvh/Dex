@@ -30,8 +30,9 @@ use crate::speech::{Ears, Mouth};
 
 /// Steps after which a turn is stopped, in case the model goes round in circles.
 const MAX_STEPS: usize = 40;
-/// Past requests the model is reminded of.
-const MAX_HISTORY: usize = 12;
+/// Past requests the model is reminded of, and how much of each. They are part of every step.
+const MAX_HISTORY: usize = 4;
+const MAX_REMEMBERED: usize = 400;
 /// Longest utterance that is transcribed.
 const MAX_RECORDING: usize = MIC_SAMPLE_RATE as usize * 120;
 /// Tasks that can wait. Whoever asks for more has probably been misheard.
@@ -359,10 +360,20 @@ fn remember(history: &mut Vec<Exchange>, progress: &Mutex<Progress>) {
     }
     // APIs reject empty messages.
     let agent = if said.trim().is_empty() { "(no reply)".to_owned() } else { said };
+    let [user, agent] = [user, agent].map(|text| shortened(text, MAX_REMEMBERED));
     if history.len() == MAX_HISTORY {
         history.remove(0);
     }
     history.push(Exchange { user, agent });
+}
+
+/// Returns the beginning of a text that is longer than so many characters.
+fn shortened(mut text: String, most: usize) -> String {
+    if let Some((end, _)) = text.char_indices().nth(most) {
+        text.truncate(end);
+        text.push('\u{2026}');
+    }
+    text
 }
 
 async fn show(messages: &mpsc::Sender<AgentMessage>, state: AgentState) {
@@ -1549,5 +1560,12 @@ mod tests {
         assert_eq!(history.len(), MAX_HISTORY);
         assert_eq!(history[0].user, "q3");
         assert!(history.iter().all(|exchange| !exchange.agent.is_empty()));
+
+        let progress = Progress { user: "\u{e9}".repeat(5_000), said: "Sure. ".repeat(5_000) };
+        remember(&mut history, &Mutex::new(progress));
+        let Exchange { user, agent } = history.last().unwrap();
+        for text in [user, agent] {
+            assert_eq!(text.chars().count(), MAX_REMEMBERED + 1, "it is sent with every step");
+        }
     }
 }

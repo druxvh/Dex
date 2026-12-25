@@ -32,54 +32,47 @@ pub(crate) struct Definition {
 
 #[derive(Deserialize, JsonSchema)]
 struct PointAt {
-    /// Left edge of the area
+    /// Left edge
     x: f64,
-    /// Top edge of the area
+    /// Top edge
     y: f64,
-    /// Width of the area
     width: f64,
-    /// Height of the area
     height: f64,
-    /// A few words shown next to the highlight
+    /// A few words next to it
     label: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct Click {
-    /// Distance from the left edge of the screenshot
     x: f64,
-    /// Distance from the top edge of the screenshot
     y: f64,
-    /// Which button to press. Defaults to the left one
+    /// Left if left out
     #[serde(default)]
     button: MouseButton,
-    /// Click twice
     #[serde(default)]
     double: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct ClickControl {
-    /// Its name in the latest list of controls, or empty if it has none
+    /// Its name in the latest list, or empty if it has none
     name: String,
-    /// Its number in that list. Not the same as a number in its name
+    /// Its number in that list, which is not a number in its name
     control: u32,
-    /// Which button to press. Defaults to the left one
+    /// Left if left out
     #[serde(default)]
     button: MouseButton,
-    /// Click twice
     #[serde(default)]
     double: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct TypeText {
-    /// The exact text to type
     text: String,
-    /// Number of the field in the latest list of controls. Dex clicks on it first. Leave it out
-    /// to type where the cursor is
+    /// Number of the field in the latest list, to click on it first. Leave it out to type where
+    /// the cursor is
     control: Option<u32>,
-    /// Replace everything that is in the field
+    /// Replace what is in the field
     #[serde(default)]
     replace: bool,
     /// Press enter afterwards
@@ -89,21 +82,20 @@ struct TypeText {
 
 #[derive(Deserialize, JsonSchema)]
 struct OpenApp {
-    /// Name of the application, for example "Notes". "browser" is the one the user prefers
+    /// For example "Notes". "browser" is the one the user prefers
     name: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct OpenWebsite {
     /// Full address, for example "<https://www.youtube.com/results?search_query=lofi>"
-    #[schemars(description = "Full address. Searches have one too, for example \
-                       https://www.youtube.com/results?search_query=lofi")]
+    #[schemars(description = "For example https://www.youtube.com/results?search_query=lofi")]
     address: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct PressKey {
-    /// Keys to hold. "primary" is Command on a Mac and Control elsewhere
+    /// Keys to hold. "primary" is Command on a Mac
     #[serde(default)]
     modifiers: Vec<Modifier>,
     /// Which key to press. The names are those of [`Key`]
@@ -117,11 +109,9 @@ struct PressKey {
 
 #[derive(Deserialize, JsonSchema)]
 struct Scroll {
-    /// Distance from the left edge of the screenshot
     x: f64,
-    /// Distance from the top edge of the screenshot
     y: f64,
-    /// Lines to scroll. Positive scrolls down
+    /// More than 0 scrolls down
     lines: i32,
 }
 
@@ -157,30 +147,24 @@ pub(crate) fn definitions(commands: bool) -> Vec<Definition> {
         Definition { name, description, schema }
     }
     let mut tools = vec![
-        define::<OpenApp>(
-            "open_app",
-            "Open an application, or bring it to the front if it is already open.",
-        ),
-        define::<OpenWebsite>("open_website", "Open a website in the user's browser."),
+        define::<OpenApp>("open_app", "Open an application, or bring it to the front."),
+        define::<OpenWebsite>("open_website", "Open a page or a search in the browser."),
         define::<ClickControl>(
             "click_control",
-            "Click a control from the latest list. It always hits, so prefer it over click.",
+            "Click a control from the latest list. It always hits.",
         ),
-        define::<Click>(
-            "click",
-            "Click at a position on the screen, for what is not in the list of controls.",
-        ),
+        define::<Click>("click", "Click at a position, only for what is not in the list."),
         define::<TypeText>(
             "type_text",
-            "Type text into a field. It can click the field first and press enter afterwards.",
+            "Type text. It can click on the field first and press enter afterwards.",
         ),
         define::<PressKey>("press_key", "Press a key or a keyboard shortcut."),
-        define::<Scroll>("scroll", "Scroll at a position on the screen."),
+        define::<Scroll>("scroll", "Scroll at a position."),
         define::<PointAt>(
             "point_at",
-            "Highlight an area on the user's screen. Use this to show the user where something is.",
+            "Highlight an area of the screen, to show the user where something is.",
         ),
-        define::<Nothing>("clear_highlights", "Remove all highlights from the screen."),
+        define::<Nothing>("clear_highlights", "Remove all highlights."),
         define::<Note>("note", "Keep something from the screen for later steps."),
     ];
     if commands {
