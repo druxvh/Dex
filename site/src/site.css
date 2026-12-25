@@ -69,23 +69,37 @@
     pointer-events: none;
   }
 
-  header {
-    position: absolute;
-    top: 0;
-    right: var(--gutter);
+  .capsule {
+    position: fixed;
+    top: 16px;
+    right: max(16px, 2.4vw);
     z-index: 5;
-    padding-top: 20px;
-    font-size: 15px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 17px 0 13px;
+    border-radius: 999px;
+    background: #fff;
+    font-size: 14px;
+    font-weight: 500;
+    color: #0a0b0d;
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+    transition:
+      opacity 0.35s ease-out,
+      transform 0.45s cubic-bezier(0.2, 0.9, 0.3, 1);
   }
 
-  .top-link {
-    display: inline-block;
-    padding: 10px 0;
-    color: #9a9fa9;
+  .capsule[data-shown="true"] {
+    opacity: 1;
+    transform: none;
   }
 
-  .top-link:hover {
-    color: #fff;
+  .capsule svg {
+    width: 18px;
+    height: 18px;
+    fill: currentColor;
   }
 
   nav {
@@ -101,7 +115,7 @@
     height: 44px;
     padding: 0 18px;
     border: 1px solid rgb(255 255 255 / 0.16);
-    border-radius: 9px;
+    border-radius: var(--corner-m);
     background: rgb(0 0 0 / 0.6);
     font-size: 15px;
     font-weight: 500;
@@ -215,24 +229,41 @@
     opacity: 1;
   }
 
-  .step .photo {
+  .frame {
+    position: relative;
+    padding: 7%;
+    overflow: hidden;
+    border-radius: 10px;
+    background: #050507;
+  }
+
+  .step .frame {
     display: none;
+  }
+
+  .photo {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 9px;
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 0.1),
+      0 24px 60px rgb(0 0 0 / 0.55);
   }
 
   .tour-stage {
     position: sticky;
     top: 0;
     height: 100vh;
-    overflow: hidden;
   }
 
-  .tour-stage .photo {
+  .tour-stage .frame {
     position: absolute;
     top: 50%;
-    left: 0;
-    width: 100%;
-    height: auto;
-    border-radius: 12px;
+    right: 0;
+    /* So that all of it fits into a low window. */
+    width: min(100%, 118vh);
     opacity: 0;
     transform: translateY(-48%);
     transition:
@@ -240,7 +271,7 @@
       transform 0.45s;
   }
 
-  .tour-stage .photo[data-shown="true"] {
+  .tour-stage .frame[data-shown="true"] {
     opacity: 1;
     transform: translateY(-50%);
   }
@@ -316,7 +347,7 @@
     max-width: 100%;
     padding: 14px 14px 14px 20px;
     border: 1px solid rgb(255 255 255 / 0.12);
-    border-radius: 12px;
+    border-radius: var(--corner-l);
     text-align: left;
   }
 
@@ -376,12 +407,9 @@
       opacity: 1;
     }
 
-    .step .photo {
+    .step .frame {
       display: block;
-      width: 100%;
-      height: auto;
       margin-top: 26px;
-      border-radius: 8px;
     }
 
     .phrase-words {
@@ -394,7 +422,8 @@
       scroll-behavior: auto;
     }
 
-    .tour-stage .photo,
+    .capsule,
+    .tour-stage .frame,
     .phrase-words,
     .phrase-note,
     .step-title,

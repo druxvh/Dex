@@ -1,6 +1,7 @@
 import { useReducedMotion } from "motion/react";
 import { useEffect, useRef } from "react";
-import { BLUE, brightness, level, MINT, threshold } from "../../ui/src/settings/landscape";
+import { brightness, level, threshold } from "../../ui/src/settings/landscape";
+import { NIGHT, type Ramp } from "./colours";
 import type { Field } from "./fields";
 
 /** Size of a dot, how often the picture changes, and how long until it repeats. */
@@ -16,12 +17,18 @@ type Props = {
   className?: string;
   /** Whether the visitor's pointer throws light. */
   torch?: boolean;
+  /** The colours that `green` goes through, from 0 to 1. */
+  ramps?: readonly Ramp[];
+  /** Whether the light moves. */
+  moving?: boolean;
 };
 
 /** A picture made of dots in a few colours, whose light moves. It rests while nobody sees it. */
-export function Dither({ field, className = "", torch = false }: Props) {
+export function Dither(props: Props) {
+  const { field, className = "", torch = false, ramps = NIGHT, moving = true } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
-  const still = useReducedMotion() ?? false;
+  const reduced = useReducedMotion() ?? false;
+  const still = reduced || !moving;
 
   useEffect(() => {
     const element = canvas.current;
@@ -41,7 +48,10 @@ export function Dither({ field, className = "", torch = false }: Props) {
       const places = Array.from({ length: columns * rows }, (_, index) => {
         const [x, y] = [index % columns, Math.floor(index / columns)];
         const light = at((x - columns / 2) / rows, y / rows);
-        return { x, y, light, colours: light.green > threshold(x + 3, y + 5) ? MINT : BLUE };
+        // Between two colours, some dots have the one and some the other.
+        const mixed = light.green * (ramps.length - 1) + threshold(x + 3, y + 5);
+        const colours = ramps[Math.min(ramps.length - 1, Math.floor(mixed))] ?? [];
+        return { x, y, light, colours };
       }).filter(({ light }) => light.base + light.swing > 0.004);
       const image = context.createImageData(columns, rows);
       draw = (time) => {
@@ -94,7 +104,7 @@ export function Dither({ field, className = "", torch = false }: Props) {
       seen.disconnect();
       window.removeEventListener("pointermove", move);
     };
-  }, [field, still, torch]);
+  }, [field, ramps, still, torch]);
 
   return (
     <div className={`dither ${className}`} aria-hidden="true">

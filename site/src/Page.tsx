@@ -1,15 +1,21 @@
 import { AnimatePresence } from "motion/react";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { lookStyle, PLAIN_LOOK } from "../../ui/src/lib/look";
+import type { Overlay } from "../../ui/src/overlay/model";
 import { Notch } from "../../ui/src/overlay/Notch";
+import { MIXTURES } from "./colours";
 import { Dither } from "./Dither";
 import { useDex } from "./dex";
-import { type Field, halo, hills, letters } from "./fields";
+import { type Field, halo, hills, letters, silk } from "./fields";
 import { KIND, REST, SCENES } from "./scenes";
 
 const CODE = "https://github.com/druxvh/Dex";
 /** The address of the signed disk image, once there is one. */
 const DOWNLOAD: string | null = null;
+
+/** GitHub's own mark. */
+const GITHUB =
+  "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z";
 
 const look = (size: "small" | "medium" | "large") => ({
   ...PLAIN_LOOK,
@@ -29,11 +35,8 @@ export function Page() {
           {overlay.active && !folded && <Notch key="notch" overlay={overlay} look={size} />}
         </AnimatePresence>
       </div>
-      <header>
-        <a className="top-link" href={CODE}>
-          GitHub
-        </a>
-      </header>
+      {/* On a phone, the notch needs the whole width while it has something to say. */}
+      <Capsule makesWay={small && !folded && isWide(overlay)} />
       <main>
         <Hero />
         <Phrases onSay={(index) => play(SCENES[index]?.steps ?? REST)} />
@@ -67,6 +70,31 @@ const Get = () =>
       Get it on GitHub
     </a>
   );
+
+/** Whether there is anything below the eyes. */
+const isWide = ({ state, lines, asking, doing }: Overlay) =>
+  state === "listening" || lines.length > 0 || asking !== null || doing !== null;
+
+/** The way to the code, once the first section is out of sight. */
+function Capsule({ makesWay }: { makesWay: boolean }) {
+  const [passed, setPassed] = useState(false);
+  const shown = passed && !makesWay;
+  useEffect(() => {
+    const hero = document.querySelector(".hero");
+    if (!hero) return;
+    const seen = new IntersectionObserver(([entry]) => entry && setPassed(!entry.isIntersecting));
+    seen.observe(hero);
+    return () => seen.disconnect();
+  }, []);
+  return (
+    <a className="capsule" href={CODE} data-shown={shown} inert={!shown}>
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d={GITHUB} />
+      </svg>
+      GitHub
+    </a>
+  );
+}
 
 const night = () => hills;
 
@@ -186,7 +214,7 @@ const TOUR = [
     title: "Make it yours",
     text: "Black or frosted glass, another colour, other eyes, small or large, in the middle or in a corner.",
   },
-];
+] as const;
 
 /** Photos of the app's own window. The one that belongs to the text in view is shown. */
 function Tour() {
@@ -224,17 +252,22 @@ function Tour() {
   );
 }
 
-function Photo({ name, title, shown }: { name: string; title: string; shown?: boolean }) {
+type PhotoProps = { name: keyof typeof MIXTURES; title: string; shown?: boolean };
+
+/** A photo of the app on dithered silk. Only the one that is shown moves. */
+function Photo({ name, title, shown = true }: PhotoProps) {
   return (
-    <img
-      src={`./${name}.png`}
-      alt={title && `Dex’s settings: ${title}`}
-      width={1760}
-      height={1282}
-      loading="lazy"
-      className="photo"
-      data-shown={shown}
-    />
+    <div className="frame" data-shown={shown}>
+      <Dither field={silk} ramps={MIXTURES[name]} moving={shown} />
+      <img
+        src={`./${name}.png`}
+        alt={title && `Dex’s settings: ${title}`}
+        width={1760}
+        height={1282}
+        loading="lazy"
+        className="photo"
+      />
+    </div>
   );
 }
 
@@ -328,7 +361,7 @@ function End({ onShown }: { onShown: (shown: boolean) => void }) {
           </a>
         </nav>
       </div>
-      {wordmark && <Dither field={wordmark} className="wordmark-large" />}
+      {wordmark && <Dither field={wordmark} ramps={MIXTURES.all} className="wordmark-large" />}
     </footer>
   );
 }
@@ -347,7 +380,7 @@ function useWordmark(): ((columns: number, rows: number) => Field) | null {
     canvas.width = columns;
     canvas.height = rows;
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return letters(() => 0);
+    if (!context) return letters(() => 0, 1);
     const font = (size: number) => `italic 300 ${size}px "Exo 2", sans-serif`;
     context.font = font(100);
     const wide = context.measureText("dex").width;
@@ -363,7 +396,7 @@ function useWordmark(): ((columns: number, rows: number) => Field) | null {
       const column = Math.round(x * rows + columns / 2);
       const row = Math.round(y * rows);
       return (data[(row * columns + column) * 4 + 3] ?? 0) / 255;
-    });
+    }, columns / rows);
   }, []);
   return ready ? field : null;
 }
