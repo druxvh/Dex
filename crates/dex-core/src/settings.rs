@@ -129,6 +129,17 @@ pub struct Transcriber {
     pub model: String,
 }
 
+/// When Dex takes what it hears for a request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Listening {
+    /// Only after its name. Music and other people do not reach the model.
+    #[default]
+    ByName,
+    /// Always, and whoever speaks interrupts Dex.
+    Always,
+}
+
 /// How Dex speaks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -334,6 +345,8 @@ pub struct Settings {
     pub model: Option<ModelChoice>,
     /// `None` turns voice input off.
     pub transcriber: Option<Transcriber>,
+    /// When Dex takes what it hears for a request.
+    pub listening: Listening,
     /// Voice output.
     pub voice: Voice,
     /// How much Dex may do without asking.
@@ -441,17 +454,28 @@ impl Settings {
     }
 }
 
+/// Returns whether the server at `url` runs on this computer.
+#[must_use]
+pub fn is_local(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| leads_here(&url))
+}
+
+fn leads_here(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
 /// Returns the origin of `url` if it is encrypted, or never leaves this computer.
 ///
 /// The parser is the one the HTTP client uses, so both agree on which host that is.
 fn private_origin(url: &str, secure: &str, plain: &str) -> Option<String> {
     let url = Url::parse(url).ok()?;
-    let is_local = match url.host()? {
-        Host::Domain(name) => name == "localhost",
-        Host::Ipv4(address) => address.is_loopback(),
-        Host::Ipv6(address) => address.is_loopback(),
-    };
-    let is_private = url.scheme() == secure || (url.scheme() == plain && is_local);
+    url.host()?;
+    let is_private = url.scheme() == secure || (url.scheme() == plain && leads_here(&url));
     let is_plain_address = url.username().is_empty() && url.password().is_none();
     (is_private && is_plain_address).then(|| url.origin().ascii_serialization())
 }
@@ -502,6 +526,14 @@ mod tests {
         ] {
             assert_eq!(with_url(bad).validate(), Err(InvalidSettings::InsecureUrl), "{bad}");
         }
+    }
+
+    #[test]
+    fn dex_waits_for_its_name_unless_told_otherwise() {
+        // Also for whoever saved their settings before there was a choice.
+        let saved: Settings = serde_json::from_str(r#"{"welcomed": true}"#).unwrap();
+        assert_eq!(saved.listening, Listening::ByName);
+        assert!(is_local("http://127.0.0.1:8910/v1") && !is_local("https://api.openai.com/v1"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The agent worker: bring-your-own-key model providers, speech and the turn loop.
 
 pub mod agent;
+mod listener;
 pub mod model;
 pub mod speech;
 mod tools;

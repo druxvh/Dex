@@ -38,6 +38,14 @@ The app is then in `target/release/bundle/macos`.
 | <kbd>Esc</kbd> <kbd>Esc</kbd> | Stop Dex at once                     |
 | <kbd>⌥Y</kbd> / <kbd>⌥N</kbd> | Allow or refuse, while Dex is asking |
 
+## Just say its name
+
+"Hey Dex, open Safari and play some music." Dex rests until it hears its name, and ignores music and
+other people until then. Right after it has done something, you can go on without the name. Ask for
+several things in a row, and it does one after the other. "Dex, stop" stops it.
+
+If you'd rather have it react to every word, choose **Always** in **Settings → Voice**.
+
 ## Bring your own model
 
 Choose Anthropic, OpenAI, Google, or any server that speaks OpenAI's Chat Completions protocol,
@@ -65,8 +73,9 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 - Dex never types into password fields, in any mode.
 - **Settings → History** lists what Dex did. It stays on your Mac, without the text Dex typed, for
   30 days, 7 days or not at all.
-- While a session with a real model runs, screenshots go to the provider you chose. Speech is
-  detected on your Mac, and only what you say is sent to be transcribed.
+- While Dex works on something with a real model, screenshots go to the provider you chose. When it
+  is idle it does not look at the screen. Speech is detected on your Mac, and only speech is sent to
+  the speech server you chose, which can be on your Mac too.
 
 macOS asks for Screen Recording, Accessibility and Microphone access. Dex works without them, with
 less: it can always be typed to.

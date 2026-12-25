@@ -286,6 +286,33 @@
     white-space: nowrap;
   }
 
+  .notch-next {
+    display: flex;
+    justify-content: center;
+    gap: calc(6px * var(--size));
+    max-width: calc(340px * var(--size));
+    margin-top: calc(5px * var(--size));
+    font-size: calc(11.5px * var(--size));
+    color: rgb(255 255 255 / 0.5);
+  }
+
+  .notch-next span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .notch-next b {
+    margin-right: 0.25em;
+    font-weight: 500;
+    color: rgb(255 255 255 / 0.75);
+  }
+
+  .notch-next i {
+    font-style: normal;
+    font-variant-numeric: tabular-nums;
+  }
+
   .question {
     width: calc(340px * var(--size));
     margin-top: calc(10px * var(--size));

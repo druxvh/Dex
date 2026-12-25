@@ -23,6 +23,8 @@ const INTERVAL: Duration = Duration::from_millis(200);
 /// Time between looks right after something changed. The agent waits for the screen to come to
 /// rest after each action, so it has to notice that soon.
 const BUSY_INTERVAL: Duration = Duration::from_millis(80);
+/// Time between looks at whether anyone wants to see the screen again.
+const REST_INTERVAL: Duration = Duration::from_millis(40);
 /// How long after a change the screen counts as busy.
 const BUSY: Duration = Duration::from_millis(1_500);
 
@@ -63,8 +65,9 @@ pub struct ScreenCapture {
 impl ScreenCapture {
     /// Starts capturing the main display into `sink`, skipping frames that did not change.
     ///
-    /// `drawings` do not count as changes. `on_failure` is called at most once,
-    /// from the capture thread, if capturing stops working.
+    /// `drawings` do not count as changes. While `awake` is false, capturing stops completely,
+    /// and `sink` holds nothing, because the screen will have changed by the time it goes on.
+    /// `on_failure` is called at most once, from the capture thread, if capturing stops working.
     ///
     /// # Errors
     ///
@@ -72,6 +75,7 @@ impl ScreenCapture {
     pub fn start(
         sink: watch::Sender<Option<Frame>>,
         drawings: watch::Receiver<Drawings>,
+        awake: watch::Receiver<bool>,
         on_failure: impl FnOnce(ScreenError) + Send + 'static,
     ) -> Result<Self, ScreenError> {
         if !has_permission() {
@@ -82,7 +86,7 @@ impl ScreenCapture {
         thread::Builder::new()
             .name("dex-screen".into())
             .spawn(move || {
-                if let Err(error) = run(&stopped, sink, drawings) {
+                if let Err(error) = run(&stopped, &awake, &sink, &drawings) {
                     on_failure(error);
                 }
             })
@@ -102,6 +106,24 @@ impl Drop for ScreenCapture {
 
 fn run(
     stop: &AtomicBool,
+    awake: &watch::Receiver<bool>,
+    sink: &watch::Sender<Option<Frame>>,
+    drawings: &watch::Receiver<Drawings>,
+) -> Result<(), ScreenError> {
+    let goes_on = || !stop.load(Ordering::Relaxed);
+    while goes_on() {
+        if *awake.borrow() {
+            capture(&|| goes_on() && *awake.borrow(), sink.clone(), drawings.clone())?;
+            sink.send_replace(None);
+        }
+        thread::sleep(REST_INTERVAL);
+    }
+    Ok(())
+}
+
+/// Captures for as long as `goes_on` says so.
+fn capture(
+    goes_on: &dyn Fn() -> bool,
     sink: watch::Sender<Option<Frame>>,
     drawings: watch::Receiver<Drawings>,
 ) -> Result<(), ScreenError> {
@@ -136,7 +158,7 @@ fn run(
         Err(CaptureError::Permanent) => report.store(true, Ordering::Relaxed),
     });
     let mut last_move = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
+    while goes_on() {
         capturer.capture_frame();
         if broken.load(Ordering::Relaxed) {
             return Err(ScreenError::Denied);

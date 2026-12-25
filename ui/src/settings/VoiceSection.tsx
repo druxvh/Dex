@@ -12,7 +12,7 @@ type Props = {
 
 /** How Dex hears and speaks. */
 export function VoiceSection({ settings, onChange }: Props) {
-  const { model, transcriber, voice } = settings;
+  const { model, transcriber, listening, voice } = settings;
   const swapTranscriber = useKept<Settings["transcriber"]>();
   const swapVoice = useKept<Settings["voice"]>();
   // One field per server. The model section already has one for the model's.
@@ -26,20 +26,32 @@ export function VoiceSection({ settings, onChange }: Props) {
     <>
       <Section
         title="Hearing"
-        hint="Speech is detected on this computer. Only what you say is sent to be transcribed."
+        hint="Speech is detected on this computer, and only speech is sent to the server that turns it into text."
       >
         <Card>
           <Segments
             label="Microphone"
-            value={transcriber ? "on" : "off"}
+            value={transcriber ? listening : "off"}
             options={[
+              {
+                value: "by_name",
+                title: "“Hey Dex”",
+                hint: "Dex rests until it hears its name. Music and other people are ignored.",
+              },
+              {
+                value: "always",
+                title: "Always",
+                hint: "Every word is a request, and speaking interrupts Dex.",
+              },
               { value: "off", title: "Typing only", hint: "The microphone stays off." },
-              { value: "on", title: "Listen", hint: "Talk to Dex, and interrupt it any time." },
             ]}
             onChange={(value) => {
-              const empty = value === "on" ? { base_url: OPENAI, model: "whisper-1" } : null;
-              const from = transcriber ? "on" : "off";
-              onChange({ transcriber: swapTranscriber(from, transcriber, value, empty) });
+              const [from, to] = [transcriber ? "on" : "off", value === "off" ? "off" : "on"];
+              const empty = to === "on" ? { base_url: OPENAI, model: "whisper-1" } : null;
+              onChange({
+                ...(from !== to && { transcriber: swapTranscriber(from, transcriber, to, empty) }),
+                ...(value !== "off" && { listening: value }),
+              });
             }}
           />
           {transcriber && (

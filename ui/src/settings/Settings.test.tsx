@@ -1,5 +1,5 @@
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AccountView, HistoryEntry, SettingsView } from "../lib/ipc";
 import { PLAIN_LOOK } from "../lib/look";
@@ -9,6 +9,7 @@ const view: SettingsView = {
   settings: {
     model: null,
     transcriber: null,
+    listening: "by_name",
     voice: { type: "system" },
     control: "guarded",
     connection: { type: "local" },
@@ -157,7 +158,7 @@ it("asks for one key per server, and never carries a typed one over", async () =
 
   fireEvent.change(address, { target: { value: "https://api.groq.com/openai/v1" } });
   await open("Voice");
-  fireEvent.click(screen.getByRole("radio", { name: /^Listen/ }));
+  fireEvent.click(screen.getByRole("radio", { name: /Hey Dex/ }));
   fireEvent.click(screen.getByRole("radio", { name: /^Server voice/ }));
   expect(screen.getAllByText("Save key")).toHaveLength(2); // the model's, and OpenAI's for both
   const server = screen.getByLabelText("Transcription server");
@@ -165,6 +166,23 @@ it("asks for one key per server, and never carries a typed one over", async () =
   expect(screen.getAllByText("Save key")).toHaveLength(2);
   fireEvent.change(server, { target: { value: "https://other.example/v1" } });
   expect(screen.getAllByText("Save key")).toHaveLength(3);
+});
+
+it("listens for the name first, and for everything only if asked to", async () => {
+  render(<Settings />);
+  await open("Voice");
+  const choices = screen.getByRole("radiogroup", { name: "Microphone" });
+  const pick = (name: RegExp) => fireEvent.click(within(choices).getByRole("radio", { name }));
+  pick(/Hey Dex/);
+  screen.getByText(/rests until it hears its name/);
+  const server = () => screen.queryByLabelText<HTMLInputElement>("Transcription server");
+  fireEvent.change(server() as HTMLInputElement, { target: { value: "http://localhost:1/v1" } });
+  pick(/^Always/);
+  expect(server()?.value).toBe("http://localhost:1/v1");
+  pick(/^Typing only/);
+  expect(server()).toBeNull();
+  pick(/^Always/);
+  expect(server()?.value).toBe("http://localhost:1/v1");
 });
 
 it("keeps what was entered while looking at another option", async () => {

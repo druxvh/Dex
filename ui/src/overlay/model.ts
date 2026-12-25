@@ -36,6 +36,12 @@ export type Overlay = {
   /** The latest line of each speaker, oldest first. */
   lines: Line[];
   highlights: Highlight[];
+  /** What the user has said so far, while they speak. Empty after the name alone. */
+  hearing: string | null;
+  /** Tasks that wait until the current one is done, the next one first. */
+  tasks: string[];
+  /** The user can go on without the name. */
+  followUp: boolean;
   /** The action waiting for the user. */
   asking: ActionRecord | null;
   problem: string | null;
@@ -56,6 +62,9 @@ export const initial: Overlay = {
   state: "idle",
   lines: [],
   highlights: [],
+  hearing: null,
+  tasks: [],
+  followUp: false,
   asking: null,
   problem: null,
   work: null,
@@ -64,6 +73,16 @@ export const initial: Overlay = {
   flash: null,
   interrupted: false,
 };
+
+/** What there is to read: while the user speaks, that, and otherwise the conversation. */
+export function readable({ lines, state, hearing }: Overlay): Line[] {
+  if (state !== "listening" || hearing === null) return lines;
+  // It becomes the next line once it is complete, so its words can stay where they are.
+  const text = hearing === "" ? "Listening…" : hearing;
+  return [{ id: nextId(lines), speaker: "user", text, done: false }];
+}
+
+const nextId = (lines: Line[]) => (lines.at(-1)?.id ?? 0) + 1;
 
 /** Applies one thing that happened. */
 export function reduce(overlay: Overlay, change: Change): Overlay {
@@ -86,12 +105,20 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
     }
     case "state": {
       const { state } = change;
-      const next = { ...overlay, state, interrupted: overlay.interrupted && state === "idle" };
+      const hearing = state === "listening" ? overlay.hearing : null;
+      const interrupted = overlay.interrupted && state === "idle";
+      const next = { ...overlay, state, hearing, interrupted };
       if (state === "idle") next.doing = null;
       const answered = overlay.state === "speaking" || overlay.state === "thinking";
       const well = answered && !overlay.interrupted && !overlay.problem;
       return state === "idle" && well ? flashed(next, "happy") : next;
     }
+    case "hearing":
+      return { ...overlay, hearing: change.text, problem: null };
+    case "queue":
+      return { ...overlay, tasks: change.tasks };
+    case "follow_up":
+      return { ...overlay, followUp: change.open };
     case "caption":
       return caption(overlay, change.speaker, change.delta, change.done);
     case "action":
@@ -124,7 +151,7 @@ function caption(overlay: Overlay, speaker: Speaker, delta: string, done: boolea
     return { ...overlay, lines: [...overlay.lines.slice(0, -1), line] };
   }
   if (delta === "") return overlay; // closes a line that was never opened
-  const line = { id: (last?.id ?? 0) + 1, speaker, text: delta, done };
+  const line = { id: nextId(overlay.lines), speaker, text: delta, done };
   if (speaker === "user") {
     // A new request: whatever was pointed at belongs to the previous one.
     return { ...overlay, lines: [line], highlights: [], problem: null, doing: null };

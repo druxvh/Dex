@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dex_core::event::Event;
-use dex_core::kill::Generation;
 use dex_core::media::AudioChunk;
 use dex_perception::audio::Speaker;
 use tokio::sync::mpsc;
@@ -26,7 +25,8 @@ pub(crate) struct Narrator {
 #[derive(Debug)]
 struct Line {
     text: String,
-    generation: Generation,
+    /// How often Dex had been silenced when this was to be said.
+    hushes: u64,
 }
 
 impl Narrator {
@@ -41,10 +41,10 @@ impl Narrator {
         (Self { lines, unspoken }, work)
     }
 
-    /// Speaks `text` after everything already queued, unless `generation` is cancelled.
-    pub(crate) fn say(&self, text: String, generation: Generation) {
+    /// Speaks `text` after everything already queued, unless Dex is silenced before that.
+    pub(crate) fn say(&self, text: String, hushes: u64) {
         self.unspoken.fetch_add(1, Ordering::Relaxed);
-        if self.lines.send(Line { text, generation }).is_err() {
+        if self.lines.send(Line { text, hushes }).is_err() {
             self.unspoken.fetch_sub(1, Ordering::Relaxed);
         }
     }
@@ -62,10 +62,15 @@ async fn narrate(
     unspoken: Arc<AtomicUsize>,
 ) {
     let mut complained = false;
-    while let Some(Line { text, generation }) = queue.recv().await {
-        if !shared.kill.is_stale(generation) {
+    while let Some(Line { text, hushes }) = queue.recv().await {
+        if shared.hushes() == hushes {
             match render(&text).await {
-                Ok(chunk) if !shared.kill.is_stale(generation) => speaker.play(&chunk),
+                Ok(chunk) if shared.hushes() == hushes => {
+                    speaker.play(&chunk);
+                    if shared.hushes() != hushes {
+                        speaker.silence(); // it came in between
+                    }
+                }
                 Err(error) if !complained => {
                     complained = true;
                     let message = format!("The system voice does not work: {error}");

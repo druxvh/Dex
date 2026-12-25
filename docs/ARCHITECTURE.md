@@ -28,7 +28,7 @@ flowchart LR
    moment after something changed. It passes a frame on only if a 64 by 36 grid of samples
    changed. What Dex draws itself, the notch and the marks around its pointer, does not count.
    Silero VAD runs locally on the microphone, and only audio around speech leaves this loop.
-   When the user starts talking, playback stops at once: that is barge-in.
+   While Dex is idle, the screen is not captured at all.
 2. **Agent** (`dex-agent`). Runs a turn: transcribe if needed, call the model with the
    conversation, the screen and the desktop context, stream sentences to the voice, and turn
    tool calls into actions. It waits for each result, and for the screen to settle, before
@@ -41,6 +41,31 @@ flowchart LR
 `dex-runtime::Engine` starts and stops a session, and is all the desktop shell knows about. A
 session can be stopped while it is still starting, and the old one is always gone before the
 next one begins.
+
+## Attention
+
+Dex hears songs, films and other people too. Unless the user chose **Always** in Settings, it
+rests until someone says its name, and nothing before that reaches the model.
+
+- **Speech is tagged where it is heard** (`dex-runtime`): `Name` if it has to begin with the name,
+  `FollowUp` for the eight seconds after Dex has done something, unless another application is
+  playing sound, and `Everything` for those who chose that.
+- **The listener** (`dex-agent/src/listener.rs`) looks for the name while the user is still
+  speaking. A speech server on the same computer is asked again and again, a paid one only once
+  per utterance. It gets a hint, because without one it hears "decks" or "dax". But a hint also
+  makes it hear the name in noise, so a second look without the hint has to agree.
+- **What the words mean** is decided by pure functions (`dex_core::attention`): whether Dex is
+  addressed, and whether it is told to stop or given a task.
+- **While someone speaks to Dex, it holds still**, because it may be told to stop. A song does not
+  hold it up.
+- **Tasks queue.** What is asked while Dex works is done afterwards, in order, up to nine of them.
+  "Dex, stop" ends the current one and forgets the others. "Dex, stop, open Mail" also starts
+  the next: the agent hands it back to the desktop, which stamps it with the new generation.
+- **Rest.** After twelve idle seconds the screen is no longer captured and the list of controls no
+  longer read. A request wakes both, and waits up to a second for the first picture. A remote agent
+  always gets the picture, since it could not tell a rest from a bad connection.
+
+An approval is never given by voice: anyone, or a loudspeaker, could say yes.
 
 ## Speed
 
@@ -83,8 +108,9 @@ a reaction of the screen.
 WebRTC inside one process would only add encoding, latency and a server to run, so the default
 skips it. Choose LiveKit in Settings when `dex-worker` runs somewhere else.
 
-An interruption silences both ends: the desktop empties its speakers, and the worker drops the
-sentence it is sending and those queued behind it.
+Whoever speaks to Dex silences both ends: the desktop empties its speakers, and the worker drops the
+sentence it is sending and those queued behind it. That alone cancels nothing. Only the kill switch
+and "stop" do, or any speech at all for those who chose **Always**.
 
 ## Safety
 
@@ -211,7 +237,8 @@ Opening Dex opens settings. While that window is open, Dex is an application lik
 an icon in the Dock. Without it, macOS counts Dex as an accessory, with only the notch and the menu
 bar icon. Only accessories may draw over another application that fills the screen, so during a
 session Dex also becomes one whenever settings is not the window in use: its questions have to be
-seen.
+seen. macOS remembers for each window what Dex was when the window was made, so the overlay is made
+before Dex gets its icon in the Dock.
 
 ## Decisions
 

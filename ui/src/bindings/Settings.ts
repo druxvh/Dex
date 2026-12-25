@@ -2,6 +2,7 @@
 import type { Appearance } from "./Appearance";
 import type { Connection } from "./Connection";
 import type { ControlMode } from "./ControlMode";
+import type { Listening } from "./Listening";
 import type { ModelChoice } from "./ModelChoice";
 import type { Retention } from "./Retention";
 import type { Transcriber } from "./Transcriber";
@@ -19,6 +20,10 @@ model: ModelChoice | null,
  * `None` turns voice input off.
  */
 transcriber: Transcriber | null, 
+/**
+ * When Dex takes what it hears for a request.
+ */
+listening: Listening, 
 /**
  * Voice output.
  */

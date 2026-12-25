@@ -1,0 +1,316 @@
+//! Whether something was said to Dex, and what it asks for.
+//!
+//! Everything here works on transcripts, which are untrusted and often a little wrong: speech
+//! recognition writes down lyrics, invents words in silence and misspells names.
+
+use std::ops::Range;
+
+/// What Dex is told to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    /// Drop everything, and then do something else if there is more.
+    Stop {
+        /// What to do instead.
+        then: Option<String>,
+    },
+    /// Do this, after what was asked before.
+    Task(String),
+}
+
+/// Words that, right before the name, make it a call wherever they are.
+const GREETINGS: [&str; 8] = ["hey", "hay", "hi", "hello", "ok", "okay", "yo", "ay"];
+/// How speech recognition spells the name.
+const NAME: &str = "dex";
+/// What else it makes of the name. Real words, so they only count after a greeting.
+const MISHEARD: [&str; 7] = ["dax", "decks", "deck", "dix", "dexx", "dexs", "desk"];
+/// The greeting and the name in one.
+const JOINED: [&str; 5] = ["heydex", "haydex", "hidex", "heydax", "okdex"];
+/// After the bare name, these talk about Dex and not to it.
+const ABOUT: [&str; 6] = ["is", "was", "were", "has", "had", "are"];
+
+/// Words that stop Dex if nothing else is said.
+const STOPS: [&str; 13] = [
+    "stop",
+    "cancel",
+    "wait",
+    "no",
+    "halt",
+    "enough",
+    "quiet",
+    "abort",
+    "nevermind",
+    "never mind",
+    "forget it",
+    "be quiet",
+    "shut up",
+];
+/// Words that can come with those without changing what they mean.
+const FILLERS: [&str; 10] =
+    ["please", "now", "it", "that", "everything", "all", "talking", "right", "dex", "ok"];
+
+/// Words that link a sentence to the one before.
+const LINKS: [&str; 5] = ["and", "then", "also", "plus", "or"];
+
+/// What speech recognition makes of silence, and politeness that needs no answer.
+const IDLE_TALK: [&str; 7] =
+    ["you", "bye", "thanks", "thank you", "thank you very much", "thanks dex", "thank you dex"];
+
+/// Returns what follows Dex's name, if `text` calls it. That can be nothing.
+///
+/// `from_start` tells whether `text` begins where somebody began to speak. Otherwise it was cut
+/// out of a longer speech, and its first word is not the first word of a sentence.
+#[must_use]
+pub fn addressed(text: &str, from_start: bool) -> Option<&str> {
+    let words = words(text);
+    let is = |index: usize, list: &[&str]| {
+        words.get(index).is_some_and(|word| list.contains(&word.text.as_str()))
+    };
+    let after = |index: usize| {
+        let rest = &text[words[index].at.end..];
+        rest.trim_start_matches(|character: char| !character.is_alphanumeric()).trim_end()
+    };
+    words.iter().enumerate().find_map(|(index, word)| {
+        let greeted = index > 0 && is(index - 1, &GREETINGS);
+        let named = word.text == NAME || (greeted && is(index, &MISHEARD));
+        let begins = if index == 0 { from_start } else { word.begins };
+        let called = named && (greeted || (begins && !is(index + 1, &ABOUT)));
+        (called || is(index, &JOINED)).then(|| after(index))
+    })
+}
+
+/// Returns what `text` asks for, or `None` if it asks for nothing.
+#[must_use]
+pub fn order(text: &str) -> Option<Order> {
+    let said = words(text);
+    if said.is_empty() || is_idle_talk(&said) {
+        return None;
+    }
+    if is_stop(&said) {
+        return Some(Order::Stop { then: None });
+    }
+    // "Stop, open the other one" is about Dex. "Stop the music" is not.
+    let first = said.iter().position(|word| word.ends).map_or(0, |last| last + 1);
+    let then = said.get(first).map(|word| text[word.at.start..].trim());
+    if first > 0 && is_stop(&said[..first]) {
+        return Some(Order::Stop { then: then.map(str::to_owned) });
+    }
+    Some(Order::Task(text.trim().to_owned()))
+}
+
+/// Returns whether `text` goes on with the request before it, such as "and then close it".
+#[must_use]
+pub fn continues(text: &str) -> bool {
+    words(text).first().is_some_and(|word| LINKS.contains(&word.text.as_str()))
+}
+
+/// Returns whether both consist of the same words.
+#[must_use]
+pub fn same_words(one: &str, other: &str) -> bool {
+    joined(&words(one)) == joined(&words(other))
+}
+
+/// Returns whether the words of `text` are found in `whole`, one after the other.
+#[must_use]
+pub fn is_part_of(text: &str, whole: &str) -> bool {
+    format!(" {} ", joined(&words(whole))).contains(&format!(" {} ", joined(&words(text))))
+}
+
+/// Returns whether two transcripts of the same sound agree that Dex was called.
+///
+/// `rest` is what follows the name in the first, which was made with a hint. Speech recognition
+/// likes to repeat its hint when there is nothing to hear. `plain` was made without one, so it
+/// may spell the name in any way or leave it out, but the words around it have to be there.
+#[must_use]
+pub fn confirms(rest: &str, plain: &str) -> bool {
+    let plain = words(plain);
+    let rest = words(rest);
+    let found = rest.iter().filter(|word| plain.iter().any(|other| other.text == word.text));
+    !plain.is_empty() && found.count() * 2 >= rest.len()
+}
+
+#[derive(Debug)]
+struct Word {
+    /// In lower case, without apostrophes.
+    text: String,
+    at: Range<usize>,
+    /// It is the first of a sentence.
+    begins: bool,
+    /// Something separates it from the next one.
+    ends: bool,
+}
+
+/// Splits `text` into words, without descriptions of sounds such as `[Music]` or `(laughs)`.
+fn words(text: &str) -> Vec<Word> {
+    let mut words: Vec<Word> = Vec::new();
+    let mut closing = None;
+    let mut begins = true;
+    let mut inside = false;
+    for (at, character) in text.char_indices() {
+        if let Some(end) = closing {
+            if character == end {
+                closing = None;
+            }
+            continue;
+        }
+        let end = at + character.len_utf8();
+        if character.is_alphanumeric() {
+            if !inside {
+                words.push(Word { text: String::new(), at: at..end, begins, ends: false });
+                (inside, begins) = (true, false);
+            }
+            if let Some(word) = words.last_mut() {
+                word.text.extend(character.to_lowercase());
+                word.at.end = end;
+            }
+            continue;
+        }
+        if inside && matches!(character, '\'' | '\u{2019}') {
+            continue; // "don't" is one word
+        }
+        inside = false;
+        closing = match character {
+            '[' => Some(']'),
+            '(' => Some(')'),
+            '*' | '\u{266a}' => Some(character),
+            _ => None,
+        };
+        begins |= matches!(character, '.' | '!' | '?' | '\u{2026}' | '\n');
+        if let Some(word) = words.last_mut() {
+            word.ends |= !character.is_whitespace() && character != '-';
+        }
+    }
+    words
+}
+
+fn joined(words: &[Word]) -> String {
+    words.iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+fn is_idle_talk(words: &[Word]) -> bool {
+    IDLE_TALK.contains(&joined(words).as_str())
+}
+
+fn is_stop(words: &[Word]) -> bool {
+    let is_filler = |word: &Word| FILLERS.contains(&word.text.as_str());
+    let is = |words: &[Word]| STOPS.contains(&joined(words).as_str());
+    let mut rest = words;
+    while let [first, others @ ..] = rest
+        && is_filler(first)
+    {
+        rest = others;
+    }
+    let mut stops = false;
+    while !rest.is_empty() {
+        let length = match rest {
+            [_, _, ..] if is(&rest[..2]) => 2,
+            [_, ..] if is(&rest[..1]) => 1,
+            // Only what comes after a stop can be filler.
+            [first, ..] if stops && is_filler(first) => 1,
+            _ => return false,
+        };
+        stops = true;
+        rest = &rest[length..];
+    }
+    stops
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[test]
+    fn the_name_wakes_dex_wherever_it_is_a_call() {
+        for (text, rest) in [
+            (
+                "Hey Dex, open my browser and play some music.",
+                "open my browser and play some music.",
+            ),
+            ("Dex, stop.", "stop."),
+            ("Hey Dex.", ""),
+            ("Heydex, Open YouTube", "Open YouTube"),
+            ("Hey Dax! Close this window.", "Close this window."),
+            ("Okay, so Hey Dex, search for the weather", "search for the weather"),
+            ("I think so too. Dex, what is on my screen?", "what is on my screen?"),
+            ("[Music] Dex, scroll down please.", "scroll down please."),
+            ("Dex can you open Mail", "can you open Mail"),
+        ] {
+            assert_eq!(addressed(text, true), Some(rest), "{text}");
+        }
+    }
+
+    #[test]
+    fn talk_and_lyrics_do_not_wake_dex() {
+        for text in [
+            "Hey Dexter, are you coming tonight?",
+            "I was reading the index of the book and the Dex were",
+            "Stop in the name of love, before you break my heart.",
+            "Hey Jude, don't make it bad.",
+            "All hands on deck.",
+            "Dex is a nice name.",
+            "The decks are full.",
+            "[Dex]",
+            "",
+        ] {
+            assert_eq!(addressed(text, true), None, "{text}");
+        }
+        // The rest of "in-dex", or of any sentence.
+        assert_eq!(addressed("Dex of the book", false), None);
+        assert_eq!(addressed("and so on. Dex, stop", false), Some("stop"));
+    }
+
+    #[test]
+    fn a_stop_is_told_from_a_task_about_stopping() {
+        let stop = |then: Option<&str>| Some(Order::Stop { then: then.map(str::to_owned) });
+        for text in
+            ["stop.", "Stop it now!", "no no no", "cancel that, please", "Never mind.", "ok stop"]
+        {
+            assert_eq!(order(text), stop(None), "{text}");
+        }
+        assert_eq!(order("Stop, open Mail instead."), stop(Some("open Mail instead.")));
+        assert_eq!(order("No. The other one"), stop(Some("The other one")));
+        for text in ["Stop the music.", "cancel my meeting", "no one", "wait for the page to load"]
+        {
+            assert_eq!(order(text), Some(Order::Task(text.into())), "{text}");
+        }
+    }
+
+    #[test]
+    fn silence_and_thanks_ask_for_nothing() {
+        for text in ["", " ", "[BLANK_AUDIO]", "(upbeat music)", "*sighs*", "Thank you.", "you"] {
+            assert_eq!(order(text), None, "{text}");
+        }
+        assert!(matches!(order("yes"), Some(Order::Task(_))), "it can answer a question");
+    }
+
+    #[test]
+    fn a_name_that_only_the_hint_put_there_does_not_count() {
+        assert!(!confirms("stop.", "(upbeat music)"));
+        assert!(!confirms("stop.", "[Music]"));
+        assert!(!confirms("are you there?", "Oh, what a beauty."));
+        assert!(confirms("stop.", "Dicks. Stop."));
+        assert!(confirms("", "Hey Dax!"));
+        assert!(confirms("what is on my screen?", "What is on my screen?"));
+    }
+
+    #[test]
+    fn transcripts_are_compared_by_their_words() {
+        assert!(same_words("Open Mail.", "open mail") && !same_words("Open Mail", "Open Maps"));
+        assert!(continues("And then close it.") && !continues("Andy closes it."));
+        assert!(is_part_of("Stop!", "Hey Dex, open Safari. Dex, stop."));
+        assert!(!is_part_of("open Safari and Mail", "Hey Dex, open Safari. Dex, stop."));
+        assert!(!is_part_of("top", "Hey Dex, open Safari. Dex, stop."));
+    }
+
+    proptest! {
+        #[test]
+        fn any_text_can_be_read(text in "\\PC{0,40}", start: bool) {
+            let _ = addressed(&text, start);
+            // Whatever follows a stop is shorter, so reading it again comes to an end.
+            if let Some(Order::Stop { then: Some(then) }) = order(&text) {
+                prop_assert!(then.len() < text.len());
+            }
+        }
+    }
+}

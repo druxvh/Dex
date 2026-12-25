@@ -42,7 +42,8 @@ export function moodOf(overlay: Overlay, flash: Flash["mood"] | null): Mood {
   if (overlay.state === "listening") return "listening";
   if (flash) return flash;
   if (overlay.state !== "idle") return overlay.state;
-  return overlay.highlights.length > 0 ? "pointing" : "idle";
+  if (overlay.highlights.length > 0) return "pointing";
+  return overlay.followUp ? "listening" : "idle";
 }
 
 /** Follows the overlay's mood over time: flashes pass, and a bored Dex falls asleep. */

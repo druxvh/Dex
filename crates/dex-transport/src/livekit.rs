@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use dex_core::event::{AgentMessage, ClientMessage};
+use dex_core::event::{AgentMessage, AgentState, Attention, ClientMessage};
 use dex_core::media::{AudioChunk, Frame, MIC_SAMPLE_RATE};
 use futures_util::StreamExt as _;
 use libwebrtc::native::yuv_helper;
@@ -268,8 +268,11 @@ async fn send_replies(
             AgentMessage::Act { .. } => ACTIONS_TOPIC,
             _ => TRANSCRIPT_TOPIC,
         };
-        if matches!(message, AgentMessage::State { .. }) {
-            hush.agent_moved_on();
+        match message {
+            // It was called by its name, which only the agent knows.
+            AgentMessage::State { state: AgentState::Listening } => hush.interrupt(),
+            AgentMessage::State { .. } => hush.agent_moved_on(),
+            _ => {}
         }
         send(participant, topic, &message).await;
     }
@@ -354,7 +357,7 @@ async fn receive_from_desktop(
             Some(_) => continue,
         };
         match message {
-            ClientMessage::SpeechStarted { .. }
+            ClientMessage::SpeechStarted { attention: Attention::Everything, .. }
             | ClientMessage::Text { .. }
             | ClientMessage::Cancel => hush.interrupt(),
             ClientMessage::SpeechEnded => {
@@ -367,7 +370,10 @@ async fn receive_from_desktop(
                     }
                 }
             }
-            ClientMessage::Context(_) | ClientMessage::ActionResult { .. } => {}
+            // Speech that is not known to be for Dex may be anyone's.
+            ClientMessage::SpeechStarted { .. }
+            | ClientMessage::Context(_)
+            | ClientMessage::ActionResult { .. } => {}
         }
         if uplink.send(Uplink::Message(message)).await.is_err() {
             return;

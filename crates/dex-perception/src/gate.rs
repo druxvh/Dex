@@ -1,5 +1,10 @@
 //! Turns noisy per-chunk speech probabilities into clean "started" and "stopped" edges.
 
+use dex_core::media::SPEECH_PAUSE;
+
+/// Samples the Silero model reads at once, fixed at 16 kHz.
+pub(crate) const VAD_CHUNK: usize = 512;
+
 /// The user started or stopped speaking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
@@ -16,8 +21,7 @@ const SILENCE: f32 = 0.35;
 /// Chunks of speech needed to start: about 100 ms, so a cough or a click does not interrupt.
 pub(crate) const START_AFTER: usize = 3;
 /// Chunks of silence needed to stop: about 500 ms, so a pause between words does not either.
-/// Every reply waits for this.
-const END_AFTER: usize = 16;
+const END_AFTER: usize = SPEECH_PAUSE / VAD_CHUNK;
 
 /// Debounces voice activity.
 #[derive(Debug, Default)]
