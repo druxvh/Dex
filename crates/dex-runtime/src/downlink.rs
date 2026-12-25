@@ -79,6 +79,7 @@ impl Downlink {
                             }
                         }
                         Some(AgentMessage::Caption(caption)) => {
+                            self.shared.note_question(&caption);
                             if caption.speaker == Who::Agent && !hushed {
                                 self.narrate(&caption, &mut sentences);
                             }
@@ -92,6 +93,9 @@ impl Downlink {
                         }
                         Some(AgentMessage::Hearing { text }) => {
                             self.shared.bus.publish(Event::Hearing { text });
+                        }
+                        Some(AgentMessage::Feeling { feeling }) => {
+                            self.shared.bus.publish(Event::Feeling { feeling });
                         }
                         Some(AgentMessage::Queue { tasks }) => {
                             self.shared.bus.publish(Event::Queue { tasks });

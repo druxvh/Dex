@@ -5,6 +5,8 @@
 
 use std::ops::Range;
 
+use crate::event::Feeling;
+
 /// What Dex is told to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Order {
@@ -15,6 +17,8 @@ pub enum Order {
     },
     /// Do this, after what was asked before.
     Task(String),
+    /// Nothing to do: the user was kind.
+    Enjoy(Feeling),
 }
 
 /// Words that, right before the name, make it a call wherever they are.
@@ -52,8 +56,43 @@ const FILLERS: [&str; 10] =
 const LINKS: [&str; 5] = ["and", "then", "also", "plus", "or"];
 
 /// What speech recognition makes of silence, and politeness that needs no answer.
-const IDLE_TALK: [&str; 7] =
-    ["you", "bye", "thanks", "thank you", "thank you very much", "thanks dex", "thank you dex"];
+const IDLE_TALK: [&str; 2] = ["you", "bye"];
+
+/// Kind words. Whoever says nothing else wants nothing.
+const KIND: &[(&[&str], Feeling)] = &[
+    (&["thanks", "thank you", "thank u", "thx", "many thanks"], Feeling::Thanked),
+    (
+        &[
+            "cool",
+            "nice",
+            "great",
+            "awesome",
+            "amazing",
+            "perfect",
+            "brilliant",
+            "wonderful",
+            "well done",
+            "good job",
+            "great job",
+            "nice job",
+            "good work",
+            "great work",
+            "nice work",
+            "nice one",
+            "the best",
+        ],
+        Feeling::Praised,
+    ),
+    (
+        &["love you", "i love you", "we love you", "love ya", "love it", "i love it", "love this"],
+        Feeling::Loved,
+    ),
+];
+/// Words around those that change nothing.
+const WARMTH: [&str; 24] = [
+    "oh", "wow", "ok", "okay", "yeah", "yes", "aw", "that", "thats", "was", "you", "youre", "are",
+    "so", "very", "really", "much", "a", "lot", "too", "and", "man", "buddy", "dex",
+];
 
 /// Returns what follows Dex's name, if `text` calls it. That can be nothing.
 ///
@@ -103,6 +142,9 @@ pub fn order(text: &str) -> Option<Order> {
     if is_stop(&said) {
         return Some(Order::Stop { then: None });
     }
+    if let Some(feeling) = feeling(&said) {
+        return Some(Order::Enjoy(feeling));
+    }
     // "Stop, open the other one" is about Dex. "Stop the music" is not.
     let first = said.iter().position(|word| word.ends).map_or(0, |last| last + 1);
     let then = said.get(first).map(|word| text[word.at.start..].trim());
@@ -110,6 +152,36 @@ pub fn order(text: &str) -> Option<Order> {
         return Some(Order::Stop { then: then.map(str::to_owned) });
     }
     Some(Order::Task(text.trim().to_owned()))
+}
+
+/// Returns whether `text` is nothing but kind words.
+#[must_use]
+pub fn is_kind(text: &str) -> bool {
+    feeling(&words(text)).is_some()
+}
+
+/// Returns what kind words do to Dex, or `None` if anything else is said with them. The last of
+/// several counts: "cool, thanks".
+fn feeling(words: &[Word]) -> Option<Feeling> {
+    let mut rest = words;
+    let mut found = None;
+    while !rest.is_empty() {
+        let kind = (1..=rest.len().min(3)).rev().find_map(|length| {
+            let said = joined(&rest[..length]);
+            let (_, feeling) = KIND.iter().find(|(own, _)| own.contains(&said.as_str()))?;
+            Some((length, *feeling))
+        });
+        let length = match kind {
+            Some((length, feeling)) => {
+                found = Some(feeling);
+                length
+            }
+            None if WARMTH.contains(&rest[0].text.as_str()) => 1,
+            None => return None,
+        };
+        rest = &rest[length..];
+    }
+    found
 }
 
 /// Returns whether `text` goes on with the request before it, such as "and then close it".
@@ -126,6 +198,39 @@ pub fn is_about_window(text: &str) -> bool {
         let word = word.text.as_str();
         WINDOWS.contains(&word) || word.strip_suffix('s').is_some_and(|one| WINDOWS.contains(&one))
     })
+}
+
+/// Returns whether a request is likely to be about what is on the screen.
+///
+/// The model can still ask to see it, so a mistake costs one more step or one picture too many.
+#[must_use]
+pub fn needs_screen(text: &str) -> bool {
+    /// Requests that begin somewhere else, whatever is on the screen.
+    const ELSEWHERE: [&str; 9] =
+        ["open", "launch", "start", "search", "google", "look up", "go to", "play", "find out"];
+    const QUESTIONS: [&str; 14] = [
+        "what is", "whats", "what are", "what was", "who", "when", "why", "how many", "how much",
+        "how old", "how tall", "how far", "how long", "how full",
+    ];
+    /// Words that point at something, which can only be there.
+    const POINTERS: [&str; 34] = [
+        "this", "that", "these", "those", "it", "its", "here", "there", "them", "screen", "window",
+        "windows", "tab", "tabs", "button", "link", "selected", "first", "second", "third", "last",
+        "next", "previous", "top", "bottom", "left", "right", "above", "below", "current", "other",
+        "same", "again", "visible",
+    ];
+    /// These do in a question.
+    const ASKED: [&str; 6] = ["i", "show", "shows", "see", "now", "open"];
+
+    let text = joined(&words(without_name(text)));
+    let text = crate::instant::without_courtesy(&text);
+    let begins = |list: &[&str]| {
+        let mut rest = list.iter().filter_map(|words| text.strip_prefix(words));
+        rest.any(|rest| rest.is_empty() || rest.starts_with(' '))
+    };
+    let has = |list: &[&str]| text.split(' ').any(|word| list.contains(&word));
+    let is_question = begins(&QUESTIONS);
+    !(begins(&ELSEWHERE) || (is_question && !has(&ASKED))) || has(&POINTERS)
 }
 
 /// Returns whether both consist of the same words.
@@ -252,6 +357,35 @@ mod tests {
     }
 
     #[test]
+    fn knows_what_can_only_be_done_with_the_screen() {
+        for text in [
+            "Click on Save",
+            "Open the second link",
+            "Hey Dex, what's this?",
+            "What does the Calculator show now?",
+            "What is open right now?",
+            "Reply to Anna",
+            "How do I export a PDF?",
+            "Where is the menu?",
+            "Play the next song",
+            "Write into it: Dex was here",
+            "",
+        ] {
+            assert!(needs_screen(text), "{text}");
+        }
+        for text in [
+            "Open Wikipedia's page about Mount Everest",
+            "Can you please open System Settings and show the Displays page?",
+            "Dex, search Amazon for a red lamp",
+            "What is the capital of France?",
+            "What's the capital of France?",
+            "How full is my disk?",
+        ] {
+            assert!(!needs_screen(text), "{text}");
+        }
+    }
+
+    #[test]
     fn only_a_name_at_the_beginning_is_left_out_of_a_text() {
         for (text, rest) in [
             ("Hey Dex, open Notes", "open Notes"),
@@ -324,8 +458,37 @@ mod tests {
     }
 
     #[test]
-    fn silence_and_thanks_ask_for_nothing() {
-        for text in ["", " ", "[BLANK_AUDIO]", "(upbeat music)", "*sighs*", "Thank you.", "you"] {
+    fn kind_words_are_enjoyed_and_not_worked_on() {
+        for (text, feeling) in [
+            ("Thank you.", Feeling::Thanked),
+            ("Thanks so much, Dex!", Feeling::Thanked),
+            ("Cool, thanks", Feeling::Thanked),
+            ("Cool.", Feeling::Praised),
+            ("That was great", Feeling::Praised),
+            ("You're the best", Feeling::Praised),
+            ("love you", Feeling::Loved),
+            ("Aw, I love you so much!", Feeling::Loved),
+        ] {
+            assert_eq!(order(text), Some(Order::Enjoy(feeling)), "{text}");
+        }
+        for text in [
+            "thank Anna for the flowers",
+            "cool it down",
+            "is that cool",
+            "thanks, now open Safari",
+            "play Love You",
+            "no thanks to Bob",
+            "write thank you",
+            "good night",
+        ] {
+            assert!(matches!(order(text), Some(Order::Task(_))), "{text}");
+        }
+        assert_eq!(order("really"), Some(Order::Task("really".into())), "no kind word at all");
+    }
+
+    #[test]
+    fn silence_asks_for_nothing() {
+        for text in ["", " ", "[BLANK_AUDIO]", "(upbeat music)", "*sighs*", "Bye.", "you"] {
             assert_eq!(order(text), None, "{text}");
         }
         assert!(matches!(order("yes"), Some(Order::Task(_))), "it can answer a question");

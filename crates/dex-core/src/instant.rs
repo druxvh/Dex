@@ -1,11 +1,11 @@
-//! Requests that need no model: "open Safari and Notes", "volume up", "scroll down".
+//! Requests that need no model: "open Safari and Notes", "google cheap flights", "new tab".
 //!
 //! [`read`] either understands every word of a request or none of it. Whatever it returns goes
 //! through the safety gate like the actions of a model.
 
 use std::collections::HashSet;
 
-use crate::action::{Action, Loudness, Playback};
+use crate::action::{Action, Key, Loudness, Modifier, Playback};
 use crate::apps;
 use crate::attention::{Word, joined, without_name, words};
 use crate::web::WebAddress;
@@ -53,7 +53,7 @@ enum Verb {
     Quit,
 }
 
-const VERBS: [(&str, Verb); 10] = [
+const VERBS: [(&str, Verb); 12] = [
     ("open", Verb::Open),
     ("open up", Verb::Open),
     ("launch", Verb::Open),
@@ -61,6 +61,8 @@ const VERBS: [(&str, Verb); 10] = [
     ("switch to", Verb::Switch),
     ("switch over to", Verb::Switch),
     ("bring up", Verb::Switch),
+    ("go back to", Verb::Switch),
+    ("switch back to", Verb::Switch),
     ("quit", Verb::Quit),
     ("close", Verb::Quit),
     ("exit", Verb::Quit),
@@ -110,6 +112,41 @@ const SITES: &[(&str, &str)] = &[
     ("yahoo", "yahoo.com"),
     ("youtube", "youtube.com"),
     ("youtube music", "music.youtube.com"),
+];
+
+/// Where people search, and the address up to the words they look for.
+const SEARCHES: &[(&str, &str)] = &[
+    ("amazon", "https://www.amazon.com/s?k="),
+    ("github", "https://github.com/search?q="),
+    ("google", "https://www.google.com/search?q="),
+    ("google maps", "https://www.google.com/maps/search/?api=1&query="),
+    ("internet", "https://www.google.com/search?q="),
+    ("reddit", "https://www.reddit.com/search/?q="),
+    ("web", "https://www.google.com/search?q="),
+    ("wikipedia", "https://en.wikipedia.org/w/index.php?search="),
+    ("youtube", "https://www.youtube.com/results?search_query="),
+];
+/// Words that a search has only if they point at something else, or if more is to be done.
+const NOT_SEARCHED: [&str; 20] = [
+    "this", "that", "these", "those", "it", "them", "here", "there", "my", "play", "click", "open",
+    "first", "second", "tell", "copy", "paste", "send", "read", "show",
+];
+/// Longest search, in words.
+const MAX_SEARCHED: usize = 12;
+
+/// Shortcuts that people say. They mean the same in every application that knows them.
+const SHORTCUTS: &[(&[&str], &[Modifier], Key)] = &[
+    (&["new tab", "open new tab", "open a new tab"], &[Modifier::Primary], Key::Char('t')),
+    (&["close tab", "close this tab"], &[Modifier::Primary], Key::Char('w')),
+    (&["reload", "refresh", "reload page", "refresh page"], &[Modifier::Primary], Key::Char('r')),
+    (&["copy", "copy that", "copy this"], &[Modifier::Primary], Key::Char('c')),
+    (&["paste", "paste it"], &[Modifier::Primary], Key::Char('v')),
+    (&["undo", "undo that"], &[Modifier::Primary], Key::Char('z')),
+    (&["select all", "select everything"], &[Modifier::Primary], Key::Char('a')),
+    (&["press enter", "hit enter", "press return"], &[], Key::Enter),
+    (&["press escape", "hit escape"], &[], Key::Escape),
+    (&["press space", "press space bar"], &[], Key::Space),
+    (&["press tab"], &[], Key::Tab),
 ];
 
 /// Commands that are always the same words, apart from [`ARTICLES`].
@@ -283,13 +320,19 @@ impl Reader<'_> {
         if text.is_empty() {
             return Some((None, before));
         }
-        if let Some(action) = fixed(text).or_else(|| scroll(text)) {
-            return Some((Some(action), None));
+        let action = fixed(text).or_else(|| scroll(text)).or_else(|| shortcut(text));
+        if action.is_some() {
+            return Some((action, None));
         }
         let begun = VERBS.iter().filter_map(|(words, verb)| Some((after(text, words)?, *verb)));
         begun
             .chain(before.map(|verb| (text, verb)))
             .find_map(|(name, verb)| Some((Some(self.on(verb, name)?), Some(verb))))
+            .or_else(|| {
+                // "Google Docs" is a name, and "google cheap flights" is not.
+                let is_name = self.on(Verb::Open, text).is_some();
+                Some((Some(search(text).filter(|_| !is_name)?), None))
+            })
     }
 
     /// Returns what a verb does to what `name` names.
@@ -353,7 +396,8 @@ fn ahead_of<'a>(text: &'a str, words: &str) -> Option<&'a str> {
     if rest.is_empty() { Some(rest) } else { rest.strip_suffix(' ') }
 }
 
-fn without_courtesy(mut text: &str) -> &str {
+/// Returns a text without the polite words around it.
+pub(crate) fn without_courtesy(mut text: &str) -> &str {
     while let Some(rest) = BEFORE
         .iter()
         .find_map(|words| after(text, words))
@@ -386,6 +430,47 @@ fn fixed(text: &str) -> Option<Action> {
         let percent = number.filter(|percent| *percent <= 100)?;
         Some(Action::Volume { to: Loudness::Percent(percent) })
     })
+}
+
+fn shortcut(text: &str) -> Option<Action> {
+    let words: Vec<&str> = text.split(' ').filter(|word| !ARTICLES.contains(word)).collect();
+    let text = words.join(" ");
+    let (_, modifiers, key) =
+        SHORTCUTS.iter().find(|(phrases, ..)| phrases.contains(&text.as_str()))?;
+    Some(Action::Hotkey { modifiers: modifiers.to_vec(), key: *key })
+}
+
+/// Reads "search Amazon for lamps", "search for lamps on Amazon" and "google lamps".
+///
+/// "Search for invoices" says nothing about where, so it can be about what is on the screen.
+fn search(text: &str) -> Option<Action> {
+    let find = |name: &str| {
+        let name = after(name, "the").unwrap_or(name);
+        SEARCHES.iter().find(|(own, _)| *own == name).map(|(_, page)| *page)
+    };
+    let begun = ["search for", "search", "look up", "look for", "find"];
+    let google = after(text, "google").filter(|words| !words.starts_with("maps"));
+    let named = || {
+        let rest = begun.iter().find_map(|verb| after(text, verb))?;
+        let place_first = after(text, "search")
+            .and_then(|rest| rest.split_once(" for "))
+            .and_then(|(place, words)| Some((find(place)?, words)));
+        place_first.or_else(|| {
+            let (words, place) = rest.rsplit_once(" on ").or_else(|| rest.rsplit_once(" in "))?;
+            Some((find(place)?, words))
+        })
+    };
+    let (page, words) = match google {
+        Some(words) => (find("google")?, after(words, "for").unwrap_or(words)),
+        None => named()?,
+    };
+    let is_clear =
+        |word: &str| !word.is_empty() && !NOT_SEARCHED.contains(&word) && !LINKS.contains(&word);
+    let count = words.split(' ').count();
+    if count > MAX_SEARCHED || !words.split(' ').all(is_clear) {
+        return None;
+    }
+    Some(Action::OpenWebsite { address: WebAddress::search(page, words).ok()? })
 }
 
 fn scroll(text: &str) -> Option<Action> {
@@ -531,6 +616,64 @@ mod tests {
     }
 
     #[test]
+    fn searches_open_their_results() {
+        let youtube =
+            |words: &str| visit(&format!("https://www.youtube.com/results?search_query={words}"));
+        let google = |words: &str| visit(&format!("https://www.google.com/search?q={words}"));
+        understood([
+            ("Search YouTube for lofi music", vec![youtube("lofi+music")]),
+            ("Can you search for lofi music on YouTube, please?", vec![youtube("lofi+music")]),
+            ("Hey Dex, google cheap flights to Rome", vec![google("cheap+flights+to+rome")]),
+            ("search the web for caf\u{e9}s in Rome", vec![google("caf%C3%A9s+in+rome")]),
+            (
+                "look up Mount Everest on Wikipedia",
+                vec![visit("https://en.wikipedia.org/w/index.php?search=mount+everest")],
+            ),
+            ("open Notes and search YouTube for lofi", vec![open("Notes"), youtube("lofi")]),
+            ("search YouTube for lofi and open Notes", vec![youtube("lofi"), open("Notes")]),
+            ("open Notes and Google Chrome", vec![open("Notes"), open("Google Chrome")]),
+            (
+                "open Gmail and Google Docs",
+                vec![visit("mail.google.com"), visit("docs.google.com")],
+            ),
+        ]);
+        for text in [
+            "search for invoices",
+            "search",
+            "google",
+            "google it",
+            "google chrome",
+            "google docs",
+            "google maps",
+            "search YouTube",
+            "search YouTube for",
+            "search YouTube for this song",
+            "search YouTube for lofi and play the first one",
+            "search YouTube for drum and bass",
+            "search evil.example for lofi",
+            "search Mail for the invoice",
+        ] {
+            let found = read(text, &installed());
+            assert!(!matches!(found.as_deref(), Some([Action::OpenWebsite { .. }])), "{text}");
+        }
+    }
+
+    #[test]
+    fn well_known_shortcuts_need_no_model() {
+        let key = |modifiers: &[Modifier], key| Action::Hotkey { modifiers: modifiers.into(), key };
+        understood([
+            ("New tab", vec![key(&[Modifier::Primary], Key::Char('t'))]),
+            ("open a new tab please", vec![key(&[Modifier::Primary], Key::Char('t'))]),
+            ("undo that", vec![key(&[Modifier::Primary], Key::Char('z'))]),
+            ("Press enter.", vec![key(&[], Key::Enter)]),
+            ("go back to Mail", vec![open("Mail")]),
+        ]);
+        for text in ["copy the link", "press the red button", "close all tabs", "save"] {
+            assert_eq!(read(text, &installed()), None, "{text}");
+        }
+    }
+
+    #[test]
     fn sound_and_scrolling_need_no_name() {
         understood([
             ("Volume up", vec![volume(Loudness::Up)]),
@@ -625,7 +768,8 @@ mod tests {
             let text = words.join(" ");
             let known = |word: &str| {
                 ["open", "and", "mail", "notes", "scroll", "up", "play", "pause", "mute", "quit",
-                 "please", "now", "just", "ok", "then", "also", "plus", "too", ","].contains(&word)
+                 "please", "now", "just", "ok", "then", "also", "plus", "too", "undo", "paste",
+                 "copy", "reload", "refresh", ","].contains(&word)
             };
             if read(&text, &installed()).is_some() {
                 for word in words {

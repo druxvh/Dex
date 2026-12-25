@@ -5,6 +5,7 @@ import type { Appearance } from "./Appearance";
 import type { Caption } from "./Caption";
 import type { Cue } from "./Cue";
 import type { DisplayId } from "./DisplayId";
+import type { Feeling } from "./Feeling";
 
 /**
  * Something that happened, for any loop or window that cares.
@@ -49,7 +50,11 @@ open: boolean, } | { "type": "queue",
 /**
  * What the user asked for, the next one first.
  */
-tasks: Array<string>, } | { "type": "barge_in" } | { "type": "killed" } | { "type": "appearance" } & Appearance | { "type": "problem", 
+tasks: Array<string>, } | { "type": "feeling", 
+/**
+ * What it does to Dex.
+ */
+feeling: Feeling, } | { "type": "barge_in" } | { "type": "killed" } | { "type": "appearance" } & Appearance | { "type": "problem", 
 /**
  * What happened and what to do about it.
  */

@@ -17,4 +17,5 @@ pub mod media;
 pub mod safety;
 pub mod sentences;
 pub mod settings;
+pub mod sums;
 pub mod web;

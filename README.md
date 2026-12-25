@@ -41,8 +41,11 @@ The app is then in `target/release/bundle/macos`.
 ## Just say its name
 
 "Hey Dex, open Safari and play some music." Dex rests until it hears its name, and ignores music and
-other people until then. Right after it has done something, you can go on without the name. Ask for
+other people until then. When it asks you something, you can answer without the name. Ask for
 several things in a row, and it does one after the other. "Dex, stop" stops it.
+
+It perks up when you call it. Say "thanks", "cool" or "love you" and see what happens. That costs no
+tokens.
 
 If you'd rather have it react to every word, choose **Always** in **Settings → Voice**.
 

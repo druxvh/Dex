@@ -113,6 +113,18 @@ pub enum Cue {
     Rest,
 }
 
+/// A kind word for Dex, which shows in its face. It asks for nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Feeling {
+    /// "Thank you."
+    Thanked,
+    /// "Cool", "good job".
+    Praised,
+    /// "Love you."
+    Loved,
+}
+
 /// Something that happened, for any loop or window that cares.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -168,6 +180,11 @@ pub enum Event {
     Queue {
         /// What the user asked for, the next one first.
         tasks: Vec<String>,
+    },
+    /// The user said something kind.
+    Feeling {
+        /// What it does to Dex.
+        feeling: Feeling,
     },
     /// The user started speaking over the agent.
     BargeIn,
@@ -323,6 +340,11 @@ pub enum AgentMessage {
     Queue {
         /// What the user asked for, the next one first.
         tasks: Vec<String>,
+    },
+    /// The user said something kind, and nothing else.
+    Feeling {
+        /// What it does to Dex.
+        feeling: Feeling,
     },
     /// The user said to stop. The agent has dropped everything, and so must the desktop.
     Stop {

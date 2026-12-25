@@ -60,6 +60,7 @@ impl Claude {
             messages.push(MessageParam::assistant(exchange.agent.as_str()));
         }
         let mut content = show(seen);
+        content.extend(seen.surroundings().map(ContentBlockParam::text));
         content.push(ContentBlockParam::text(user));
         messages.push(MessageParam::user(content));
 
@@ -134,12 +135,9 @@ impl Turn {
         }
         let calls = reply
             .tool_uses()
-            .map(|call| ToolCall {
-                id: call.id.clone(),
-                actions: call
-                    .parse_input::<serde_json::Value>()
-                    .map_err(|error| error.to_string())
-                    .and_then(|input| tools::to_actions(&call.name, input, &self.view)),
+            .map(|call| {
+                let input = call.parse_input().map_err(|error| error.to_string());
+                ToolCall::new(call.id.clone(), &call.name, input, &self.view)
             })
             .collect();
         // The API rejects empty text in a request.
@@ -161,6 +159,8 @@ impl Turn {
                     .into()
             })
             .collect();
+        // The old screens stay. These models reject a conversation that was changed, and what
+        // they have read before costs a tenth.
         if let Some(seen) = seen {
             self.view = seen.view(Units::Pixels);
             content.extend(show(seen));

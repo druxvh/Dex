@@ -33,6 +33,10 @@ const POSES: Record<Mood, Pose> = {
   waking: pose(eye(1), 0.6, null),
   happy: pose(eye(1), 0.85, null),
   startled: pose(eye(1.32, 1.2), 1, null),
+  called: pose(eye(1.3, 1.14), 1, null),
+  thanked: pose(eye(1), 0.95, null),
+  praised: pose(eye(1), 0.5, null),
+  loved: pose(eye(1), 1, null),
   focused: pose(eye(0.5, 1.18), 0.8, { x: 1.4, y: 0.6, rest: [0.25, 0.5] }),
   pointing: pose(eye(1.06, 1.04), 0.65, { x: 4, y: 1.6, rest: [1.2, 2.6] }),
   // One eye wider than the other: a raised eyebrow.
@@ -52,6 +56,10 @@ const BODY: Partial<Record<Mood, [Record<string, number[]>, number, "once" | "lo
   waking: [{ y: [3, 2, -2.5, 0], rotate: [0, -4, 4, 0] }, 1, "once"],
   happy: [{ y: [0, -4, 0, -2.5, 0], rotate: [0, -4, 0, 4, 0] }, 0.9, "once"],
   startled: [{ y: [0, -5, 0] }, 0.34, "once"],
+  called: [{ y: [0, 2, -5, 0], scale: [1, 0.92, 1.12, 1] }, 0.5, "once"], // crouches and jumps
+  thanked: [{ y: [0, 5, 5, -2, 0], scale: [1, 0.94, 0.94, 1.03, 1] }, 1.2, "once"], // a bow
+  praised: [{ rotate: [0, 0, -7, -7, 5, 5, 0] }, 2.1, "once"],
+  loved: [{ scale: [1, 1.16, 1, 1.16, 1, 1.1, 1] }, 1.8, "once"], // a heartbeat
   worried: [{ x: [0, -3, 3, -2, 2, 0] }, 0.5, "once"],
   asking: [{ rotate: [0, 9, 7, 7, 0] }, 2.6, "once"],
 };
@@ -59,7 +67,28 @@ const REST = { x: 0, y: 0, rotate: 0, scale: 1 };
 const SETTLE = { type: "spring", stiffness: 300, damping: 20 } as const;
 
 /** Moods in which the eyes are shut, or too excited to blink. */
-const UNBLINKING: Mood[] = ["asleep", "waking", "happy", "startled"];
+const UNBLINKING: Mood[] = [
+  "asleep",
+  "waking",
+  "happy",
+  "startled",
+  "called",
+  "thanked",
+  "praised",
+  "loved",
+];
+
+/** What some moods have in place of the eyes. */
+const FACE: Partial<Record<Mood, "smile" | "heart" | "shades">> = {
+  happy: "smile",
+  thanked: "smile",
+  loved: "heart",
+  praised: "shades",
+};
+
+/** In a box of 20 by 18. */
+export const HEART =
+  "M10 17.500C4 13 .8 9.800.8 5.800.8 3 3 1 5.500 1 7.400 1 9 2 10 3.700 11 2 12.600 1 14.500 1 17 1 19.200 3 19.200 5.800c0 4-3.200 7.200-9.200 11.700z";
 
 type Props = {
   mood: Mood;
@@ -138,10 +167,18 @@ export function Eyes({ mood, shape, scale, toward }: Props) {
   useEffect(() => {
     const { left, right, glow } = POSES[mood];
     const settle = still ? { duration: 0 } : SETTLE;
-    const smiling = mood === "happy";
+    const face = FACE[mood];
     const swap = { duration: still ? 0 : 0.14 };
-    animate(".eye-lid", { opacity: smiling ? 0 : 1 }, swap);
-    animate(".eye-smile", { opacity: smiling ? 1 : 0, scale: smiling ? 1 : 0.7 }, swap);
+    animate(".eye-lid", { opacity: face ? 0 : 1 }, swap);
+    for (const part of ["smile", "heart"]) {
+      const shown = face === part;
+      animate(`.eye-${part}`, { opacity: shown ? 1 : 0, scale: shown ? 1 : 0.6 }, swap);
+    }
+    // The glasses drop in from above, and go up again.
+    const worn = face === "shades";
+    const drop = worn && !still ? ({ type: "spring", stiffness: 420, damping: 17 } as const) : swap;
+    animate(".eye-shades", { y: worn ? 0 : -18 * scale }, drop);
+    animate(".eye-shades", { opacity: worn ? 1 : 0 }, swap);
     animate(".eye-glow", { opacity: glow, scale: 1 }, { duration: still ? 0 : 0.4 });
     if (mood === "waking" && !still) {
       const opening = { scaleY: [0.08, 0.3, 0.1, 1.28, 1], scaleX: [1.3, 1.1, 1.25, 0.95, 1] };
@@ -184,14 +221,21 @@ export function Eyes({ mood, shape, scale, toward }: Props) {
       aria-hidden="true"
     >
       <div className="eye-body">
-        <div className="eye-gaze flex gap-3.5">
+        <div className="eye-gaze relative flex gap-3.5">
           {["left", "right"].map((side) => (
             <span key={side} className={`eye eye-${side}`} data-shape={shape}>
               <span className="eye-glow" />
               <span className="eye-lid" />
               <span className="eye-smile" />
+              <svg viewBox="0 0 20 18" className="eye-heart" aria-hidden="true">
+                <path d={HEART} />
+              </svg>
             </span>
           ))}
+          <svg viewBox="0 0 52 18" className="eye-shades" aria-hidden="true">
+            <path d="M1 1h50v3.5h-1.6C49 12.5 45.6 17 39 17c-6.400 0-10-4-10.700-10.500h-4.600C23 13 19.400 17 13 17 6.400 17 3 12.500 2.600 4.500H1z" />
+            <path d="M8 13 14.500 5M34 13 40.500 5" className="eye-glint" />
+          </svg>
         </div>
       </div>
     </div>

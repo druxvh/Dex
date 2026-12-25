@@ -9,7 +9,7 @@ use std::fmt;
 use std::time::Duration;
 
 use dex_core::attention::{self, Order};
-use dex_core::event::Attention;
+use dex_core::event::{Attention, Feeling};
 use dex_core::kill::Generation;
 use dex_core::media::{MIC_SAMPLE_RATE, SPEECH_PAUSE};
 use futures_util::future::BoxFuture;
@@ -86,6 +86,8 @@ struct Utterance {
     ended: bool,
     /// How it is known that it is meant for Dex.
     call: Call,
+    /// Dex has asked something, so "great" can be a yes.
+    answers: bool,
     /// Up to where it has been looked at, and what was said to Dex there.
     seen: usize,
     said: String,
@@ -112,6 +114,7 @@ impl Utterance {
             dropped: 0,
             ended: false,
             call,
+            answers: false,
             seen: 0,
             said: String::new(),
             changed: 0,
@@ -168,6 +171,8 @@ pub(crate) struct Listener<H> {
     invited: Option<Instant>,
     /// Until when "and then …" belongs to the last request.
     continues: Option<Instant>,
+    /// Until when kind words need no name, because Dex has just done something.
+    thanked: Option<Instant>,
     /// When someone last spoke to someone else. That can be a singer.
     company: Option<Instant>,
     /// The user already knows that speech recognition does not work.
@@ -188,6 +193,7 @@ impl<H> Listener<H> {
             look: None,
             invited: None,
             continues: None,
+            thanked: None,
             company: None,
             complained: false,
         }
@@ -201,7 +207,13 @@ impl<H> Listener<H> {
         let has_company = self.company.is_some_and(|last| now < last + COMPANY);
         let is_expected = is_invited || (attention == Attention::FollowUp && !has_company);
         let call = if is_expected { Call::Expected } else { Call::No };
-        self.utterances.push_back(Utterance::new(generation, call));
+        let answers = is_expected && !is_invited;
+        self.utterances.push_back(Utterance { answers, ..Utterance::new(generation, call) });
+    }
+
+    /// Dex has done something, so the next kind words are probably for it.
+    pub(crate) fn expect_thanks(&mut self) {
+        self.thanked = Some(Instant::now() + INVITATION);
     }
 
     /// They said this.
@@ -330,7 +342,8 @@ impl<H: Hear> Listener<H> {
         let quiet = first.seen - first.changed;
         let is_complete = first.call == Call::Named
             && quiet >= COMPLETE
-            && attention::order(&first.said).is_some();
+            // After kind words there is often more.
+            && matches!(attention::order(&first.said), Some(Order::Task(_) | Order::Stop { .. }));
         let is_too_long = first.length() - first.dropped >= LONGEST;
         let is_nothing = quiet >= LONGEST / 2;
         if is_complete || is_too_long || is_nothing {
@@ -360,7 +373,14 @@ impl<H: Hear> Listener<H> {
         let Some(first) = self.utterances.pop_front() else { return Noticed::Nothing };
         let continues = self.continues.is_some_and(|until| first.began < until)
             && attention::continues(&first.said);
+        let is_thanked = self.thanked.is_some_and(|until| first.began < until);
         match (first.call, attention::order(&first.said)) {
+            (Call::Expected, Some(Order::Enjoy(Feeling::Praised))) if first.answers => {
+                Noticed::Asked(Order::Task(first.said), first.generation)
+            }
+            (Call::No, Some(order @ Order::Enjoy(_))) if is_thanked => {
+                Noticed::Asked(order, first.generation)
+            }
             (Call::Named | Call::Expected, Some(order)) => {
                 self.invited = None;
                 self.continues = Some(Instant::now() + CONTINUATION);
@@ -408,7 +428,9 @@ async fn look<H: Hear>(
     let heard = ears.transcribe(samples, Some(HINT)).await?;
     let Some(rest) = attention::addressed(&heard, from_start) else {
         return Ok(match call {
-            Call::No if attention::continues(&heard) => (Some(heard), false),
+            Call::No if attention::continues(&heard) || attention::is_kind(&heard) => {
+                (Some(heard), false)
+            }
             Call::No => (None, false),
             Call::Expected | Call::Named => (Some(heard), false),
         });
@@ -439,9 +461,9 @@ mod tests {
     use super::*;
 
     /// What the microphone can pick up in these tests. A word takes a third of a second.
-    const WORDS: [&str; 21] = [
+    const WORDS: [&str; 22] = [
         "", "hey", "dex", "open", "mail", "stop", "the", "music", "and", "then", "maps", "love",
-        "me", "tender", "what", "is", "that", "no", "close", "it", "(music)",
+        "me", "tender", "what", "is", "that", "no", "close", "it", "(music)", "cool",
     ];
     const WORD: usize = SECOND / 3;
     const MUSIC: i16 = 20;
@@ -507,6 +529,7 @@ mod tests {
                     Noticed::Speaking(text) => format!("... {text}"),
                     Noticed::Asked(Order::Task(task), _) => format!("do {task}"),
                     Noticed::Asked(Order::Stop { .. }, _) => "stop".into(),
+                    Noticed::Asked(Order::Enjoy(feeling), _) => format!("enjoy {feeling:?}"),
                     Noticed::Nothing => continue,
                     Noticed::Failed(_) => "failed".into(),
                 });
@@ -540,6 +563,24 @@ mod tests {
             let noticed = std::mem::take(&mut self.noticed);
             noticed.into_iter().filter(|what| !what.starts_with("...")).collect()
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn kind_words_need_the_name_or_something_to_be_kind_about() {
+        let mut room = Room::new(FakeEars::default());
+        room.say(Attention::Name, "cool", false).await;
+        assert_eq!(room.orders(), [""; 0], "somebody else was meant");
+        room.say(Attention::Name, "hey dex cool", false).await;
+        assert_eq!(room.orders(), ["enjoy Praised"]);
+        room.listener.expect_thanks();
+        room.say(Attention::Name, "cool", false).await;
+        assert_eq!(room.orders(), ["enjoy Praised"]);
+        tokio::time::sleep(INVITATION + COMPANY).await;
+        room.say(Attention::Name, "cool", false).await;
+        assert_eq!(room.orders(), [""; 0], "that was too long ago");
+        tokio::time::sleep(COMPANY).await;
+        room.say(Attention::FollowUp, "cool", false).await;
+        assert_eq!(room.orders(), ["do cool"], "Dex asked, and this is a yes");
     }
 
     #[tokio::test(start_paused = true)]
