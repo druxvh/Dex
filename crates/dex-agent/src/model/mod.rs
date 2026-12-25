@@ -21,10 +21,11 @@ use dex_core::settings::{ModelChoice, Provider};
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use secrecy::SecretString;
+use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::ServiceError;
 use crate::tools::View;
+use crate::{ServiceError, tools};
 
 /// Sharp enough to read small text, a fraction of the size of a PNG.
 const JPEG_QUALITY: u8 = 82;
@@ -44,8 +45,9 @@ or how, point at it and explain instead.
 
 Every reply costs time and money, so take the shortest way. open_website goes straight to a page, \
 and most searches have an address. Use shortcuts you are sure of. Call all actions you already know \
-in one reply, in order. Numbers and positions refer to the latest list and screenshot, which you \
-get anew after each reply. Earlier ones may be gone, so note what you need from them later. Do not \
+in one reply, in order. If the last one is sure to work, such as opening or typing something, end \
+that reply with finish, and with that the request. Otherwise you get a new screenshot. Numbers and positions refer to the latest list and screenshot. \
+Earlier ones may be gone, so note what you need from them later. Do not \
 guess what something you have just opened looks like: end the reply there and look. Before you say \
 that something is done, check that the screen shows it. If an action changed nothing, do not repeat \
 it: try another way, and after two that failed say what is in the way.
@@ -78,6 +80,8 @@ pub struct Observation {
     pub similar: Vec<String>,
     /// The user lets Dex run commands.
     pub commands: bool,
+    /// The screen can be seen, but the model has to ask for it.
+    pub held_back: bool,
 }
 
 /// What a model measures positions on a screenshot in.
@@ -90,6 +94,11 @@ enum Units {
 }
 
 impl Observation {
+    /// Leaves the screen out, for a request that is probably not about it.
+    pub fn hold_back(&mut self) {
+        self.held_back = self.screen.take().is_some();
+    }
+
     /// Returns the size of the screenshot in the given units.
     fn size(&self, units: Units) -> (u32, u32) {
         // Without a screenshot every position is rejected, because nothing is inside 0x0.
@@ -109,11 +118,10 @@ impl Observation {
 
     fn describe(&self, units: Units) -> String {
         let (width, height) = self.size(units);
-        if width == 0 {
-            return "The screen is not visible right now.".to_owned();
-        }
         let context = &self.context;
         let mut text = match units {
+            _ if self.held_back => format!("Call {} if you need to see the screen.", tools::LOOK),
+            _ if width == 0 => return "The screen is not visible right now.".to_owned(),
             Units::Pixels => format!("Screenshot: {width}x{height} pixels."),
             Units::Thousandths => {
                 format!(
@@ -128,7 +136,7 @@ impl Observation {
         if let Some(window) = &context.window {
             let _ = write!(text, " Window: {window}.");
         }
-        if !context.controls.is_empty() {
+        if !self.held_back && !context.controls.is_empty() {
             text.push_str("\nControls:");
             for (number, control) in (1..).zip(&context.controls) {
                 let _ = write!(text, "\n{number}.");
@@ -205,6 +213,33 @@ pub struct ToolCall {
     pub id: String,
     /// What has to be done for it, in order, or an explanation of what is wrong with the call.
     pub actions: Result<Vec<Action>, String>,
+    /// What the model wants after it.
+    pub next: Next,
+}
+
+impl ToolCall {
+    /// Reads a call. `input` is what the model wrote, or an explanation of why it is not JSON.
+    fn new(id: String, name: &str, input: Result<Value, String>, view: &View) -> Self {
+        let actions = input.and_then(|input| tools::to_actions(name, input, view));
+        let next = match name {
+            tools::LOOK => Next::Look,
+            tools::FINISH => Next::Finish,
+            _ => Next::Continue,
+        };
+        Self { id, actions, next }
+    }
+}
+
+/// What a model wants after a [`ToolCall`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Next {
+    /// Another step, and the screen if this can have changed it.
+    #[default]
+    Continue,
+    /// The screen, whether it has changed or not.
+    Look,
+    /// Nothing. The request is done, if everything before it worked.
+    Finish,
 }
 
 /// What became of a [`ToolCall`].
@@ -311,7 +346,6 @@ mod tests {
     use dex_core::geometry::Point;
 
     use super::*;
-    use crate::tools;
 
     fn control(role: &str, label: &str, x: f64) -> Control {
         Control { role: role.into(), label: label.into(), center: Point::new(x, 0.2).unwrap() }
@@ -354,6 +388,7 @@ mod tests {
             },
             similar: vec!["Photoshop".into()],
             commands: false,
+            held_back: false,
         };
         let text = seen.describe(Units::Pixels);
         assert!(text.contains("101x51") && text.contains("Application: Notes"), "{text}");
@@ -371,6 +406,14 @@ mod tests {
         }
         assert_eq!(Observation::default().surroundings(), None);
         assert_eq!(blind.view(Units::Pixels).controls, [], "it was not shown the numbers");
+        let mut held_back = seen.clone();
+        held_back.hold_back();
+        let text = held_back.describe(Units::Pixels);
+        assert_eq!(text, "Call look if you need to see the screen. Application: Notes.");
+        assert_eq!((held_back.jpeg(), held_back.view(Units::Pixels).controls), (None, vec![]));
+        let mut unseen = blind;
+        unseen.hold_back();
+        assert!(!unseen.held_back, "there is nothing to ask for");
         let jpeg = seen.jpeg().unwrap();
         assert_eq!(jpeg[..2], [0xFF, 0xD8], "starts with the JPEG marker");
     }

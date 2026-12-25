@@ -135,12 +135,9 @@ impl Turn {
         }
         let calls = reply
             .tool_uses()
-            .map(|call| ToolCall {
-                id: call.id.clone(),
-                actions: call
-                    .parse_input::<serde_json::Value>()
-                    .map_err(|error| error.to_string())
-                    .and_then(|input| tools::to_actions(&call.name, input, &self.view)),
+            .map(|call| {
+                let input = call.parse_input().map_err(|error| error.to_string());
+                ToolCall::new(call.id.clone(), &call.name, input, &self.view)
             })
             .collect();
         // The API rejects empty text in a request.

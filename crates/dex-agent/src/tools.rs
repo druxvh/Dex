@@ -14,6 +14,14 @@ use schemars::generate::SchemaSettings;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+/// Ends a request. What it means is up to the turn loop.
+pub(crate) const FINISH: &str = "finish";
+/// Asks for the screen. The same goes for this one.
+pub(crate) const LOOK: &str = "look";
+
+/// Most controls that one call clicks. Longer lists are a model that repeats itself.
+const MAX_CLICKS: usize = 40;
+
 /// What the model was shown last, which its numbers and positions refer to.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct View {
@@ -64,6 +72,12 @@ struct ClickControl {
     button: MouseButton,
     #[serde(default)]
     double: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ClickControls {
+    /// Their names in the latest list, in the order to click them
+    names: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -153,6 +167,11 @@ pub(crate) fn definitions(commands: bool) -> Vec<Definition> {
             "click_control",
             "Click a control from the latest list. It always hits.",
         ),
+        define::<ClickControls>(
+            "click_controls",
+            "Click several controls in a row, such as the keys of a calculator. Only if they all \
+             stay where they are.",
+        ),
         define::<Click>("click", "Click at a position, only for what is not in the list."),
         define::<TypeText>(
             "type_text",
@@ -166,6 +185,8 @@ pub(crate) fn definitions(commands: bool) -> Vec<Definition> {
         ),
         define::<Nothing>("clear_highlights", "Remove all highlights."),
         define::<Note>("note", "Keep something from the screen for later steps."),
+        define::<Nothing>(LOOK, "See the screen, if you were not shown it."),
+        define::<Nothing>(FINISH, "End the request, after its last action."),
     ];
     if commands {
         tools.push(define::<RunCommand>("run_command", RUN_COMMAND));
@@ -215,6 +236,21 @@ pub(crate) fn to_actions(name: &str, input: Value, view: &View) -> Result<Vec<Ac
         let Note { text } = serde_json::from_value(input).map_err(|error| invalid(&error))?;
         return if text.is_empty() { Err("there is no text".into()) } else { Ok(Vec::new()) };
     }
+    if name == LOOK || name == FINISH {
+        return Ok(Vec::new());
+    }
+    if name == "click_controls" {
+        let ClickControls { names } =
+            serde_json::from_value(input).map_err(|error| invalid(&error))?;
+        if names.is_empty() || names.len() > MAX_CLICKS {
+            return Err(format!("name between 1 and {MAX_CLICKS} controls"));
+        }
+        // All of them are looked up before the first is clicked, so a mistake changes nothing.
+        return names
+            .iter()
+            .map(|name| click_on(only(name, view)?, MouseButton::Left, false, view))
+            .collect();
+    }
     if name == "type_text" {
         let TypeText { text, control, replace, enter } =
             serde_json::from_value(input).map_err(|error| invalid(&error))?;
@@ -248,20 +284,38 @@ fn invalid(error: &serde_json::Error) -> String {
 /// Small models mix up the numbers in the list, most of all if the names are numbers too, like
 /// those of a calculator. They rarely get the name wrong.
 fn named(name: &str, number: u32, view: &View) -> Result<u32, String> {
-    let name = name.trim();
-    let is_it = |control: &Control| control.label.trim().eq_ignore_ascii_case(name);
-    let listed = (1..).zip(&view.controls);
-    let Some((_, chosen)) = listed.clone().find(|(own, _)| *own == number) else {
+    let Some((_, chosen)) = (1..).zip(&view.controls).find(|(own, _)| *own == number) else {
         return Ok(number); // `click_on` explains what is wrong with it
     };
-    if name.is_empty() || chosen.label.is_empty() || is_it(chosen) {
+    if name.trim().is_empty() || chosen.label.is_empty() || is_called(chosen, name) {
         return Ok(number);
     }
-    let mut same = listed.filter(|(_, control)| is_it(control)).map(|(own, _)| own);
-    match (same.next(), same.next()) {
-        (Some(only), None) => Ok(only),
-        _ => Err(format!("control {number} is \u{201c}{}\u{201d}, not that", chosen.label)),
+    only(name, view)
+        .map_err(|_| format!("control {number} is \u{201c}{}\u{201d}, not that", chosen.label))
+}
+
+fn is_called(control: &Control, name: &str) -> bool {
+    control.label.trim().eq_ignore_ascii_case(name.trim())
+}
+
+/// Returns the number of the only control with a name.
+fn only(name: &str, view: &View) -> Result<u32, String> {
+    if view.size.0 == 0 {
+        return Err(unseen());
     }
+    let listed = (1..).zip(&view.controls);
+    let mut same = listed.filter(|(_, control)| is_called(control, name)).map(|(own, _)| own);
+    match (same.next(), same.next()) {
+        (Some(number), None) => Ok(number),
+        (None, _) => Err(format!("the latest list has no control \u{201c}{name}\u{201d}")),
+        (Some(_), Some(_)) => {
+            Err(format!("several controls are called \u{201c}{name}\u{201d}. Use click_control"))
+        }
+    }
+}
+
+fn unseen() -> String {
+    format!("you have not seen the screen yet. Call {LOOK} first")
 }
 
 /// Clicks in the middle of a control, and only if it is still there.
@@ -269,6 +323,7 @@ fn click_on(number: u32, button: MouseButton, double: bool, view: &View) -> Resu
     let index = usize::try_from(number).ok().and_then(|number| number.checked_sub(1));
     let Some(control) = index.and_then(|index| view.controls.get(index)) else {
         return Err(match view.controls.len() {
+            _ if view.size.0 == 0 => unseen(),
             0 => "there is no list of controls right now. Use click".to_owned(),
             count => {
                 format!("there is no control {number}. The latest list goes from 1 to {count}")
@@ -286,6 +341,9 @@ fn to_action(name: &str, input: Value, view: &View) -> Result<Action, String> {
     let frame = view.size;
     let outside = |error: OutOfBounds| {
         let _ = error;
+        if frame.0 == 0 {
+            return unseen();
+        }
         format!("that position is outside the screenshot, which is {}x{}", frame.0, frame.1)
     };
     let (width, height) = (f64::from(frame.0), f64::from(frame.1));
@@ -413,6 +471,46 @@ mod tests {
         for (name, number) in [("Add", 1), ("9", 2)] {
             let error = click(name, number).unwrap_err();
             assert!(error.contains(labels[number as usize - 1]), "{error}");
+        }
+    }
+
+    #[test]
+    fn several_controls_are_clicked_by_their_names() {
+        let control = |(index, label): (u32, &str)| Control {
+            role: "AXButton".into(),
+            label: label.into(),
+            center: Point::new(f64::from(index) / 10.0, 0.5).unwrap(),
+        };
+        let labels = ["4", "7", "Multiply", "Equals", "Copy", "Copy", ""];
+        let controls = (1..).zip(labels).map(control).collect();
+        let view = View { size: (1000, 500), controls };
+        let click = |names: &[&str]| to_actions("click_controls", json!({"names": names}), &view);
+
+        let clicked: Vec<String> = click(&["4", "7", "multiply", "4", "Equals"])
+            .unwrap()
+            .into_iter()
+            .map(|action| match action {
+                Action::Click { name, .. } => name.unwrap(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(clicked, ["4", "7", "Multiply", "4", "Equals"], "each is checked on its own");
+        // One mistake, and none of them is clicked.
+        assert!(click(&["4", "9"]).unwrap_err().contains("no control \u{201c}9"));
+        assert!(click(&["4", "Copy"]).unwrap_err().contains("click_control"));
+        assert!(click(&[]).is_err() && click(&["4"; MAX_CLICKS + 1]).is_err());
+    }
+
+    #[test]
+    fn whoever_has_not_seen_the_screen_is_told_to_look() {
+        for (tool, input) in [
+            ("click", json!({"x": 1, "y": 1})),
+            ("click_control", json!({"name": "Save", "control": 1})),
+            ("click_controls", json!({"names": ["Save"]})),
+            ("scroll", json!({"x": 1, "y": 1, "lines": 3})),
+        ] {
+            let error = to_actions(tool, input, &View::default()).unwrap_err();
+            assert!(error.contains("Call look"), "{tool}: {error}");
         }
     }
 

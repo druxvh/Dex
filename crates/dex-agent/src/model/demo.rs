@@ -6,7 +6,7 @@ use dex_core::action::Action;
 use dex_core::geometry::{Point, Rect};
 use tokio::sync::mpsc;
 
-use super::{Report, ToolCall};
+use super::{Next, Report, ToolCall};
 
 const WORD_PAUSE: Duration = Duration::from_millis(70);
 
@@ -32,11 +32,13 @@ impl Turn {
                 vec![ToolCall {
                     id: "demo".into(),
                     actions: Ok(vec![Action::Annotate { area, label: Some("Right here".into()) }]),
+                    next: Next::Continue,
                 }]
             }
             2 => {
                 speak(CLOSING, reports).await;
-                vec![ToolCall { id: "clear".into(), actions: Ok(vec![Action::ClearOverlay]) }]
+                let actions = Ok(vec![Action::ClearOverlay]);
+                vec![ToolCall { id: "clear".into(), actions, next: Next::Continue }]
             }
             _ => Vec::new(),
         }

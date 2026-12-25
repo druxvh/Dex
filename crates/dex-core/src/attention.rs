@@ -128,6 +128,39 @@ pub fn is_about_window(text: &str) -> bool {
     })
 }
 
+/// Returns whether a request is likely to be about what is on the screen.
+///
+/// The model can still ask to see it, so a mistake costs one more step or one picture too many.
+#[must_use]
+pub fn needs_screen(text: &str) -> bool {
+    /// Requests that begin somewhere else, whatever is on the screen.
+    const ELSEWHERE: [&str; 9] =
+        ["open", "launch", "start", "search", "google", "look up", "go to", "play", "find out"];
+    const QUESTIONS: [&str; 14] = [
+        "what is", "whats", "what are", "what was", "who", "when", "why", "how many", "how much",
+        "how old", "how tall", "how far", "how long", "how full",
+    ];
+    /// Words that point at something, which can only be there.
+    const POINTERS: [&str; 34] = [
+        "this", "that", "these", "those", "it", "its", "here", "there", "them", "screen", "window",
+        "windows", "tab", "tabs", "button", "link", "selected", "first", "second", "third", "last",
+        "next", "previous", "top", "bottom", "left", "right", "above", "below", "current", "other",
+        "same", "again", "visible",
+    ];
+    /// These do in a question.
+    const ASKED: [&str; 6] = ["i", "show", "shows", "see", "now", "open"];
+
+    let text = joined(&words(without_name(text)));
+    let text = crate::instant::without_courtesy(&text);
+    let begins = |list: &[&str]| {
+        let mut rest = list.iter().filter_map(|words| text.strip_prefix(words));
+        rest.any(|rest| rest.is_empty() || rest.starts_with(' '))
+    };
+    let has = |list: &[&str]| text.split(' ').any(|word| list.contains(&word));
+    let is_question = begins(&QUESTIONS);
+    !(begins(&ELSEWHERE) || (is_question && !has(&ASKED))) || has(&POINTERS)
+}
+
 /// Returns whether both consist of the same words.
 #[must_use]
 pub fn same_words(one: &str, other: &str) -> bool {
@@ -249,6 +282,35 @@ mod tests {
     fn some_requests_are_about_a_window() {
         assert!(is_about_window("What's the title of this?") && is_about_window("Close all tabs"));
         assert!(!is_about_window("Reply to Anna") && !is_about_window(""));
+    }
+
+    #[test]
+    fn knows_what_can_only_be_done_with_the_screen() {
+        for text in [
+            "Click on Save",
+            "Open the second link",
+            "Hey Dex, what's this?",
+            "What does the Calculator show now?",
+            "What is open right now?",
+            "Reply to Anna",
+            "How do I export a PDF?",
+            "Where is the menu?",
+            "Play the next song",
+            "Write into it: Dex was here",
+            "",
+        ] {
+            assert!(needs_screen(text), "{text}");
+        }
+        for text in [
+            "Open Wikipedia's page about Mount Everest",
+            "Can you please open System Settings and show the Displays page?",
+            "Dex, search Amazon for a red lamp",
+            "What is the capital of France?",
+            "What's the capital of France?",
+            "How full is my disk?",
+        ] {
+            assert!(!needs_screen(text), "{text}");
+        }
     }
 
     #[test]

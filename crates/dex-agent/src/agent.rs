@@ -1,6 +1,7 @@
 //! The turn loop: listen, think, speak and act until the request is done.
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -25,11 +26,13 @@ use tracing::{debug, info};
 
 use crate::ServiceError;
 use crate::listener::{Listener, Noticed, SHORTEST};
-use crate::model::{Exchange, Model, Observation, Report, ToolCall, ToolResult};
+use crate::model::{Exchange, Model, Next, Observation, Report, ToolCall, ToolResult};
 use crate::speech::{Ears, Mouth};
 
 /// Steps after which a turn is stopped, in case the model goes round in circles.
-const MAX_STEPS: usize = 40;
+const MAX_STEPS: usize = 25;
+/// How often the model may try the same thing in a row if nothing comes of it.
+const MAX_ATTEMPTS: usize = 3;
 /// Past requests the model is reminded of, and how much of each. They are part of every step.
 const MAX_HISTORY: usize = 4;
 const MAX_REMEMBERED: usize = 400;
@@ -473,9 +476,13 @@ impl Turn {
 
         self.look_up().await;
         self.is_about_window = attention::is_about_window(&user);
-        let seen = self.introduce(&user);
+        let mut seen = self.introduce(&user);
+        if !attention::needs_screen(&told) {
+            seen.hold_back();
+        }
         self.display = seen.context.display;
         let mut conversation = self.agent.model.begin(&self.history, &user, &seen);
+        let mut attempts = Attempts::default();
         for _ in 0..MAX_STEPS {
             let from = Instant::now();
             let (reports, reported) = mpsc::channel(64);
@@ -496,23 +503,64 @@ impl Turn {
             }
             show(&self.messages, AgentState::Thinking).await;
             let from = Instant::now();
-            let (results, last) = self.act(calls).await;
+            let wants = |next| calls.iter().any(|call| call.next == next);
+            let (looks, finishes) = (wants(Next::Look), wants(Next::Finish));
+            let attempt = calls.iter().map(|call| call.actions.clone()).collect();
+            let (mut results, last) = self.act(calls).await;
+            // Nobody has read what a command printed, so the user would never hear of it.
+            let is_complete = self.printed != Printed::Waiting;
+            if finishes && is_complete && results.iter().all(|result| !result.failed) {
+                self.close();
+                return Ok(());
+            }
             if self.printed == Printed::Waiting {
                 self.printed = Printed::Read;
             }
-            // Pointing changes nothing the model needs to look at again.
-            let seen = if let Some(last) = last {
-                self.settle(last).await;
-                let seen = self.observe();
-                self.display = seen.context.display;
-                Some(seen)
-            } else {
-                None
-            };
+            let (seen, has_changed) = self.look_again(last, looks).await;
+            if let (false, Some(result)) = (has_changed, results.last_mut())
+                && !result.failed
+            {
+                result.text.push_str(", but nothing on the screen has changed");
+            }
+            let in_vain = !has_changed || results.iter().all(|result| result.failed);
+            if attempts.count(attempt, in_vain) == MAX_ATTEMPTS {
+                let detail = "it tried the same thing three times and nothing happened";
+                return Err(ServiceError::Stopped(detail.to_owned()));
+            }
             info!(ms = millis(from), "acted and looked again");
             conversation.answer(results, seen.as_ref());
         }
         Err(ServiceError::Stopped(format!("no result after {MAX_STEPS} steps")))
+    }
+
+    /// Ends a request without another word from the model.
+    fn close(&self) {
+        let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if progress.said.trim().is_empty() {
+            "Done.".clone_into(&mut progress.said);
+        }
+    }
+
+    /// Returns what the screen shows after a step, if that can have changed it or if the model
+    /// asks for it, and whether the step has changed anything as far as Dex can tell.
+    async fn look_again(
+        &mut self,
+        last: Option<Effect>,
+        is_asked: bool,
+    ) -> (Option<Observation>, bool) {
+        let has_changed = match last {
+            Some(effect) => {
+                let has_reacted = self.settle(effect).await;
+                // What was open and in front already looks the same after it was opened.
+                has_reacted || effect == Effect::Opens || !self.sees
+            }
+            // Pointing changes nothing the model needs to look at again.
+            None if !is_asked => return (None, true),
+            None => true,
+        };
+        let seen = self.observe();
+        self.display = seen.context.display;
+        (Some(seen), has_changed)
     }
 
     /// Carries out a request that is so clear that it needs no model.
@@ -528,7 +576,9 @@ impl Turn {
             let needs_opened = matches!(action, Action::Scroll { .. } | Action::Playback { .. });
             match opened {
                 Some(false) if needs_opened => continue,
-                Some(true) if needs_opened => self.settle(Effect::Opens).await,
+                Some(true) if needs_opened => {
+                    self.settle(Effect::Opens).await;
+                }
                 _ => {}
             }
             let what = match &action {
@@ -703,7 +753,7 @@ impl Turn {
         let mut outcomes = Vec::with_capacity(calls.len());
         let mut last = None;
         let mut stopped = false;
-        for ToolCall { id, actions } in calls {
+        for ToolCall { id, actions, .. } in calls {
             let (text, failed) = match actions {
                 // Later steps assume the earlier ones worked.
                 _ if stopped => ("skipped because an earlier action did not happen".into(), true),
@@ -740,6 +790,9 @@ impl Turn {
             }
             outcome = self.perform(action).await;
             if outcome.1 {
+                if index > 0 {
+                    let _ = write!(outcome.0, ". The {index} before it in this call are done");
+                }
                 break;
             }
         }
@@ -789,8 +842,8 @@ impl Turn {
     }
 
     /// Waits until the screen has reacted to an action and come to rest, or clearly will not
-    /// react.
-    async fn settle(&mut self, effect: Effect) {
+    /// react. Returns whether it has.
+    async fn settle(&mut self, effect: Effect) -> bool {
         let (reaction, calm, limit) = match effect {
             Effect::Changes => (REACTION, CALM, SETTLE),
             Effect::Opens => OPENING,
@@ -798,7 +851,7 @@ impl Turn {
         self.screen.mark_unchanged();
         self.context.mark_unchanged();
         if !matches!(timeout(reaction, self.screen.changed()).await, Ok(Ok(()))) {
-            return;
+            return false;
         }
         let deadline = Instant::now() + limit;
         // A description from before the last change is of no use.
@@ -811,6 +864,27 @@ impl Turn {
         // The old list would send clicks to where things were before.
         let _ = timeout(CONTEXT_LAG, self.context.changed()).await;
         self.follow().await;
+        true
+    }
+}
+
+/// Counts how often the model does the same thing in vain, which small models can do forever.
+#[derive(Debug, Default)]
+struct Attempts {
+    last: Vec<Result<Vec<Action>, String>>,
+    times: usize,
+}
+
+impl Attempts {
+    /// Returns how often in a row `calls` have now been made in vain.
+    fn count(&mut self, calls: Vec<Result<Vec<Action>, String>>, in_vain: bool) -> usize {
+        self.times = match in_vain {
+            false => 0,
+            true if self.last == calls => self.times + 1,
+            true => 1,
+        };
+        self.last = calls;
+        self.times
     }
 }
 
@@ -1173,30 +1247,155 @@ mod tests {
 
     /// A reply that calls one tool.
     fn calling(name: &str, arguments: &str) -> wiremock::ResponseTemplate {
-        let function = serde_json::json!({"name": name, "arguments": arguments});
-        let call = serde_json::json!({"index": 0, "id": name, "function": function});
+        calling_all(&[(name, arguments)])
+    }
+
+    fn calling_all(tools: &[(&str, &str)]) -> wiremock::ResponseTemplate {
+        let call = |(index, (name, arguments)): (usize, &(&str, &str))| {
+            let function = serde_json::json!({"name": name, "arguments": arguments});
+            serde_json::json!({"index": index, "id": name, "function": function})
+        };
+        let calls: Vec<_> = tools.iter().enumerate().map(call).collect();
         let event = serde_json::json!({
-            "choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}],
+            "choices": [{"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}],
         });
         let body = format!("data: {event}\n\ndata: [DONE]\n\n");
         wiremock::ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
     }
 
+    /// Prepares what the model says first. When that is used up comes the reply that
+    /// `start_with_model` has prepared.
+    async fn reply_with(
+        server: &wiremock::MockServer,
+        replies: impl IntoIterator<Item = wiremock::ResponseTemplate>,
+    ) {
+        for (priority, reply) in (1..).zip(replies) {
+            let mock = wiremock::Mock::given(wiremock::matchers::any()).respond_with(reply);
+            mock.up_to_n_times(1).with_priority(priority).mount(server).await;
+        }
+    }
+
+    /// Returns what the model was sent, step by step.
+    async fn sent(server: &wiremock::MockServer) -> Vec<String> {
+        let requests = server.received_requests().await.unwrap();
+        requests.into_iter().map(|request| String::from_utf8(request.body).unwrap()).collect()
+    }
+
+    /// Shows the agent a screen with one button.
+    async fn show_screen(desktop: &DesktopEnd) {
+        desktop.screen.send_replace(Some(picture(None)));
+        let button =
+            Control { role: "AXButton".into(), label: "Send".into(), center: Point::CENTER };
+        let context = DesktopContext {
+            app: Some("Mail".into()),
+            controls: vec![button],
+            ..DesktopContext::default()
+        };
+        desktop.uplink.send(Uplink::Message(ClientMessage::Context(context))).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_simple_request_takes_one_step_and_no_picture() {
+        let (mut desktop, server) = start_with_model().await;
+        show_screen(&desktop).await;
+        let page = r#"{"address": "https://en.wikipedia.org/wiki/Mount_Everest"}"#;
+        reply_with(&server, [calling_all(&[("open_website", page), ("finish", "{}")])]).await;
+        ask(&desktop, "Open Wikipedia's page about Mount Everest").await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert!(matches!(acted(&messages)[..], [Action::OpenWebsite { .. }]), "{messages:?}");
+        let sent = sent(&server).await;
+        assert_eq!(sent.len(), 1, "nobody has to look whether a page opens");
+        assert!(!sent[0].contains("data:image") && !sent[0].contains("1. Send"), "{}", sent[0]);
+        assert!(sent[0].contains("Call look if you need"), "{}", sent[0]);
+
+        ask(&desktop, "what did you do?").await;
+        until(&mut desktop, is_idle).await;
+        assert!(self::sent(&server).await[1].contains("Done."), "it knows what it did");
+    }
+
+    #[tokio::test]
+    async fn the_model_gets_the_screen_when_it_asks() {
+        let (mut desktop, server) = start_with_model().await;
+        show_screen(&desktop).await;
+        reply_with(&server, [calling("look", "{}")]).await;
+        ask(&desktop, "Open Wikipedia's page about Mount Everest").await;
+        until(&mut desktop, is_idle).await;
+        let sent = sent(&server).await;
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains("data:image") && sent[1].contains("1. Send"), "{}", sent[1]);
+        assert!(!sent[1].contains("Call look if you need"), "{}", sent[1]);
+    }
+
+    #[tokio::test]
+    async fn a_finish_does_not_count_if_something_went_wrong_or_is_unread() {
+        for (tool, arguments, status, output) in [
+            (
+                "open_app",
+                r#"{"name": "Nonsense"}"#,
+                ActionStatus::Failed { message: "there is no Nonsense".into() },
+                None,
+            ),
+            (
+                "run_command",
+                r#"{"program": "ls"}"#,
+                ActionStatus::Done,
+                Some(Output { text: "notes.txt".into(), code: Some(0) }),
+            ),
+        ] {
+            let (mut desktop, server) = start_with_model().await;
+            reply_with(&server, [calling_all(&[(tool, arguments), ("finish", "{}")])]).await;
+            ask(&desktop, "please do what we talked about").await;
+            loop {
+                match desktop.messages.recv().await.unwrap() {
+                    AgentMessage::Act { id, .. } => {
+                        let (status, output) = (status.clone(), output.clone());
+                        let result = ClientMessage::ActionResult { id, status, output };
+                        desktop.uplink.send(Uplink::Message(result)).await.unwrap();
+                    }
+                    message if is_idle(&message) => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(sent(&server).await.len(), 2, "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn trying_the_same_in_vain_ends_after_three_times() {
+        let (mut desktop, server) = start_with_model().await;
+        show_screen(&desktop).await;
+        let press = || calling("press_key", r#"{"key": "enter"}"#);
+        reply_with(&server, std::iter::repeat_with(press).take(9)).await;
+        ask(&desktop, "send this").await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert_eq!(acted(&messages).len(), MAX_ATTEMPTS);
+        let is_told = |message: &AgentMessage| match message {
+            AgentMessage::Problem { message } => message.contains("three times"),
+            _ => false,
+        };
+        assert!(messages.iter().any(is_told), "{messages:?}");
+        let sent = sent(&server).await;
+        assert!(sent[1].contains("done, but nothing on the screen has changed"), "{}", sent[1]);
+    }
+
+    #[test]
+    fn only_the_same_thing_in_vain_counts() {
+        let key = |key| vec![Ok(vec![Action::Hotkey { modifiers: Vec::new(), key }])];
+        let mut attempts = Attempts::default();
+        let mut count = |calls, in_vain| attempts.count(calls, in_vain);
+        assert_eq!([count(key(Key::Tab), true), count(key(Key::Tab), true)], [1, 2]);
+        assert_eq!(count(key(Key::Tab), false), 0, "going through a form is fine");
+        assert_eq!([count(key(Key::Tab), true), count(key(Key::Enter), true)], [1, 1]);
+    }
+
     #[tokio::test]
     async fn what_a_command_printed_is_marked_and_so_is_everything_after_it() {
         let (mut desktop, server) = start_with_model().await;
-        // The reply that `start_with_model` has prepared comes when these are used up.
-        for (index, reply) in [
+        let replies = [
             calling("run_command", r#"{"program": "ls"}"#),
             calling("open_app", r#"{"name": "Safari"}"#),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let priority = u8::try_from(index).unwrap() + 1;
-            let mock = wiremock::Mock::given(wiremock::matchers::any()).respond_with(reply);
-            mock.up_to_n_times(1).with_priority(priority).mount(&server).await;
-        }
+        ];
+        reply_with(&server, replies).await;
         ask(&desktop, "what is in here and what should I do about it").await;
         let mut acts = Vec::new();
         loop {
@@ -1382,7 +1581,11 @@ mod tests {
         let (results, results_rx) = mpsc::channel(1);
         turn.results = Arc::new(tokio::sync::Mutex::new(results_rx));
         let key = |key| Action::Hotkey { modifiers: Vec::new(), key };
-        let call = |id: &str, actions| ToolCall { id: id.into(), actions: Ok(actions) };
+        let call = |id: &str, actions| ToolCall {
+            id: id.into(),
+            actions: Ok(actions),
+            next: Next::Continue,
+        };
         let calls = vec![
             call("a", vec![key(Key::Tab), key(Key::Home), key(Key::End)]),
             call("b", vec![key(Key::Enter)]),
@@ -1404,7 +1607,7 @@ mod tests {
         };
         let ((outcomes, last), done) = tokio::join!(turn.act(calls), uplink);
         assert_eq!(done, [Key::Tab, Key::Home], "neither the rest of the step nor the next one");
-        assert_eq!(outcomes[0].text, "no such key");
+        assert_eq!(outcomes[0].text, "no such key. The 1 before it in this call are done");
         assert!(outcomes[1].text.starts_with("skipped") && outcomes.iter().all(|one| one.failed));
         assert_eq!(last, Some(Effect::Changes));
     }

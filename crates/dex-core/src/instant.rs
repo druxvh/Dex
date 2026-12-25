@@ -353,7 +353,8 @@ fn ahead_of<'a>(text: &'a str, words: &str) -> Option<&'a str> {
     if rest.is_empty() { Some(rest) } else { rest.strip_suffix(' ') }
 }
 
-fn without_courtesy(mut text: &str) -> &str {
+/// Returns a text without the polite words around it.
+pub(crate) fn without_courtesy(mut text: &str) -> &str {
     while let Some(rest) = BEFORE
         .iter()
         .find_map(|words| after(text, words))

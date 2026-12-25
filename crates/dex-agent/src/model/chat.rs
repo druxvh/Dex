@@ -417,10 +417,9 @@ impl Reply {
                 // A tool without parameters may come with no arguments at all.
                 let arguments =
                     if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
-                let actions = serde_json::from_str(arguments)
-                    .map_err(|error| format!("invalid input: {error}"))
-                    .and_then(|input| tools::to_actions(&call.name, input, view));
-                ToolCall { id: call.id.clone(), actions }
+                let input = serde_json::from_str(arguments)
+                    .map_err(|error| format!("invalid input: {error}"));
+                ToolCall::new(call.id.clone(), &call.name, input, view)
             })
             .collect()
     }
