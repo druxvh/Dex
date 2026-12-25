@@ -22,4 +22,5 @@ tracing.workspace = true
 voice_activity_detector.workspace = true
 
 [target."cfg(target_os = \"macos\")".dependencies]
+objc2-core-audio = "0.3"
 objc2-core-graphics = "0.3"
