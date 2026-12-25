@@ -11,7 +11,7 @@ mod voice;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dex_actuation::{Desktop, watch_overrides};
 use dex_agent::ServiceError;
@@ -20,7 +20,7 @@ use dex_agent::model::Model;
 use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
-use dex_core::event::{AgentState, ClientMessage, Event};
+use dex_core::event::{AgentState, ClientMessage, Cue, Event};
 use dex_core::geometry::Rect;
 use dex_core::kill::KillSwitch;
 use dex_core::media::Frame;
@@ -29,7 +29,7 @@ use dex_core::settings::{
     Connection, InvalidSettings, KeySlot, Settings, Transcriber, Voice as VoiceSetting,
 };
 use dex_perception::audio::{self, Audio, Heard, Speaker};
-use dex_perception::screen::ScreenCapture;
+use dex_perception::screen::{Drawings, ScreenCapture};
 use dex_transport::livekit::{JoinError, RoomConfig, join_as_desktop};
 use dex_transport::{DesktopEnd, Uplink};
 use secrecy::{ExposeSecret, SecretString};
@@ -46,8 +46,17 @@ use crate::voice::Narrator;
 
 /// Time between two looks at the frontmost application: at least the pause, and then until the
 /// screen changes or the patience runs out.
-const CONTEXT_PAUSE: Duration = Duration::from_millis(300);
+const CONTEXT_PAUSE: Duration = Duration::from_millis(120);
 const CONTEXT_PATIENCE: Duration = Duration::from_millis(700);
+
+/// Room around the pointer, as fractions of the screen, for the marks the overlay draws there.
+const MARK: (f64, f64) = (0.06, 0.08);
+/// Room around a field that Dex types into.
+const FIELD_MARK: (f64, f64) = (0.01, 0.015);
+/// How long a mark stays once the hands are still. The overlay is a little faster than that.
+const FADE: Duration = Duration::from_millis(400);
+/// Longer than any action takes.
+const WHILE_BUSY: Duration = Duration::from_secs(60);
 
 /// The user's secrets, read from the OS keychain by the shell.
 pub type Keys = HashMap<KeySlot, SecretString>;
@@ -115,8 +124,8 @@ impl Shared {
 #[derive(Debug, Default)]
 pub struct Engine {
     shared: Arc<Shared>,
-    /// Where the notch is, so that its animation does not count as a screen change.
-    notch: watch::Sender<Option<Rect>>,
+    /// What Dex draws on the screen, so that none of it counts as a change.
+    drawings: Arc<watch::Sender<Drawings>>,
     /// The session the user asked for last. Cancelled once it is over, or not wanted any more
     /// before it even started.
     wanted: Mutex<Option<CancellationToken>>,
@@ -255,7 +264,7 @@ impl Engine {
 
     /// Tells screen capture which part of the screen the notch covers.
     pub fn set_notch(&self, area: Option<Rect>) {
-        self.notch.send_replace(area);
+        self.drawings.send_modify(|drawings| drawings.notch = area);
     }
 
     /// Starts every loop on the desktop's side, and returns the task that ends them.
@@ -353,13 +362,22 @@ impl Engine {
     ) -> Option<ScreenCapture> {
         let later = problems.clone();
         let on_failure = move |error| later.report(&error);
-        ScreenCapture::start(sink.clone(), self.notch.subscribe(), on_failure)
+        ScreenCapture::start(sink.clone(), self.drawings.subscribe(), on_failure)
             .inspect_err(|error| problems.report(error))
             .ok()
     }
 
     fn open_desktop(&self, mode: ControlMode, problems: &Problems) -> Option<Desktop> {
-        match Desktop::open(self.shared.kill.clone()) {
+        let (bus, drawings) = (self.shared.bus.clone(), Arc::clone(&self.drawings));
+        let mark = Mutex::new(None);
+        let on_cue = move |cue| {
+            bus.publish(Event::Hands { cue });
+            let mut mark = mark.lock().unwrap_or_else(PoisonError::into_inner);
+            *mark = marked(*mark, cue, Instant::now());
+            let hands = mark.map(|Mark { area, until, .. }| (area, until));
+            drawings.send_modify(|drawn| drawn.hands = hands);
+        };
+        match Desktop::open(self.shared.kill.clone(), on_cue) {
             Ok(desktop) => Some(desktop),
             // Pointing works without the permission, so there is nothing to complain about.
             Err(_) if mode == ControlMode::Guide => None,
@@ -367,6 +385,43 @@ impl Engine {
                 problems.report(&error);
                 None
             }
+        }
+    }
+}
+
+/// Where the overlay marks the work of Dex's hands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Mark {
+    /// Everywhere the mark may be right now, which is the whole way while the pointer glides.
+    area: Rect,
+    /// Where it ends up.
+    end: Rect,
+    /// When it is gone.
+    until: Instant,
+}
+
+fn marked(before: Option<Mark>, cue: Cue, now: Instant) -> Option<Mark> {
+    let before = before.filter(|mark| now < mark.until);
+    // The last mark may still be fading out where it was.
+    let begin = |way: Rect, end: Rect| {
+        let area = before.map_or(way, |mark| mark.area.around(way));
+        Some(Mark { area, end, until: now + WHILE_BUSY })
+    };
+    match cue {
+        Cue::Glide { from, to, .. } => begin(
+            Rect::between(from, to).grown(MARK.0, MARK.1),
+            Rect::between(to, to).grown(MARK.0, MARK.1),
+        ),
+        Cue::Typing { area: Some(field) } => {
+            let field = field.grown(FIELD_MARK.0, FIELD_MARK.1);
+            begin(field, field)
+        }
+        Cue::Typing { area: None } => before,
+        // The pointer has arrived.
+        Cue::Press => before.map(|mark| Mark { area: mark.end, ..mark }),
+        // A shortcut has no mark, and must not bring back an old one.
+        Cue::Rest => {
+            before.map(|mark| Mark { area: mark.end, until: mark.until.min(now + FADE), ..mark })
         }
     }
 }
@@ -460,9 +515,11 @@ async fn describe(
     mut screen: watch::Receiver<Option<Frame>>,
 ) {
     let mut last = None;
+    let mut moved = false;
     loop {
         let now = desktop.context().await;
-        if last.as_ref() != Some(&now) {
+        // After a change the agent waits for a new description, even if it says the same.
+        if moved || last.as_ref() != Some(&now) {
             let message = ClientMessage::Context(now.clone());
             if uplink.send(Uplink::Message(message)).await.is_err() {
                 return;
@@ -471,14 +528,15 @@ async fn describe(
         }
         tokio::time::sleep(CONTEXT_PAUSE).await;
         // A changed screen is a good moment to look again. So is the timeout.
-        let _ = tokio::time::timeout(CONTEXT_PATIENCE, screen.changed()).await;
+        moved =
+            matches!(tokio::time::timeout(CONTEXT_PATIENCE, screen.changed()).await, Ok(Ok(())));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use dex_core::event::{Caption, Speaker as Who};
-    use dex_core::settings::{ModelChoice, Provider};
+    use dex_core::settings::{ModelChoice, Pace, Provider};
 
     use super::*;
 
@@ -507,6 +565,38 @@ mod tests {
         assert!(said.contains("scripted demo"), "{said}");
         assert!(states.contains(&AgentState::Thinking) && states.contains(&AgentState::Speaking));
         assert_eq!(actions.len(), 2, "one highlight, then cleared: {actions:?}");
+    }
+
+    #[test]
+    fn a_mark_covers_the_whole_way_and_is_gone_soon_after_the_hands_are_still() {
+        let at = |x, y| dex_core::geometry::Point::new(x, y).unwrap();
+        let holds = |area: Rect, x: f64| area.x.get() <= x && x <= area.x.get() + area.width.get();
+        let start = Instant::now();
+        let glide = Cue::Glide { from: at(0.1, 0.5), to: at(0.8, 0.5), millis: 200 };
+        let gliding = marked(None, glide, start).unwrap();
+        assert!([0.1, 0.4, 0.8].into_iter().all(|x| holds(gliding.area, x)), "{gliding:?}");
+
+        let pressed = marked(Some(gliding), Cue::Press, start).unwrap();
+        assert!(holds(pressed.area, 0.8) && !holds(pressed.area, 0.4), "{pressed:?}");
+        let rested = marked(Some(pressed), Cue::Rest, start).unwrap();
+        assert_eq!((rested.area, rested.until), (pressed.area, start + FADE));
+        // Pressing a shortcut later on draws nothing.
+        assert_eq!(marked(Some(rested), Cue::Rest, start + 2 * FADE), None);
+    }
+
+    #[test]
+    fn a_mark_that_still_fades_is_covered_while_the_next_one_shows() {
+        let at = |x, y| dex_core::geometry::Point::new(x, y).unwrap();
+        let start = Instant::now();
+        let glide = Cue::Glide { from: at(0.8, 0.8), to: at(0.8, 0.8), millis: 0 };
+        let rested = marked(marked(None, glide, start), Cue::Rest, start);
+        let typing = Cue::Typing { area: Some(Rect::between(at(0.1, 0.1), at(0.2, 0.2))) };
+        let covers_both = |now| {
+            let area = marked(rested, typing, now).unwrap().area;
+            area.x.get() < 0.1 && area.x.get() + area.width.get() > 0.8
+        };
+        assert!(covers_both(start));
+        assert!(!covers_both(start + FADE));
     }
 
     #[tokio::test(start_paused = true)]
@@ -590,7 +680,12 @@ mod tests {
     #[tokio::test]
     async fn problems_with_settings_are_reported_before_anything_starts() {
         let choice = |provider, model: &str| {
-            Some(ModelChoice { provider, model: model.into(), base_url: None })
+            Some(ModelChoice {
+                provider,
+                model: model.into(),
+                base_url: None,
+                pace: Pace::default(),
+            })
         };
         let engine = Engine::default();
         let incomplete = Settings { model: choice(Provider::Openai, " "), ..silent() };

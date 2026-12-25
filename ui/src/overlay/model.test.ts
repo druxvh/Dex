@@ -52,7 +52,48 @@ describe("transcript", () => {
   });
 });
 
+describe("a pause", () => {
+  it("is explained until something happens", () => {
+    const waiting = play([{ type: "waiting", service: "Gemini", seconds: 20 }]);
+    expect(waiting.pause).toContain("Gemini");
+    expect(play([say("agent", "Hi")], waiting).pause).toBeNull();
+  });
+});
+
+describe("the hands", () => {
+  const at = (x: number, y: number) => ({ x, y });
+  const glide: Change = {
+    type: "hands",
+    cue: { type: "glide", from: at(0, 0), to: at(0.4, 0.6), millis: 200 },
+  };
+  const press: Change = { type: "hands", cue: { type: "press" } };
+  const rest: Change = { type: "hands", cue: { type: "rest" } };
+
+  it("are marked where they are, and only while they do something", () => {
+    const pressed = play([glide, press]);
+    expect(pressed.work).toMatchObject({ at: "pointer", presses: 1 });
+    expect(pressed.flash).toMatchObject({ mood: "focused", at: at(0.4, 0.6) });
+    const rested = play([rest], pressed);
+    expect(rested.work).toMatchObject({ at: null, glide: { to: at(0.4, 0.6) } });
+    expect(play([glide], rested).work).toMatchObject({ at: "pointer", presses: 0 });
+    expect(play([{ type: "killed" }], pressed).work).toBeNull();
+  });
+
+  it("draw nothing for a shortcut, or for a field without a place", () => {
+    expect(play([rest]).work).toBeNull();
+    const typing: Change = { type: "hands", cue: { type: "typing", area: null } };
+    expect(play([glide, typing]).work?.at).toBeNull();
+  });
+});
+
 describe("actions", () => {
+  it("say what is being done until Dex is idle", () => {
+    const running = play([{ type: "state", state: "thinking" }, click({ type: "running" })]);
+    expect(running.doing).toBe("Click “Delete”");
+    expect(play([click({ type: "done" })], running).doing).toBe("Click “Delete”");
+    expect(play([{ type: "state", state: "idle" }], running).doing).toBeNull();
+  });
+
   it("asks until that action is settled", () => {
     const asked = play([click({ type: "awaiting_approval", reason: "risky_target" })]);
     expect(asked.asking?.id).toBe(7);

@@ -1,16 +1,22 @@
 //! Claude, through Anthropic's official SDK.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anthropic::types::messages::{
-    Base64ImageSourceMediaType, CacheControl, ContentBlock, ContentBlockParam, ImageBlockParam,
-    MessageCreateParams, MessageParam, StopReason, Tool, ToolInputSchema, ToolResultBlockParam,
+    Base64ImageSourceMediaType, CacheControl, ContentBlock, ContentBlockParam, EffortLevel,
+    ImageBlockParam, MessageCreateParams, MessageParam, OutputConfig, StopReason, Tool,
+    ToolInputSchema, ToolResultBlockParam,
 };
 use anthropic::types::models::ModelListParams;
 use anthropic::{ApiErrorKind, CallError, Client};
-use dex_core::settings::ModelChoice;
+use dex_core::settings::{ModelChoice, Pace};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::mpsc;
 
-use super::{Exchange, INSTRUCTIONS, MAX_OUTPUT_TOKENS, Observation, ToolCall, ToolResult, Units};
+use super::{
+    Exchange, INSTRUCTIONS, MAX_OUTPUT_TOKENS, Observation, Report, ToolCall, ToolResult, Units,
+};
 use crate::{ServiceError, tools};
 
 const SERVICE: &str = "Anthropic";
@@ -20,6 +26,9 @@ const SERVICE: &str = "Anthropic";
 pub struct Claude {
     client: Client,
     model: String,
+    pace: Pace,
+    /// The model turned out not to know effort levels, so later requests leave them out.
+    plain: Arc<AtomicBool>,
 }
 
 impl Claude {
@@ -31,7 +40,7 @@ impl Claude {
         let client = Client::builder().api_key(key.expose_secret()).build().map_err(|error| {
             ServiceError::Unreachable { service: SERVICE, detail: error.to_string() }
         })?;
-        Ok(Self { client, model: choice.model.clone() })
+        Ok(Self { client, model: choice.model.clone(), pace: choice.pace, plain: Arc::default() })
     }
 
     pub(super) async fn list(&self) -> Result<Vec<String>, ServiceError> {
@@ -57,12 +66,20 @@ impl Claude {
             MessageCreateParams::new(self.model.as_str(), messages, i64::from(MAX_OUTPUT_TOKENS))
                 .system(INSTRUCTIONS)
                 .cache_control(CacheControl::ephemeral());
+        if self.pace == Pace::Quick && !self.plain.load(Ordering::Relaxed) {
+            params = params.output_config(OutputConfig::new().effort(EffortLevel::Low));
+        }
         for tool in tools::definitions() {
             let schema = ToolInputSchema::try_from(tool.schema)
                 .expect("every tool schema describes an object");
             params = params.add_tool(Tool::new(tool.name, schema).description(tool.description));
         }
-        Turn { client: self.client.clone(), params, frame: seen.size(Units::Pixels) }
+        Turn {
+            client: self.client.clone(),
+            params,
+            plain: Arc::clone(&self.plain),
+            frame: seen.size(Units::Pixels),
+        }
     }
 }
 
@@ -71,6 +88,8 @@ impl Claude {
 pub struct Turn {
     client: Client,
     params: MessageCreateParams,
+    /// See [`Claude::plain`].
+    plain: Arc<AtomicBool>,
     /// Size of the latest screenshot, which tool coordinates refer to.
     frame: (u32, u32),
 }
@@ -78,19 +97,24 @@ pub struct Turn {
 impl Turn {
     pub(super) async fn step(
         &mut self,
-        say: &mpsc::Sender<String>,
+        reports: &mpsc::Sender<Report>,
     ) -> Result<Vec<ToolCall>, ServiceError> {
-        let mut stream = self
-            .client
-            .messages()
-            .create_stream(&self.params)
-            .accumulate()
-            .await
-            .map_err(failed)?;
+        let mut opened = self.client.messages().create_stream(&self.params).accumulate().await;
+        // Older models refuse effort levels, and no list of them stays right.
+        if self.params.output_config.is_some()
+            && matches!(&opened, Err(CallError::Api(api)) if is_invalid(api.kind()))
+        {
+            self.params.output_config = None;
+            opened = self.client.messages().create_stream(&self.params).accumulate().await;
+            if opened.is_ok() {
+                self.plain.store(true, Ordering::Relaxed);
+            }
+        }
+        let mut stream = opened.map_err(failed)?;
         while let Some(event) = stream.try_next().await.map_err(interrupted)? {
             if let Some(text) = event.text_delta() {
                 // The receiver only goes away when the turn is cancelled.
-                let _ = say.send(text.to_owned()).await;
+                let _ = reports.send(Report::Text(text.to_owned())).await;
             }
         }
         let mut reply = stream.final_message().await.map_err(interrupted)?;
@@ -156,6 +180,11 @@ fn show(seen: &Observation) -> Vec<ContentBlockParam> {
     content
 }
 
+/// Returns whether the server did not accept something in the request.
+fn is_invalid(kind: ApiErrorKind) -> bool {
+    matches!(kind, ApiErrorKind::BadRequest | ApiErrorKind::UnprocessableEntity)
+}
+
 #[expect(clippy::needless_pass_by_value, reason = "used as a `map_err` callback")]
 fn failed(error: CallError) -> ServiceError {
     match &error {
@@ -166,6 +195,9 @@ fn failed(error: CallError) -> ServiceError {
             ApiErrorKind::RateLimit => {
                 ServiceError::RateLimited { service: SERVICE, retry_after: None }
             }
+            kind if is_invalid(kind) => {
+                ServiceError::Invalid { service: SERVICE, detail: error.to_string() }
+            }
             _ => ServiceError::Rejected { service: SERVICE, detail: error.to_string() },
         },
         _ => ServiceError::Unreachable { service: SERVICE, detail: error.to_string() },
@@ -175,4 +207,75 @@ fn failed(error: CallError) -> ServiceError {
 #[expect(clippy::needless_pass_by_value, reason = "used as a `map_err` callback")]
 fn interrupted(error: anthropic::StreamError) -> ServiceError {
     ServiceError::Unreachable { service: SERVICE, detail: error.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use serde_json::{Value, json};
+    use wiremock::matchers::{body_partial_json, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    fn hello() -> ResponseTemplate {
+        let message = json!({
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "test-model",
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        });
+        let events = [
+            json!({"type": "message_start", "message": message}),
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "text_delta", "text": "Hi."}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta",
+                   "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+                   "usage": {"output_tokens": 2}}),
+            json!({"type": "message_stop"}),
+        ];
+        let mut body = String::new();
+        for event in events {
+            let name = event["type"].as_str().unwrap();
+            write!(body, "event: {name}\ndata: {event}\n\n").unwrap();
+        }
+        ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+    }
+
+    fn refusal() -> Value {
+        let error = json!({"type": "invalid_request_error", "message": "no effort here"});
+        json!({"type": "error", "error": error})
+    }
+
+    #[tokio::test]
+    async fn a_model_without_effort_levels_is_asked_for_one_only_once() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"output_config": {"effort": "low"}})))
+            .respond_with(ResponseTemplate::new(400).set_body_json(refusal()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(hello())
+            .with_priority(9)
+            .expect(2)
+            .mount(&server)
+            .await;
+        let claude = Claude {
+            client: Client::builder().api_key("test").base_url(server.uri()).build().unwrap(),
+            model: "test-model".into(),
+            pace: Pace::Quick,
+            plain: Arc::default(),
+        };
+        let (say, mut said) = mpsc::channel(8);
+        for _ in 0..2 {
+            let calls = claude.begin(&[], "hi", &Observation::default()).step(&say).await;
+            assert_eq!(calls.unwrap(), []);
+            assert_eq!(said.recv().await, Some(Report::Text("Hi.".into())));
+        }
+    }
 }

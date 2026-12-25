@@ -36,6 +36,14 @@ pub enum ServiceError {
         /// Which service.
         service: &'static str,
     },
+    /// The service does not accept something in the request.
+    #[error("{service} returned an error: {detail}")]
+    Invalid {
+        /// Which service.
+        service: &'static str,
+        /// The service's own explanation.
+        detail: String,
+    },
     /// Any other error response.
     #[error("{service} returned an error: {detail}")]
     Rejected {
@@ -64,11 +72,17 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 /// before the first word.
 const SILENCE_LIMIT: Duration = Duration::from_secs(120);
 
+/// How long an unused connection is kept for the next request.
+const IDLE_LIMIT: Duration = Duration::from_secs(300);
+
 /// Creates the HTTP client for one service.
 fn http() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(CONNECT_LIMIT)
         .read_timeout(SILENCE_LIMIT)
+        // A new connection costs several round trips, and people pause between requests.
+        .pool_idle_timeout(IDLE_LIMIT)
+        .tcp_keepalive(Duration::from_secs(30))
         // A redirect would pass screenshots and speech on to a server nobody chose.
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -105,13 +119,17 @@ impl ServiceError {
                 service,
                 retry_after: retry_after.or_else(|| retry_delay(&json)),
             },
-            _ => {
+            code => {
                 let message = json
                     .pointer("/error/message")
                     .and_then(Value::as_str)
                     .map_or_else(|| body.to_owned(), str::to_owned);
                 let detail = message.chars().take(MAX_DETAIL_CHARS).collect();
-                Self::Rejected { service, detail }
+                if matches!(code, 400 | 422) {
+                    Self::Invalid { service, detail }
+                } else {
+                    Self::Rejected { service, detail }
+                }
             }
         }
     }

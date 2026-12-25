@@ -1,6 +1,6 @@
 /**
  * Shows the windows in a normal browser: the overlay with a button for every state, and
- * `#settings` and `#composer`. Development only: not part of the build.
+ * `#settings`, `#welcome` and `#composer`. Development only: not part of the build.
  */
 import "../style.css";
 import { emit } from "@tauri-apps/api/event";
@@ -15,13 +15,14 @@ import { Settings } from "../settings/Settings";
 
 const settings: SettingsView = {
   settings: {
-    model: { provider: "anthropic", model: "", base_url: null },
+    model: { provider: "anthropic", model: "", base_url: null, pace: "quick" },
     transcriber: null,
     voice: { type: "system" },
     control: "guarded",
     connection: { type: "local" },
     appearance: PLAIN_LOOK.appearance,
     history: "month",
+    welcomed: !location.hash.startsWith("#welcome"),
   },
   screen_allowed: true,
   control_allowed: false,
@@ -43,6 +44,13 @@ mockIPC(
     if (command === "load_history") return history;
     if (command === "load_settings") return settings;
     if (command === "has_key") return true;
+    if (command === "load_account") return { available: true, profile: null };
+    if (command === "sign_in_ways") {
+      return { google: true, github: true, apple: false, email: true };
+    }
+    if (command === "sign_in") {
+      return wait(2_000).then(() => ({ name: "Ada Lovelace", email: "ada@example.com" }));
+    }
     if (command === "list_models") return ["model-a", "model-b"];
   },
   { shouldMockEvents: true },
@@ -99,6 +107,39 @@ const scenes: Record<string, () => void | Promise<void>> = {
       summary: "Click “Move to Trash”",
       status: { type: "awaiting_approval", reason: "risky_target" },
     }),
+  working: async () => {
+    hear("Search for the invoice from March");
+    send({ type: "state", state: "thinking" });
+    const act = (summary: string) =>
+      send({
+        type: "action",
+        id: 9,
+        action: { type: "clear_overlay" },
+        summary,
+        status: { type: "running" },
+      });
+    const glide = async (from: [number, number], to: [number, number]) => {
+      const point = ([x, y]: [number, number]) => ({ x, y });
+      send({
+        type: "hands",
+        cue: { type: "glide", from: point(from), to: point(to), millis: 320 },
+      });
+      await wait(360);
+      send({ type: "hands", cue: { type: "press" } });
+      send({ type: "hands", cue: { type: "rest" } });
+      await wait(900);
+    };
+    act("Click “Search”");
+    await glide([0.8, 0.8], [0.3, 0.3]);
+    act("Type 13 characters into “Search”");
+    const area = { x: 0.2, y: 0.27, width: 0.24, height: 0.06 };
+    send({ type: "hands", cue: { type: "typing", area } });
+    await wait(1200);
+    send({ type: "hands", cue: { type: "rest" } });
+    act("Click “invoice-march.pdf”");
+    await glide([0.3, 0.3], [0.62, 0.55]);
+    send({ type: "state", state: "idle" });
+  },
   typing: () =>
     send({
       type: "action",
@@ -138,5 +179,13 @@ function Stage() {
 }
 
 const page = location.hash.slice(1);
-document.body.className = page || "overlay";
-mount(page === "settings" ? <Settings /> : page === "composer" ? <Composer /> : <Stage />);
+document.body.className = { "": "overlay", welcome: "settings" }[page] ?? page;
+mount(
+  page === "settings" || page === "welcome" ? (
+    <Settings />
+  ) : page === "composer" ? (
+    <Composer />
+  ) : (
+    <Stage />
+  ),
+);

@@ -1,5 +1,6 @@
 import type { ActionRecord } from "../bindings/ActionRecord";
 import type { AgentState } from "../bindings/AgentState";
+import type { Cue } from "../bindings/Cue";
 import type { Event } from "../bindings/Event";
 import type { Point } from "../bindings/Point";
 import type { Rect } from "../bindings/Rect";
@@ -17,6 +18,17 @@ export type Flash = {
   at: Point | null;
 };
 
+/** What Dex's hands are doing. */
+export type Work = {
+  /** What to mark now. Nothing once the hands are still. */
+  at: "pointer" | "field" | null;
+  /** The way the pointer takes, and how long. */
+  glide: { from: Point; to: Point; millis: number } | null;
+  /** Counts the clicks at the end of this way. */
+  presses: number;
+  field: Rect | null;
+};
+
 /** Everything the overlay draws. */
 export type Overlay = {
   active: boolean;
@@ -27,6 +39,11 @@ export type Overlay = {
   /** The action waiting for the user. */
   asking: ActionRecord | null;
   problem: string | null;
+  work: Work | null;
+  /** What Dex is doing to the desktop, in words. */
+  doing: string | null;
+  /** Why nothing happens for a moment, although nothing is wrong. */
+  pause: string | null;
   flash: Flash | null;
   /** The current request was cut off, so its end is nothing to be happy about. */
   interrupted: boolean;
@@ -41,12 +58,25 @@ export const initial: Overlay = {
   highlights: [],
   asking: null,
   problem: null,
+  work: null,
+  doing: null,
+  pause: null,
   flash: null,
   interrupted: false,
 };
 
 /** Applies one thing that happened. */
 export function reduce(overlay: Overlay, change: Change): Overlay {
+  if (change.type === "waiting") {
+    const { service, seconds } = change;
+    const pause = `${service} asked for a short break. Dex goes on in ${seconds} s.`;
+    return { ...overlay, pause };
+  }
+  // Whatever comes next, the wait is over.
+  return apply(change.type === "appearance" ? overlay : { ...overlay, pause: null }, change);
+}
+
+function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): Overlay {
   switch (change.type) {
     case "session": {
       const { flash, problem } = overlay;
@@ -57,6 +87,7 @@ export function reduce(overlay: Overlay, change: Change): Overlay {
     case "state": {
       const { state } = change;
       const next = { ...overlay, state, interrupted: overlay.interrupted && state === "idle" };
+      if (state === "idle") next.doing = null;
       const answered = overlay.state === "speaking" || overlay.state === "thinking";
       const well = answered && !overlay.interrupted && !overlay.problem;
       return state === "idle" && well ? flashed(next, "happy") : next;
@@ -65,13 +96,18 @@ export function reduce(overlay: Overlay, change: Change): Overlay {
       return caption(overlay, change.speaker, change.delta, change.done);
     case "action":
       return action(overlay, change);
+    case "hands":
+      return hands(overlay, change.cue);
     case "barge_in":
     case "killed":
-      return flashed({ ...overlay, asking: null, highlights: [], interrupted: true }, "startled");
+      return flashed(
+        { ...overlay, asking: null, highlights: [], work: null, doing: null, interrupted: true },
+        "startled",
+      );
     case "appearance":
       return overlay; // not something that happened to Dex
     case "problem":
-      return { ...overlay, problem: change.message };
+      return { ...overlay, problem: change.message, doing: null };
     case "quiet":
       return { ...overlay, lines: [], highlights: [], problem: null };
   }
@@ -91,15 +127,35 @@ function caption(overlay: Overlay, speaker: Speaker, delta: string, done: boolea
   const line = { id: (last?.id ?? 0) + 1, speaker, text: delta, done };
   if (speaker === "user") {
     // A new request: whatever was pointed at belongs to the previous one.
-    return { ...overlay, lines: [line], highlights: [], problem: null };
+    return { ...overlay, lines: [line], highlights: [], problem: null, doing: null };
   }
   const question = overlay.lines.findLast((earlier) => earlier.speaker === "user");
   return { ...overlay, lines: question ? [question, line] : [line], problem: null };
 }
 
+function hands(overlay: Overlay, cue: Cue): Overlay {
+  const work = overlay.work ?? { at: null, glide: null, presses: 0, field: null };
+  switch (cue.type) {
+    case "glide": {
+      const { from, to, millis } = cue;
+      const glide = { from, to, millis };
+      const next = { ...overlay, work: { ...work, at: "pointer" as const, glide, presses: 0 } };
+      return flashed(next, "focused", to); // the eyes follow
+    }
+    case "press":
+      return { ...overlay, work: { ...work, presses: work.presses + 1 } };
+    case "typing":
+      return { ...overlay, work: { ...work, at: cue.area && "field", field: cue.area } };
+    case "rest":
+      // Keeps the rest, so that the marks fade out where they are.
+      return { ...overlay, work: overlay.work && { ...work, at: null } };
+  }
+}
+
 function action(overlay: Overlay, record: ActionRecord): Overlay {
   if (record.status.type === "awaiting_approval") return { ...overlay, asking: record };
   const asking = overlay.asking?.id === record.id ? null : overlay.asking;
+  if (record.status.type === "running") return { ...overlay, asking, doing: record.summary };
   if (record.status.type !== "done") return { ...overlay, asking };
   switch (record.action.type) {
     case "annotate": {

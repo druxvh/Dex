@@ -1,7 +1,7 @@
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HistoryEntry, SettingsView } from "../lib/ipc";
+import type { AccountView, HistoryEntry, SettingsView } from "../lib/ipc";
 import { PLAIN_LOOK } from "../lib/look";
 import { Settings } from "./Settings";
 
@@ -14,6 +14,7 @@ const view: SettingsView = {
     connection: { type: "local" },
     appearance: PLAIN_LOOK.appearance,
     history: "month",
+    welcomed: true,
   },
   screen_allowed: true,
   control_allowed: false,
@@ -31,6 +32,10 @@ const click: HistoryEntry = {
 let history: HistoryEntry[] = [];
 let calls: [string, unknown][] = [];
 let allowed = false;
+let welcomed = true;
+let refused: string | null = null;
+let saving: Promise<void> | null = null;
+let account: AccountView = { available: false, profile: null };
 
 vi.stubGlobal(
   "ResizeObserver",
@@ -44,11 +49,29 @@ beforeEach(() => {
   calls = [];
   allowed = false;
   history = [click];
+  welcomed = true;
+  refused = null;
+  saving = null;
+  account = { available: false, profile: null };
   mockWindows("settings");
   mockIPC(
     (command, args) => {
       calls.push([command, args]);
-      if (command === "load_settings") return { ...view, control_allowed: allowed };
+      if (command === "load_settings") {
+        const settings = { ...view.settings, welcomed };
+        return { ...view, settings, control_allowed: allowed };
+      }
+      if (command === "save_settings") {
+        const { settings } = args as { settings: SettingsView["settings"] };
+        if (settings.model?.model === "") throw "Choose a model.";
+        return saving;
+      }
+      if (command === "set_key" && refused) throw refused;
+      if (command === "load_account") return account;
+      if (command === "sign_in_ways") {
+        return { google: false, github: true, apple: false, email: true };
+      }
+      if (command === "sign_in") return { name: "Ada Lovelace", email: "ada@example.com" };
       if (command === "has_key") return false;
       if (command === "load_history") return history;
       if (command === "clear_history") history = [];
@@ -64,6 +87,9 @@ afterEach(async () => {
   clearMocks();
 });
 
+const open = async (page: string) =>
+  fireEvent.click(await screen.findByRole("button", { name: page }));
+
 it("notices a permission that is allowed while the window stays in the background", async () => {
   render(<Settings />);
   expect(await screen.findAllByText("Allowed")).toHaveLength(1);
@@ -73,7 +99,7 @@ it("notices a permission that is allowed while the window stays in the backgroun
 
 it("does not load the history again while it waits for a permission", async () => {
   render(<Settings />);
-  fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+  await open("History");
   await screen.findByText(/Click “Send”/);
   const asked = (name: string) => calls.filter(([command]) => command === name).length;
   await waitFor(() => expect(asked("load_settings")).toBeGreaterThan(1), { timeout: 4_000 });
@@ -95,6 +121,7 @@ it("explains what full control means, and saves it", async () => {
 
 it("warns about Gemini models that Dex cannot use", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^Google/ }));
   const model = screen.getByLabelText("Model");
   fireEvent.change(model, { target: { value: "gemini-3.8-live" } });
@@ -105,6 +132,7 @@ it("warns about Gemini models that Dex cannot use", async () => {
 
 it("stores a key without keeping it in the page", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^OpenAI/ }));
   const field = screen.getByLabelText("API key");
   fireEvent.change(field, { target: { value: "test-value" } });
@@ -117,6 +145,7 @@ it("stores a key without keeping it in the page", async () => {
 
 it("asks for one key per server, and never carries a typed one over", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^Other/ }));
   expect(screen.queryByText("Save key")).toBeNull();
   const address = screen.getByLabelText("Server address");
@@ -127,6 +156,7 @@ it("asks for one key per server, and never carries a typed one over", async () =
   expect(key().value).toBe("");
 
   fireEvent.change(address, { target: { value: "https://api.groq.com/openai/v1" } });
+  await open("Voice");
   fireEvent.click(screen.getByRole("radio", { name: /^Listen/ }));
   fireEvent.click(screen.getByRole("radio", { name: /^Server voice/ }));
   expect(screen.getAllByText("Save key")).toHaveLength(2); // the model's, and OpenAI's for both
@@ -139,6 +169,7 @@ it("asks for one key per server, and never carries a typed one over", async () =
 
 it("keeps what was entered while looking at another option", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^OpenAI/ }));
   fireEvent.change(screen.getByLabelText("Model"), { target: { value: "model-b" } });
   fireEvent.click(screen.getByRole("radio", { name: /^Google/ }));
@@ -149,6 +180,7 @@ it("keeps what was entered while looking at another option", async () => {
 
 it("saves the chosen model before starting", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^Anthropic/ }));
   fireEvent.click(screen.getByText("Load models"));
   await screen.findByText("2 models available.");
@@ -156,7 +188,7 @@ it("saves the chosen model before starting", async () => {
   fireEvent.click(screen.getByText("Start Dex"));
 
   await waitFor(() => expect(calls).toContainEqual(["set_session", { active: true }]));
-  const saved = { provider: "anthropic", model: "model-b", base_url: null };
+  const saved = { provider: "anthropic", model: "model-b", base_url: null, pace: "quick" };
   expect(calls).toContainEqual([
     "save_settings",
     { settings: expect.objectContaining({ model: saved }) },
@@ -165,8 +197,9 @@ it("saves the chosen model before starting", async () => {
 
 it("previews a new look and saves it", async () => {
   render(<Settings />);
+  await open("Model");
   fireEvent.click(await screen.findByRole("radio", { name: /^OpenAI/ }));
-  fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
+  await open("Appearance");
   fireEvent.click(screen.getByRole("radio", { name: /^Glass/ }));
   fireEvent.click(screen.getByRole("radio", { name: "rose" }));
   fireEvent.click(screen.getByRole("button", { name: "Asleep" }));
@@ -174,7 +207,7 @@ it("previews a new look and saves it", async () => {
   expect(document.querySelector("[data-mood]")?.getAttribute("data-mood")).toBe("asleep");
   expect(calls.some(([command]) => command === "set_glass")).toBe(false); // only a preview
 
-  fireEvent.click(screen.getByRole("tab", { name: "General" }));
+  await open("Model");
   expect(screen.getByRole<HTMLInputElement>("radio", { name: /^OpenAI/ }).checked).toBe(true);
   fireEvent.click(screen.getByRole("radio", { name: /^Demo/ }));
   fireEvent.click(screen.getByText("Save"));
@@ -189,8 +222,105 @@ it("previews a new look and saves it", async () => {
 
 it("shows the history and clears it", async () => {
   render(<Settings />);
-  fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+  await open("History");
   await screen.findByText("Click “Send” (you allowed it)");
   fireEvent.click(screen.getByText("Clear history"));
   await screen.findByText("Nothing yet.");
+});
+
+it("welcomes new people, and saves what they chose at the end", async () => {
+  welcomed = false;
+  render(<Settings />);
+  await screen.findByText("Meet Dex");
+  const next = (name = "Continue") => fireEvent.click(screen.getByRole("button", { name }));
+  next("Get started");
+  screen.getByText("Screen Recording");
+  next();
+  screen.getByRole("radio", { name: /^Demo/ });
+  next();
+  fireEvent.click(screen.getByRole("radio", { name: /^Guide/ }));
+  next();
+  fireEvent.click(screen.getByRole("radio", { name: "rose" }));
+  next();
+  expect(calls.some(([command]) => command === "save_settings")).toBe(false);
+  next("Start Dex");
+  await waitFor(() => expect(calls).toContainEqual(["set_session", { active: true }]));
+  const appearance = { ...PLAIN_LOOK.appearance, accent: "rose" };
+  expect(calls).toContainEqual([
+    "save_settings",
+    { settings: { ...view.settings, control: "guide", appearance, welcomed: true } },
+  ]);
+  screen.getByRole("button", { name: "General" });
+});
+
+it("keeps a key that was typed during the welcome, or says why not", async () => {
+  welcomed = false;
+  refused = "The keychain is locked.";
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Get started" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("radio", { name: /^Google/ }));
+  fireEvent.change(screen.getByLabelText("API key"), { target: { value: "test-value" } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByText("The keychain is locked.");
+  screen.getByText("Choose a brain");
+
+  refused = null;
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await screen.findByText("Who is in charge?");
+  expect(calls).toContainEqual(["set_key", { slot: "gemini", key: "test-value" }]);
+});
+
+it("skips the welcome even if a model is only half chosen", async () => {
+  welcomed = false;
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Get started" }));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.click(screen.getByRole("radio", { name: /^Anthropic/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  await screen.findByRole("button", { name: "General" });
+  expect(calls).toContainEqual([
+    "save_settings",
+    { settings: { ...view.settings, welcomed: true } },
+  ]);
+  screen.getByText("Unsaved changes");
+});
+
+it("keeps what is changed while it saves", async () => {
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("radio", { name: /^Guide/ }));
+  let saved = () => {};
+  saving = new Promise((done) => {
+    saved = done;
+  });
+  fireEvent.click(screen.getByText("Save"));
+  fireEvent.click(screen.getByRole("radio", { name: /^Ask always/ }));
+  saved();
+  await new Promise((done) => setTimeout(done, 20));
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Ask always/ }).checked).toBe(true);
+  screen.getByText("Unsaved changes");
+});
+
+it("signs in with what the project offers, or goes on without", async () => {
+  welcomed = false;
+  account = { available: true, profile: null };
+  render(<Settings />);
+  await screen.findByRole("button", { name: "Continue without an account" });
+  const github = await screen.findByRole("button", { name: "Continue with GitHub" });
+  expect(screen.queryByText("Continue with Google")).toBeNull();
+  fireEvent.click(github);
+  await screen.findByText("Let Dex see and act");
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  await screen.findByText("Hello, Ada");
+  expect(calls).toContainEqual(["sign_in", { way: "github" }]);
+});
+
+it("signs out", async () => {
+  account = { available: true, profile: { name: null, email: "ada@example.com" } };
+  render(<Settings />);
+  await open("Account");
+  screen.getByText("ada@example.com");
+  fireEvent.click(screen.getByText("Sign out"));
+  await screen.findByRole("button", { name: "Continue with GitHub" });
+  expect(calls.some(([command]) => command === "sign_out")).toBe(true);
 });

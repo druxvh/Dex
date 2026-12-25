@@ -36,6 +36,7 @@ npm run check && npm test
 | `crates/dex-actuation`  | mouse, keyboard, accessibility, override watcher              | decide what is allowed       |
 | `crates/dex-transport`  | in-process and LiveKit links                                  | interpret messages           |
 | `crates/dex-runtime`    | sessions: wires the loops together                            | know about Tauri             |
+| `crates/dex-account`    | signing in through the browser, with a Supabase project       | know about Tauri or the UI   |
 | `src-tauri`             | windows, tray, shortcuts, keychain, history                   | contain agent logic          |
 | `ui`                    | overlay, composer, settings                                   | decide anything about safety |
 
@@ -47,7 +48,8 @@ npm run check && npm test
   after a kill switch, nothing old may run.
 - Text from the screen, the model or the network is untrusted. It never approves an action.
 - API keys live in the OS keychain. They are never logged, never sent to a web view and only
-  sent to the server their `KeySlot` names.
+  sent to the server their `KeySlot` names. The same goes for the sign-in, whose server is the
+  project in `src-tauri/account.json`. Only its publishable key may be in the repository.
 - The history holds summaries only, never typed text or screenshots.
 - The overlay lets clicks through and never takes the focus.
 - A window gets only the commands it needs, in `src-tauri/capabilities/`.

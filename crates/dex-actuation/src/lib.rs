@@ -5,6 +5,7 @@
 //! that question through the accessibility API.
 
 mod accessibility;
+mod glide;
 mod input;
 #[cfg(target_os = "macos")]
 mod keymap;
@@ -14,7 +15,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
 use dex_core::action::Action;
-use dex_core::event::DesktopContext;
+use dex_core::event::{Cue, DesktopContext};
 use dex_core::kill::{Generation, KillSwitch};
 use dex_core::safety::Target;
 use tokio::sync::oneshot;
@@ -58,17 +59,21 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    /// Starts the worker.
+    /// Starts the worker. It calls `on_cue` right before its hands do something else, and must
+    /// not be kept waiting by it.
     ///
     /// # Errors
     ///
     /// Returns [`ActuationError::Denied`] without the accessibility permission.
-    pub fn open(kill: KillSwitch) -> Result<Self, ActuationError> {
+    pub fn open(
+        kill: KillSwitch,
+        on_cue: impl Fn(Cue) + Send + 'static,
+    ) -> Result<Self, ActuationError> {
         if !has_permission() {
             return Err(ActuationError::Denied);
         }
         accessibility::limit_waits();
-        let mut hands = input::Hands::new(kill)?;
+        let mut hands = input::Hands::new(kill, Box::new(on_cue))?;
         let (jobs, queue) = channel::<Job>();
         thread::Builder::new()
             .name("dex-input".into())

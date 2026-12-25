@@ -38,4 +38,8 @@ appearance: Appearance,
 /**
  * How long the history is kept.
  */
-history: Retention, };
+history: Retention, 
+/**
+ * Whether the user has been through the welcome.
+ */
+welcomed: boolean, };

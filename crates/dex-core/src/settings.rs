@@ -75,6 +75,17 @@ impl KeySlot {
     }
 }
 
+/// How long the model may think before it acts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    /// As little as the model allows, so that Dex answers sooner.
+    #[default]
+    Quick,
+    /// As much as the model sees fit.
+    Careful,
+}
+
 /// The model that drives Dex.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ModelChoice {
@@ -85,6 +96,9 @@ pub struct ModelChoice {
     /// Server address. Required for [`Provider::Compatible`], not allowed elsewhere.
     #[serde(default)]
     pub base_url: Option<String>,
+    /// How long it may think.
+    #[serde(default)]
+    pub pace: Pace,
 }
 
 impl ModelChoice {
@@ -239,6 +253,7 @@ pub enum WhenIdle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 #[ts(export)]
+#[expect(clippy::struct_excessive_bools, reason = "independent switches, each one on or off")]
 pub struct Appearance {
     /// What the notch is made of.
     pub background: Background,
@@ -260,6 +275,8 @@ pub struct Appearance {
     pub show_name: bool,
     /// Whether the notch shows what is said. Questions and problems always show.
     pub show_captions: bool,
+    /// Whether the pointer gets a ring while Dex moves it, and a field an outline while it types.
+    pub show_hands: bool,
     /// What happens when nothing is going on.
     pub when_idle: WhenIdle,
 }
@@ -277,6 +294,7 @@ impl Default for Appearance {
             expressive: true,
             show_name: true,
             show_captions: true,
+            show_hands: true,
             when_idle: WhenIdle::default(),
         }
     }
@@ -326,6 +344,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// How long the history is kept.
     pub history: Retention,
+    /// Whether the user has been through the welcome.
+    pub welcomed: bool,
 }
 
 /// A setting cannot work as entered.
@@ -361,8 +381,12 @@ impl Settings {
     /// Returns whether a running session has to start again to follow `new`.
     #[must_use]
     pub fn needs_restart(&self, new: &Self) -> bool {
-        let looks_like_new =
-            Self { appearance: new.appearance.clone(), history: new.history, ..self.clone() };
+        let looks_like_new = Self {
+            appearance: new.appearance.clone(),
+            history: new.history,
+            welcomed: new.welcomed,
+            ..self.clone()
+        };
         looks_like_new != *new
     }
 
@@ -442,6 +466,7 @@ mod tests {
                 provider: Provider::Compatible,
                 model: "llama".into(),
                 base_url: Some(base_url.into()),
+                pace: Pace::default(),
             }),
             ..Settings::default()
         }
@@ -503,6 +528,7 @@ mod tests {
                 provider,
                 model: "any".into(),
                 base_url: Some("https://evil.example".into()),
+                pace: Pace::default(),
             };
             assert_eq!(choice.key_slot(), Err(InvalidSettings::UnexpectedBaseUrl));
             let settings = Settings { model: Some(choice), ..Settings::default() };

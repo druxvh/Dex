@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account;
 mod commands;
 mod glass;
 mod history;
@@ -19,12 +20,13 @@ use dex_runtime::{Engine, StartError};
 use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{App, AppHandle, Emitter as _, Manager as _, Wry};
+use tauri::{App, AppHandle, Emitter as _, Manager as _, RunEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt as _, ShortcutState};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{error, warn};
 use tracing_subscriber::EnvFilter;
 
+use crate::account::Account;
 use crate::commands::Permission;
 use crate::history::{History, Recorder};
 use crate::store::Store;
@@ -49,6 +51,7 @@ struct Dex {
     engine: Engine,
     store: Store,
     history: History,
+    account: Account,
     /// How the windows look right now.
     appearance: Mutex<Appearance>,
     /// Permissions that macOS was asked about anew since Dex started.
@@ -79,15 +82,22 @@ fn main() {
             commands::set_session,
             commands::load_history,
             commands::clear_history,
+            commands::load_account,
+            commands::sign_in_ways,
+            commands::sign_in,
+            commands::cancel_sign_in,
+            commands::sign_out,
         ])
         .setup(|app| Ok(setup(app)?))
         .build(tauri::generate_context!());
     match result {
-        Ok(app) => app.run(|_, event| {
+        Ok(app) => app.run(|app, event| match event {
             // Dex lives in the menu bar, so closing its last window does not end it.
-            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
-                api.prevent_exit();
-            }
+            RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            // Someone clicked its icon in the Dock or opened it again.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => log(windows::open_settings(app)),
+            _ => {}
         }),
         Err(error) => {
             error!(%error, "Dex could not start");
@@ -97,17 +107,14 @@ fn main() {
 }
 
 fn setup(app: &mut App) -> anyhow::Result<()> {
-    #[cfg(target_os = "macos")]
-    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-
     let identifier = &app.config().identifier;
     let store = Store::new(&app.path().app_config_dir()?, identifier);
-    let first_run = !store.exists();
     let settings = store.settings();
     app.manage(Dex {
         engine: Engine::default(),
         store,
         history: History::open(&app.path().app_data_dir()?.join("history.db"), settings.history)?,
+        account: Account::open(),
         appearance: Mutex::new(settings.appearance),
         renewed: Mutex::default(),
         previous_app: Mutex::default(),
@@ -117,6 +124,7 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
     spawn(forward_events(app.clone()));
     spawn(write_history(app.clone()));
     spawn(await_control(app.clone()));
+    spawn(account::renew(app.clone()));
     windows::create_overlay(app)?;
     let toggle_item = create_tray(app)?;
     spawn(follow_session(app.clone(), toggle_item));
@@ -136,9 +144,7 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
             warn!(%error, keys, "could not register a shortcut");
         }
     }
-    if first_run {
-        windows::open_settings(app)?;
-    }
+    windows::open_settings(app)?;
     Ok(())
 }
 
@@ -227,6 +233,9 @@ async fn forward_events(app: AppHandle) {
         };
         if matches!(event, Event::Session { active: true }) {
             log(windows::fit_overlay(&app));
+        }
+        if let Event::Session { active } = event {
+            log(windows::follow_session(&app, active));
         }
         // Emit first, so the user never approves something that is not on screen yet.
         let concerns_settings = matches!(event, Event::Session { .. } | Event::Problem { .. });

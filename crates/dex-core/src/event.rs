@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::action::{Action, ActionId};
+use crate::geometry::{Point, Rect};
 use crate::kill::Generation;
 use crate::safety::Reason;
 use crate::settings::Appearance;
@@ -53,6 +54,8 @@ pub enum ActionStatus {
         /// Why the gate asked.
         reason: Reason,
     },
+    /// Allowed, and happening right now.
+    Running,
     /// Finished successfully.
     Done,
     /// Refused by the safety gate or by the user.
@@ -82,6 +85,30 @@ pub struct ActionRecord {
     pub status: ActionStatus,
 }
 
+/// What Dex's hands are doing right now, so that the overlay can make it visible.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Cue {
+    /// The pointer sets off, and arrives after `millis`.
+    Glide {
+        /// Where it is.
+        from: Point,
+        /// Where it goes.
+        to: Point,
+        /// How long that takes.
+        millis: u32,
+    },
+    /// A mouse button goes down where the pointer is.
+    Press,
+    /// Text goes into a field. Never says which text.
+    Typing {
+        /// The field, if its place is known.
+        area: Option<Rect>,
+    },
+    /// The hands are still again.
+    Rest,
+}
+
 /// Something that happened, for any loop or window that cares.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -101,6 +128,18 @@ pub enum Event {
     Caption(Caption),
     /// An action changed status.
     Action(ActionRecord),
+    /// Dex's hands began to do something else.
+    Hands {
+        /// What they do.
+        cue: Cue,
+    },
+    /// The model's server asked for a pause, and Dex goes on after it.
+    Waiting {
+        /// Who asked for it.
+        service: String,
+        /// Length of the pause.
+        seconds: u32,
+    },
     /// The user started speaking over the agent.
     BargeIn,
     /// The kill switch fired.
@@ -187,6 +226,13 @@ pub enum AgentMessage {
         /// The stamp of the request behind it. The desktop drops the action if that
         /// request has been cancelled.
         generation: Generation,
+    },
+    /// The model's server asked for a pause, and the agent goes on after it.
+    Waiting {
+        /// Who asked for it.
+        service: String,
+        /// Length of the pause.
+        seconds: u32,
     },
     /// The agent could not continue.
     Problem {

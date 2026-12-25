@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "settings",
-  "description": "Preferences and API keys. Keys can be written but never read back.",
+  "description": "Preferences, API keys and the account. Keys can be written but never read back.",
   "windows": ["settings"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
     "allow-load-settings",
     "allow-save-settings",
     "allow-has-key",
@@ -14,6 +15,11 @@
     "allow-open-permission",
     "allow-set-session",
     "allow-load-history",
-    "allow-clear-history"
+    "allow-clear-history",
+    "allow-load-account",
+    "allow-sign-in-ways",
+    "allow-sign-in",
+    "allow-cancel-sign-in",
+    "allow-sign-out"
   ]
 }

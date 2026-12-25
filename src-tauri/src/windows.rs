@@ -22,6 +22,9 @@ const COMPOSER_TOP: f64 = 96.0;
 /// Creates the overlay: it covers the main display, lets every click through and can
 /// never take the focus.
 pub(crate) fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
+    // Whether a window may ever show over an application that fills the screen is settled when it
+    // is created. Leaving the Dock later is too late.
+    show_in_dock(app, false)?;
     let window = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("overlay.html".into()))
         .title("Dex")
         .transparent(true)
@@ -148,27 +151,77 @@ fn release_focus(_app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Shows Dex in the Dock and the app switcher, or only in the menu bar.
+///
+/// Only an application without a Dock icon may draw over another one that fills the screen. See
+/// [`create_overlay`] and [`belongs_in_dock`].
+#[cfg(target_os = "macos")]
+fn show_in_dock(app: &AppHandle, shown: bool) -> tauri::Result<()> {
+    use tauri::ActivationPolicy::{Accessory, Regular};
+
+    app.set_activation_policy(if shown { Regular } else { Accessory })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn show_in_dock(_app: &AppHandle, _shown: bool) -> tauri::Result<()> {
+    Ok(())
+}
+
+/// Settings is a window like any other. But while Dex works, its questions have to show over an
+/// application that fills the screen, so then it steps back as soon as the user is elsewhere.
+const fn belongs_in_dock(is_open: bool, has_focus: bool, is_running: bool) -> bool {
+    is_open && (has_focus || !is_running)
+}
+
+/// Updates the Dock after a session started or ended.
+pub(crate) fn follow_session(app: &AppHandle, is_running: bool) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(SETTINGS) else { return Ok(()) };
+    let is_open = window.is_visible()? || window.is_minimized()?;
+    show_in_dock(app, belongs_in_dock(is_open, window.is_focused()?, is_running))
+}
+
 /// Shows settings, creating the window the first time.
 pub(crate) fn open_settings(app: &AppHandle) -> tauri::Result<()> {
+    show_in_dock(app, true)?;
     if let Some(window) = app.get_webview_window(SETTINGS) {
         window.show()?;
         window.unminimize()?;
         return window.set_focus();
     }
-    let window = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
-        .title("Dex Settings")
-        .inner_size(720.0, 640.0)
-        .min_inner_size(560.0, 480.0)
-        .center()
-        .build()?;
+    let builder = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
+        .title("Dex")
+        .inner_size(880.0, 640.0)
+        .min_inner_size(720.0, 520.0)
+        .center();
+    // The page draws up to the upper edge, around the buttons that close the window.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(LogicalPosition::new(18.0, 22.0));
+    let window = builder.build()?;
     let handle = app.clone();
     window.on_window_event(move |event| {
-        // Only hidden, so that whatever has not been saved is still there next time.
-        if let WindowEvent::CloseRequested { api, .. } = event
-            && let Some(window) = handle.get_webview_window(SETTINGS)
-        {
-            api.prevent_close();
-            crate::log(window.hide().and_then(|()| release_focus(&handle)));
+        let Some(window) = handle.get_webview_window(SETTINGS) else { return };
+        match event {
+            // Only hidden, so that whatever has not been saved is still there next time.
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let hidden = window
+                    .hide()
+                    .and_then(|()| release_focus(&handle))
+                    .and_then(|()| show_in_dock(&handle, false));
+                crate::log(hidden);
+            }
+            WindowEvent::Focused(has_focus) => {
+                let is_running = handle.state::<Dex>().engine.is_active();
+                let shown = window.is_visible().and_then(|is_visible| {
+                    let is_open = is_visible || window.is_minimized()?;
+                    show_in_dock(&handle, belongs_in_dock(is_open, *has_focus, is_running))
+                });
+                crate::log(shown);
+            }
+            _ => {}
         }
     });
     window.set_focus()
@@ -239,4 +292,17 @@ pub(crate) fn safe_area_top(app: &AppHandle) -> f64 {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn safe_area_top(_app: &AppHandle) -> f64 {
     0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::belongs_in_dock;
+
+    #[test]
+    fn dex_leaves_the_dock_when_a_question_may_have_to_show_over_another_app() {
+        assert!(belongs_in_dock(true, false, false), "open settings can be switched to");
+        assert!(belongs_in_dock(true, true, true));
+        assert!(!belongs_in_dock(true, false, true), "the user works in another app");
+        assert!(!belongs_in_dock(false, false, false));
+    }
 }

@@ -52,6 +52,10 @@ show_name: boolean,
  */
 show_captions: boolean, 
 /**
+ * Whether the pointer gets a ring while Dex moves it, and a field an outline while it types.
+ */
+show_hands: boolean, 
+/**
  * What happens when nothing is going on.
  */
 when_idle: WhenIdle, };

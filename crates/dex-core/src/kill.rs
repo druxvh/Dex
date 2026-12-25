@@ -1,5 +1,6 @@
 //! The kill switch: one call cancels everything queued or running.
 
+use std::collections::VecDeque;
 use std::hash::{BuildHasher as _, RandomState};
 use std::time::{Duration, Instant};
 
@@ -96,9 +97,70 @@ impl OverrideDetector {
     }
 }
 
+/// Notices the user grabbing the mouse while Dex is moving it.
+///
+/// Dex puts the pointer somewhere else every few milliseconds, which undoes most of what the
+/// user does. A single look therefore says little, and it is the sum that counts.
+#[derive(Debug)]
+pub struct GrabDetector {
+    /// Where Dex put the pointer lately. The system may be a few steps behind.
+    trail: VecDeque<(i32, i32)>,
+    /// How far the user has pushed the pointer off its way in total.
+    push: (f64, f64),
+}
+
+impl GrabDetector {
+    /// Steps the system may lag behind.
+    const LAG: usize = 4;
+
+    /// Starts watching a movement from `position`.
+    #[must_use]
+    pub fn new(position: (i32, i32)) -> Self {
+        Self { trail: VecDeque::from([position]), push: (0.0, 0.0) }
+    }
+
+    /// Records where Dex put the pointer.
+    pub fn moved_to(&mut self, position: (i32, i32)) {
+        if self.trail.len() == Self::LAG {
+            self.trail.pop_front();
+        }
+        self.trail.push_back(position);
+    }
+
+    /// Feeds where the pointer really is. Returns whether the user has taken over.
+    pub fn is_grabbed(&mut self, actual: (i32, i32)) -> bool {
+        let offset = |from: &(i32, i32)| {
+            (f64::from(actual.0) - f64::from(from.0), f64::from(actual.1) - f64::from(from.1))
+        };
+        let nearest = self
+            .trail
+            .iter()
+            .map(offset)
+            .min_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)))
+            .unwrap_or_default();
+        self.push = (self.push.0 + nearest.0, self.push.1 + nearest.1);
+        self.push.0.hypot(self.push.1) > OVERRIDE_DISTANCE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hand_on_the_mouse_is_noticed_although_dex_keeps_moving_it() {
+        let glide = |push: fn(i32) -> i32| {
+            let mut grab = GrabDetector::new((0, 0));
+            (1..30).any(|step| {
+                grab.moved_to((step * 40, 0));
+                // The system is two steps behind.
+                grab.is_grabbed(((step - 2).max(0) * 40, push(step)))
+            })
+        };
+        assert!(!glide(|_| 0), "lagging behind is not a grab");
+        assert!(!glide(|step| step % 2 * 2 - 1), "neither is a trembling hand");
+        assert!(glide(|_| 3), "3 points in every step are one");
+    }
 
     #[tokio::test]
     async fn triggering_cancels_queued_work_but_not_later_work() {

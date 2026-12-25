@@ -11,7 +11,7 @@ import { lookedAt, type Mood, useMood } from "./mood";
 import { Question } from "./Question";
 import { Transcript } from "./Transcript";
 
-const RADIUS = 28;
+const RADIUS = 12;
 const GROW = { type: "spring", stiffness: 320, damping: 30, mass: 0.9 } as const;
 const FOLDED = { opacity: 0, y: -28, scale: 0.86 };
 const FADED = 0.4;
@@ -28,9 +28,9 @@ type Props = {
   mood?: Mood | undefined;
 };
 
-/** The pill at the top of the screen: Dex's face, and what it is saying. */
+/** The panel at the top of the screen: Dex's face, and what it is saying. */
 export function Notch({ overlay, look, onResize, preview = false, mood: forced }: Props) {
-  const pill = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const { state } = overlay;
   const { appearance, can_blur } = look;
@@ -43,10 +43,10 @@ export function Notch({ overlay, look, onResize, preview = false, mood: forced }
   // Also renders when the notch starts to leave, so the glass leaves with it.
   const present = useIsPresent();
   const faded = present && appearance.when_idle === "fade" && isQuiet(overlay);
-  useGlass(pill, radius, !preview && can_blur && background === "glass");
+  useGlass(panel, radius, !preview && can_blur && background === "glass");
 
   useLayoutEffect(() => {
-    const element = pill.current;
+    const element = panel.current;
     if (!element) return;
     const observer = new ResizeObserver(() => {
       // The layout size, not the animated one: the spring only transforms.
@@ -68,7 +68,7 @@ export function Notch({ overlay, look, onResize, preview = false, mood: forced }
     >
       <LayoutGroup>
         <motion.div
-          ref={pill}
+          ref={panel}
           layout
           transition={GROW}
           style={{ borderRadius: radius }}
@@ -108,7 +108,7 @@ export function directionTo({ x, y }: Point, position: Position): Point {
 
 /** Shows one thing at a time, the most urgent first. */
 function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
-  const { asking, problem, lines } = overlay;
+  const { asking, problem, pause, lines, doing } = overlay;
   let content: { key: string; body: ReactNode } | null = null;
   if (asking) {
     content = { key: `question-${asking.id}`, body: <Question record={asking} /> };
@@ -119,8 +119,20 @@ function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
       </p>
     );
     content = { key: "problem", body };
-  } else if (captions && lines.length > 0) {
-    content = { key: "transcript", body: <Transcript lines={lines} /> };
+  } else if (pause) {
+    content = { key: "pause", body: <p className="notch-pause">{pause}</p> };
+  } else if (captions && (lines.length > 0 || doing)) {
+    const body = (
+      <>
+        {lines.length > 0 && <Transcript lines={lines} />}
+        {doing && (
+          <p className="notch-doing">
+            <span>{doing}</span>
+          </p>
+        )}
+      </>
+    );
+    content = { key: "transcript", body };
   }
   return (
     // One leaves before the next arrives, so the notch never has to fit both.

@@ -17,6 +17,11 @@ fn main() {
         "set_session",
         "load_history",
         "clear_history",
+        "load_account",
+        "sign_in_ways",
+        "sign_in",
+        "cancel_sign_in",
+        "sign_out",
     ]);
     let attributes = tauri_build::Attributes::new().app_manifest(commands);
     if let Err(error) = tauri_build::try_build(attributes) {

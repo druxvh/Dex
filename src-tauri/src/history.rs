@@ -75,6 +75,7 @@ impl Recorder {
                         self.asking = Some(action.id);
                         return None;
                     }
+                    ActionStatus::Running => return None,
                     ActionStatus::Done => ("done", ""),
                     ActionStatus::Denied { message } => ("denied", message.as_str()),
                     ActionStatus::Cancelled => ("cancelled", ""),

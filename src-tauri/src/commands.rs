@@ -3,6 +3,7 @@
 use std::sync::PoisonError;
 use std::time::Duration;
 
+use dex_account::{Profile, Way, Ways};
 use dex_core::event::Event;
 use dex_core::geometry::Rect;
 use dex_core::settings::{Appearance, KeySlot, ModelChoice, Settings};
@@ -37,6 +38,14 @@ impl<E: std::error::Error> From<E> for CommandError {
 }
 
 type Result<T> = std::result::Result<T, CommandError>;
+
+/// Words an error for the user, and logs only what caused it: what the server says can name them.
+fn told(error: &anyhow::Error) -> CommandError {
+    if let Some(cause) = error.source() {
+        warn!(cause, "the account did not work");
+    }
+    CommandError(error.to_string())
+}
 
 /// What the overlay needs to draw its first frame.
 #[derive(Debug, Serialize)]
@@ -221,6 +230,53 @@ pub(crate) async fn list_models(dex: State<'_, Dex>, choice: ModelChoice) -> Res
     Ok(models)
 }
 
+/// What settings shows about the account. Never the sign-in itself.
+#[derive(Debug, Serialize)]
+pub(crate) struct AccountView {
+    /// Whether this build has accounts at all.
+    available: bool,
+    profile: Option<Profile>,
+}
+
+#[tauri::command]
+pub(crate) async fn load_account(dex: State<'_, Dex>) -> Result<AccountView> {
+    let available = dex.account.is_available();
+    let store = dex.store.clone();
+    let session = spawn_blocking(move || available.then(|| store.account()).flatten()).await?;
+    Ok(AccountView { available, profile: session.map(|session| session.profile().clone()) })
+}
+
+#[tauri::command]
+pub(crate) async fn sign_in_ways(dex: State<'_, Dex>) -> Result<Ways> {
+    Ok(dex.account.ways().await?)
+}
+
+/// Waits until the user is back from the browser. Returns nothing if they gave up.
+#[tauri::command]
+pub(crate) async fn sign_in(
+    app: AppHandle,
+    dex: State<'_, Dex>,
+    way: Way,
+) -> Result<Option<Profile>> {
+    let Some(session) = dex.account.sign_in(&way).await.map_err(|error| told(&error))? else {
+        return Ok(None);
+    };
+    let profile = dex.account.keep(&dex.store, session).await.map_err(|error| told(&error))?;
+    windows::open_settings(&app)?;
+    Ok(Some(profile))
+}
+
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri passes the state by value")]
+pub(crate) fn cancel_sign_in(dex: State<'_, Dex>) {
+    dex.account.cancel();
+}
+
+#[tauri::command]
+pub(crate) async fn sign_out(dex: State<'_, Dex>) -> Result<()> {
+    dex.account.sign_out(&dex.store).await.map_err(|error| told(&error))
+}
+
 /// A macOS privacy permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -304,4 +360,24 @@ pub(crate) async fn set_session(app: AppHandle, active: bool) -> Result<()> {
         app.state::<Dex>().engine.stop();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Keys and the account are for settings alone. The other windows show text from outside.
+    #[test]
+    fn only_settings_can_reach_keys_and_the_account() {
+        let sensitive = ["key", "account", "sign", "settings", "session", "permission"];
+        for (window, file) in [
+            ("overlay", include_str!("../capabilities/overlay.json")),
+            ("composer", include_str!("../capabilities/composer.json")),
+        ] {
+            let capability: serde_json::Value = serde_json::from_str(file).unwrap();
+            assert_eq!(capability["windows"], serde_json::json!([window]));
+            for permission in capability["permissions"].as_array().unwrap() {
+                let name = permission.as_str().unwrap();
+                assert!(!sensitive.iter().any(|word| name.contains(word)), "{window}: {name}");
+            }
+        }
+    }
 }

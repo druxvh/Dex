@@ -1271,6 +1271,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "block2",
+ "dex-account",
  "dex-agent",
  "dex-core",
  "dex-runtime",
@@ -1291,6 +1292,24 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "dex-account"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.4",
+ "reqwest 0.13.5",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

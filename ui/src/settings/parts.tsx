@@ -1,35 +1,60 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { KeySlot } from "../bindings/KeySlot";
 import { ipc } from "../lib/ipc";
 import { slotName } from "./keys";
 
 /** One topic in the settings window. */
-export function Section(props: { title: string; hint: string; children: ReactNode }) {
+export function Section(props: { title: string; hint?: string; children: ReactNode }) {
   return (
-    <section className="grid gap-3 border-t border-white/8 py-6 first:border-t-0">
+    <section className="section">
       <header>
-        <h2 className="text-[15px] font-semibold">{props.title}</h2>
-        <p className="mt-0.5 text-[13px] text-white/55">{props.hint}</p>
+        <h2>{props.title}</h2>
+        {props.hint && <p className="hint">{props.hint}</p>}
       </header>
       {props.children}
     </section>
   );
 }
 
-/** Radio buttons with an explanation under each. */
-export function Choices<T extends string>(props: {
+/** Rows that belong together, with a line between them. */
+export function Card({ children }: { children: ReactNode }) {
+  return <div className="card">{children}</div>;
+}
+
+/** A name and an explanation on the left, and what changes it on the right. */
+export function Row(props: { title: string; hint?: string | undefined; children: ReactNode }) {
+  return (
+    <div className="row">
+      <div className="min-w-0 flex-1">
+        <p className="row-title">{props.title}</p>
+        {props.hint && <p className="hint">{props.hint}</p>}
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+type Option<T> = { value: T; title: string; hint: string };
+type OptionsProps<T> = {
   label: string;
   value: T;
-  options: { value: T; title: string; hint: string }[];
+  options: Option<T>[];
   onChange: (value: T) => void;
-}) {
+};
+
+/** Radio buttons with an explanation under each, for choices that need one. */
+export function Choices<T extends string>(props: OptionsProps<T>) {
   const name = useId();
   return (
-    <div
-      role="radiogroup"
-      aria-label={props.label}
-      className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-2"
-    >
+    <div role="radiogroup" aria-label={props.label} className="choices">
       {props.options.map(({ value, title, hint }) => (
         <label key={value} className="choice">
           <input
@@ -39,11 +64,35 @@ export function Choices<T extends string>(props: {
             checked={props.value === value}
             onChange={() => props.onChange(value)}
           />
-          <span className="block text-[13px] font-medium">{title}</span>
-          <span className="block text-[12px] leading-snug text-white/50">{hint}</span>
+          <span className="row-title">{title}</span>
+          <span className="hint">{hint}</span>
         </label>
       ))}
     </div>
+  );
+}
+
+/** A row to pick one of a few options, which explains the one that is picked. */
+export function Segments<T extends string>(props: OptionsProps<T>) {
+  const name = useId();
+  const picked = props.options.find(({ value }) => value === props.value);
+  return (
+    <Row title={props.label} hint={picked?.hint}>
+      <div role="radiogroup" aria-label={props.label} className="segments">
+        {props.options.map(({ value, title }) => (
+          <label key={value} className="segment">
+            <input
+              type="radio"
+              className="sr-only"
+              name={name}
+              checked={props.value === value}
+              onChange={() => props.onChange(value)}
+            />
+            {title}
+          </label>
+        ))}
+      </div>
+    </Row>
   );
 }
 
@@ -55,14 +104,16 @@ export function Toggle(props: {
   onChange: (value: boolean) => void;
 }) {
   return (
-    <label className="flex items-center gap-3 text-[13px]">
+    <label className="row">
       <span className="flex-1">
-        <span className="block font-medium">{props.title}</span>
-        <span className="block text-[12px] text-white/50">{props.hint}</span>
+        <span className="row-title">{props.title}</span>
+        <span className="hint">{props.hint}</span>
       </span>
       <input
         type="checkbox"
-        className="size-4 accent-mint"
+        role="switch"
+        aria-checked={props.value}
+        className="switch"
         checked={props.value}
         onChange={(event) => props.onChange(event.target.checked)}
       />
@@ -89,10 +140,10 @@ export function Field(props: {
 }) {
   const list = useId();
   return (
-    <label className="grid gap-1 text-[12px] text-white/60">
+    <label className="label">
       {props.label}
       <input
-        className="field text-white"
+        className="field"
         value={props.value}
         placeholder={props.placeholder}
         list={props.suggestions ? list : undefined}
@@ -123,6 +174,9 @@ export function KeyField({ slot, label }: { slot: KeySlot; label: string }) {
   return <SlotField key={slotName(slot)} slot={slot} label={label} />;
 }
 
+/** Keys that were typed but not saved yet, as functions that save one and say if it worked. */
+export const TypedKeys = createContext<Set<() => Promise<boolean>> | null>(null);
+
 function SlotField({ slot, label }: { slot: KeySlot; label: string }) {
   const [key, setKey] = useState("");
   const [stored, setStored] = useState(false);
@@ -142,19 +196,31 @@ function SlotField({ slot, label }: { slot: KeySlot; label: string }) {
         setKey("");
         setProblem(null);
         setStored(value !== null);
+        return true;
       },
-      (reason: unknown) => setProblem(String(reason)),
+      (reason: unknown) => {
+        setProblem(String(reason));
+        return false;
+      },
     );
+
+  const typed = useContext(TypedKeys);
+  useEffect(() => {
+    if (!typed || key.trim() === "") return;
+    const save = () => write(key);
+    typed.add(save);
+    return () => void typed.delete(save);
+  });
 
   return (
     <form
-      className="grid gap-1"
+      className="grid gap-1.5"
       onSubmit={(event) => {
         event.preventDefault();
         void write(key);
       }}
     >
-      <label htmlFor={id} className="text-[12px] text-white/60">
+      <label htmlFor={id} className="label">
         {label}
       </label>
       <div className="flex gap-2">
@@ -183,7 +249,7 @@ function SlotField({ slot, label }: { slot: KeySlot; label: string }) {
 
 export function Problem({ children }: { children: ReactNode }) {
   return (
-    <p role="alert" className="text-[12px] text-amber-300">
+    <p role="alert" className="problem">
       {children}
     </p>
   );
