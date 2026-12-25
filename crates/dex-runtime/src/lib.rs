@@ -7,6 +7,7 @@ mod actuate;
 mod approvals;
 mod downlink;
 pub mod permissions;
+mod say;
 mod voice;
 
 use std::collections::HashMap;

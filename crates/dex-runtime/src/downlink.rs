@@ -72,6 +72,11 @@ impl Downlink {
                                 // Nobody can speak to someone who goes on talking.
                                 self.shared.hush();
                             }
+                            if let (Voice::Narrated(narrator), true) =
+                                (&self.voice, state != AgentState::Idle)
+                            {
+                                narrator.prepare();
+                            }
                         }
                         Some(AgentMessage::Caption(caption)) => {
                             if caption.speaker == Who::Agent && !hushed {
