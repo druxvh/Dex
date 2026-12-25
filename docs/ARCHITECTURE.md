@@ -78,6 +78,10 @@ Most of the time between a request and the first click is the model's. What Dex 
 - **Waiting for the screen, not the clock.** After an action the agent looks as soon as the screen
   has reacted and been calm for 180 ms, and goes on after 0.7 s if nothing happened.
 - **Open connections** are kept between turns.
+- **The Mac's voice is started ahead** and waits for a text, and Dex plays what it says while the
+  rest is still being rendered. So the first word comes about half a second after its sentence
+  instead of two. When Dex hears its name, it also makes macOS load the voice again.
+- `open -a Dex --args --speed-test` gives Dex ten everyday tasks and opens a table with the times.
 - When a provider makes Dex wait, for example on a free plan, the notch says so.
 
 The log has the milliseconds of each step. [LIVE.md](LIVE.md) is the plan for what is left.

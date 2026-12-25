@@ -68,6 +68,8 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
   **Ask always** asks before every action. **Full control** does everything without asking.
+- In **Guarded** it also asks before it opens a website, and shows you the whole address: the site
+  learns everything in it.
 - You see what it does: the pointer glides with a ring around it, and the notch says what is next.
 - Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
 - Dex never types into password fields, in any mode.
@@ -97,3 +99,7 @@ Then choose **LiveKit room** in Settings.
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together.
 [CLAUDE.md](CLAUDE.md) has the commands, rules and which skill to use for what. The skills are
 pinned in `.claude/skills.lock`, and `scripts/setup-skills.sh` installs them.
+
+To see how fast Dex is on your Mac and with your model, quit it and run
+`open -a Dex --args --speed-test`. It works on ten harmless tasks while you watch, which takes a few
+minutes, and then opens a table with the times. Moving the mouse stops the task it is working on.
