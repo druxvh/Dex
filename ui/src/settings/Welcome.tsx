@@ -1,12 +1,11 @@
 import { motion } from "motion/react";
 import { type ReactNode, useState } from "react";
 import type { Settings } from "../bindings/Settings";
-import type { AccountView, Profile, SettingsView } from "../lib/ipc";
+import type { AccountView, SettingsView } from "../lib/ipc";
 import { Look } from "./AppearanceSection";
 import { ModelSection } from "./ModelSection";
 import { Problem, TypedKeys } from "./parts";
 import { ControlChoices, Permissions } from "./Settings";
-import { SignIn } from "./SignIn";
 
 type Props = {
   view: SettingsView;
@@ -14,7 +13,6 @@ type Props = {
   account: AccountView;
   problem: string | null;
   onChange: (part: Partial<Settings>) => void;
-  onSignedIn: (profile: Profile) => void;
   /** Saves everything and ends the welcome. */
   onDone: (start: boolean) => void;
 };
@@ -25,7 +23,7 @@ const SHORTCUTS = [
   ["Esc Esc", "Stop everything at once"],
 ];
 
-/** The first steps with Dex: who you are, what it may do and how it looks. */
+/** The first steps with Dex: what it may do and how it looks. */
 export function Welcome(props: Props) {
   const { view, draft, account, problem, onChange, onDone } = props;
   const [at, setAt] = useState(0);
@@ -44,16 +42,7 @@ export function Welcome(props: Props) {
     {
       title: name ? `Hello, ${name}` : "Meet Dex",
       text: "It sees your screen, talks with you, and points, clicks and types for you.",
-      body: account.available && !account.profile && (
-        <div className="card">
-          <SignIn
-            onDone={(profile) => {
-              props.onSignedIn(profile);
-              setAt(1);
-            }}
-          />
-        </div>
-      ),
+      body: null,
     },
     {
       title: "Let Dex see and act",
@@ -143,12 +132,9 @@ export function Welcome(props: Props) {
           className="button button-primary"
           onClick={() => (isLast ? onDone(true) : void go(at + 1))}
         >
-          {isLast ? "Start Dex" : at === 0 ? withoutAccount(account) : "Continue"}
+          {isLast ? "Start Dex" : at === 0 ? "Get started" : "Continue"}
         </button>
       </footer>
     </div>
   );
 }
-
-const withoutAccount = ({ available, profile }: AccountView) =>
-  available && !profile ? "Continue without an account" : "Get started";

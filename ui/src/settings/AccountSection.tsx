@@ -6,11 +6,12 @@ import { SignIn } from "./SignIn";
 type Props = {
   account: AccountView;
   onChange: (profile: Profile | null) => void;
+  onGate: () => void;
   onWelcome: () => void;
 };
 
 /** Who is signed in. Dex works the same without. */
-export function AccountSection({ account, onChange, onWelcome }: Props) {
+export function AccountSection({ account, onChange, onGate, onWelcome }: Props) {
   const [problem, setProblem] = useState<string | null>(null);
   const { available, profile } = account;
   const signOut = () =>
@@ -49,6 +50,13 @@ export function AccountSection({ account, onChange, onWelcome }: Props) {
       </Section>
       <Section title="Welcome">
         <Card>
+          {!profile && (
+            <Row title="Show the sign-in page" hint="The first thing Dex shows on a new computer.">
+              <button type="button" className="button" onClick={onGate}>
+                Show
+              </button>
+            </Row>
+          )}
           <Row title="Show the welcome again" hint="Goes through the first steps once more.">
             <button type="button" className="button" onClick={onWelcome}>
               Show

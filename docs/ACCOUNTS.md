@@ -1,8 +1,12 @@
 # Accounts
 
 People can sign in to Dex with Google, GitHub, Apple or a link by email. It is optional: without
-an account everything works, and a build without a project does not mention signing in at all
-during the welcome.
+an account everything works.
+
+The sign-in page is the first thing Dex shows, until somebody signs in or presses **Skip for now**. It
+comes back with **Settings → Account → Show the sign-in page**. A build with a project offers the ways
+below there. One without shows an email and a password field, which are only a design so far: what is
+typed there is neither kept nor sent.
 
 The accounts live in a [Supabase](https://supabase.com) project of your own.
 

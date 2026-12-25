@@ -1,6 +1,6 @@
 /**
  * Shows the windows in a normal browser: the overlay with a button for every state, and
- * `#settings`, `#welcome` and `#composer`. Development only: not part of the build.
+ * `#signin`, `#settings`, `#welcome` and `#composer`. Development only: not part of the build.
  */
 import "../style.css";
 import { emit } from "@tauri-apps/api/event";
@@ -12,6 +12,8 @@ import { PLAIN_LOOK } from "../lib/look";
 import { mount } from "../lib/mount";
 import { Overlay } from "../overlay/Overlay";
 import { Settings } from "../settings/Settings";
+
+const page = location.hash.slice(1);
 
 const settings: SettingsView = {
   settings: {
@@ -47,7 +49,8 @@ mockIPC(
     if (command === "load_history") return history;
     if (command === "load_settings") return settings;
     if (command === "has_key") return true;
-    if (command === "load_account") return { available: true, profile: null };
+    // `#signin-ways` is what a build with accounts shows.
+    if (command === "load_account") return { available: page !== "signin", profile: null };
     if (command === "sign_in_ways") {
       return { google: true, github: true, apple: false, email: true };
     }
@@ -231,14 +234,8 @@ function Stage() {
   );
 }
 
-const page = location.hash.slice(1);
-document.body.className = { "": "overlay", welcome: "settings" }[page] ?? page;
-mount(
-  page === "settings" || page === "welcome" ? (
-    <Settings />
-  ) : page === "composer" ? (
-    <Composer />
-  ) : (
-    <Stage />
-  ),
-);
+const isSettings = ["settings", "welcome", "signin", "signin-ways"].includes(page);
+if (page.startsWith("signin")) localStorage.clear();
+else localStorage.setItem("sign-in-skipped", "yes");
+document.body.className = isSettings ? "settings" : page || "overlay";
+mount(isSettings ? <Settings /> : page === "composer" ? <Composer /> : <Stage />);

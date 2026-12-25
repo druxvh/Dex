@@ -3,6 +3,7 @@ import type { Settings as Saved } from "../bindings/Settings";
 import { type AccountView, ipc, onEvent, type Profile, type SettingsView } from "../lib/ipc";
 import { AccountSection } from "./AccountSection";
 import { AppearanceSection } from "./AppearanceSection";
+import { Gate, wasSkipped } from "./Gate";
 import { HistorySection } from "./HistorySection";
 import { Icon, type IconName } from "./Icon";
 import { ModelSection } from "./ModelSection";
@@ -38,6 +39,7 @@ export function Settings() {
   const [account, setAccount] = useState<AccountView>({ available: false, profile: null });
   const [problem, setProblem] = useState<string | null>(null);
   const [page, setPage] = useState<Page>("General");
+  const [isAtGate, setAtGate] = useState(() => !wasSkipped());
 
   const refresh = useCallback(
     () =>
@@ -112,6 +114,9 @@ export function Settings() {
   };
   const setProfile = (profile: Profile | null) => setAccount({ ...account, profile });
 
+  if (isAtGate && !account.profile) {
+    return <Gate account={account} onSignedIn={setProfile} onSkip={() => setAtGate(false)} />;
+  }
   if (!draft.welcomed) {
     const finish = async (start: boolean) => {
       if (await save({ ...draft, welcomed: true })) {
@@ -129,7 +134,6 @@ export function Settings() {
         account={account}
         problem={problem}
         onChange={change}
-        onSignedIn={setProfile}
         onDone={(start) => void finish(start)}
       />
     );
@@ -199,6 +203,7 @@ export function Settings() {
             <AccountSection
               account={account}
               onChange={setProfile}
+              onGate={() => setAtGate(true)}
               onWelcome={() => change({ welcomed: false })}
             />
           </main>

@@ -49,6 +49,9 @@ vi.stubGlobal(
 );
 
 beforeEach(() => {
+  // jsdom has no pictures.
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  localStorage.setItem("sign-in-skipped", "yes");
   calls = [];
   allowed = false;
   history = [click];
@@ -349,18 +352,57 @@ it("keeps what is changed while it saves", async () => {
   screen.getByText("Unsaved changes");
 });
 
-it("signs in with what the project offers, or goes on without", async () => {
+it("begins with the sign-in, until it is skipped", async () => {
+  localStorage.clear();
+  welcomed = false;
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Skip for now" }));
+  await screen.findByText("Meet Dex");
+  cleanup();
+  render(<Settings />);
+  await screen.findByText("Meet Dex");
+  expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
+});
+
+it("neither keeps nor sends what is typed while no accounts are connected", async () => {
+  localStorage.clear();
+  render(<Settings />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sign up" }));
+  screen.getByText("Sign up for Dex");
+  const password = screen.getByLabelText<HTMLInputElement>("Password");
+  const email = screen.getByLabelText<HTMLInputElement>("Email");
+  fireEvent.change(email, { target: { value: "ada@example.com" } });
+  fireEvent.change(password, { target: { value: "not-a-real-one" } });
+  const before = calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
+  await screen.findByText(/not connected yet/);
+  expect([email.value, password.value]).toEqual(["", ""]);
+  expect(JSON.stringify(calls.slice(before))).not.toContain("not-a-real-one");
+  expect(JSON.stringify(localStorage)).not.toContain("ada@example.com");
+
+  fireEvent.click(screen.getByRole("button", { name: /Back/ }));
+  screen.getByText("Sign in to Dex");
+});
+
+it("signs in with what the project offers", async () => {
+  localStorage.clear();
   welcomed = false;
   account = { available: true, profile: null };
   render(<Settings />);
-  await screen.findByRole("button", { name: "Continue without an account" });
   const github = await screen.findByRole("button", { name: "Continue with GitHub" });
   expect(screen.queryByText("Continue with Google")).toBeNull();
+  expect(screen.queryByLabelText("Password")).toBeNull();
   fireEvent.click(github);
-  await screen.findByText("Let Dex see and act");
-  fireEvent.click(screen.getByRole("button", { name: "Back" }));
   await screen.findByText("Hello, Ada");
   expect(calls).toContainEqual(["sign_in", { way: "github" }]);
+});
+
+it("shows the sign-in again when asked to", async () => {
+  render(<Settings />);
+  await open("Account");
+  const row = screen.getByText("Show the sign-in page").closest(".row") as HTMLElement;
+  fireEvent.click(within(row).getByText("Show"));
+  await screen.findByRole("button", { name: "Skip for now" });
 });
 
 it("signs out", async () => {
