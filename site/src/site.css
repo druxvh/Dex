@@ -1,0 +1,405 @@
+@import "../../ui/src/style.css";
+@source "../../ui/src/overlay";
+
+/* The page around the notch. The notch itself has the styles of the app. */
+
+@layer components {
+  html {
+    background: #000;
+    color-scheme: dark;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    --serif: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+    --gutter: max(20px, 6vw);
+    margin: 0;
+    overflow-x: clip;
+    user-select: auto;
+    font: 17px / 1.5 var(--font-sans);
+    color: #eceef1;
+  }
+
+  h1,
+  h2 {
+    font-family: var(--serif);
+    font-weight: 400;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  h1 {
+    font-size: clamp(52px, 8.4vw, 112px);
+    line-height: 0.98;
+  }
+
+  h2 {
+    font-size: clamp(32px, 4.2vw, 54px);
+    line-height: 1.06;
+  }
+
+  p,
+  dd {
+    color: #9a9fa9;
+    text-wrap: pretty;
+  }
+
+  .dither {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .dither canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+  }
+
+  /* Where the notch of a Mac is. */
+  .perch {
+    position: fixed;
+    top: 6px;
+    right: 0;
+    left: 0;
+    z-index: 10;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  header {
+    position: absolute;
+    top: 0;
+    right: var(--gutter);
+    z-index: 5;
+    padding-top: 20px;
+    font-size: 15px;
+  }
+
+  .top-link {
+    display: inline-block;
+    padding: 10px 0;
+    color: #9a9fa9;
+  }
+
+  .top-link:hover {
+    color: #fff;
+  }
+
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    height: 44px;
+    padding: 0 18px;
+    border: 1px solid rgb(255 255 255 / 0.16);
+    border-radius: 9px;
+    background: rgb(0 0 0 / 0.6);
+    font-size: 15px;
+    font-weight: 500;
+    color: #eceef1;
+  }
+
+  .button:enabled:hover,
+  a.button:hover {
+    border-color: rgb(255 255 255 / 0.4);
+  }
+
+  .button-main {
+    border-color: transparent;
+    background: #f1f2f4;
+    color: #0a0b0d;
+  }
+
+  a.button-main:hover {
+    background: #fff;
+  }
+
+  .hero {
+    position: relative;
+    display: grid;
+    place-items: center;
+    min-height: 100svh;
+    padding: 120px var(--gutter) 34svh;
+    overflow: hidden;
+    text-align: center;
+  }
+
+  .hero-words {
+    position: relative;
+  }
+
+  .hero-text {
+    max-width: 27em;
+    margin: 22px auto 30px;
+    text-wrap: balance;
+    font-size: clamp(17px, 1.5vw, 20px);
+  }
+
+  .phrases {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 22vh var(--gutter) 24vh;
+  }
+
+  .phrases h2 {
+    margin-bottom: 9vh;
+    color: #9a9fa9;
+  }
+
+  .phrase {
+    padding: 3.4vh 0;
+  }
+
+  .phrase-words {
+    font: 400 clamp(32px, 6vw, 76px) / 1.04 var(--serif);
+    letter-spacing: -0.025em;
+    text-align: left;
+    text-wrap: balance;
+    color: #eceef1;
+    opacity: 0.24;
+    transition: opacity 0.35s;
+  }
+
+  .phrase-words:hover {
+    opacity: 0.6;
+  }
+
+  .phrase-note {
+    max-width: 32em;
+    margin-top: 12px;
+    opacity: 0.3;
+    transition: opacity 0.35s;
+  }
+
+  .phrase[data-now="true"] .phrase-words,
+  .phrase[data-now="true"] .phrase-note {
+    opacity: 1;
+  }
+
+  .tour {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 9fr);
+    gap: 5vw;
+    padding: 0 max(20px, 4vw) 0 var(--gutter);
+  }
+
+  .step {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 100vh;
+  }
+
+  .step-title,
+  .step-text {
+    opacity: 0.3;
+    transition: opacity 0.35s;
+  }
+
+  .step-text {
+    max-width: 27em;
+    margin-top: 16px;
+  }
+
+  .step[data-now="true"] .step-title,
+  .step[data-now="true"] .step-text {
+    opacity: 1;
+  }
+
+  .step .photo {
+    display: none;
+  }
+
+  .tour-stage {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .tour-stage .photo {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 100%;
+    height: auto;
+    border-radius: 12px;
+    opacity: 0;
+    transform: translateY(-48%);
+    transition:
+      opacity 0.45s,
+      transform 0.45s;
+  }
+
+  .tour-stage .photo[data-shown="true"] {
+    opacity: 1;
+    transform: translateY(-50%);
+  }
+
+  .kind {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    min-height: min(100svh, 820px);
+    padding: 12vh var(--gutter);
+    text-align: center;
+  }
+
+  .kind > :not(.dither) {
+    position: relative;
+  }
+
+  .kind-notch {
+    display: grid;
+    place-items: center;
+    min-height: 260px;
+  }
+
+  .kind-notch > div {
+    zoom: 1.7;
+  }
+
+  .promises {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 16vh var(--gutter);
+  }
+
+  .promises dl {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 40px 48px;
+    margin-top: 56px;
+  }
+
+  .promises dt {
+    margin-bottom: 8px;
+    font-size: 19px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+  }
+
+  footer {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .end {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    padding: 10vh var(--gutter) 9vh;
+    text-align: center;
+  }
+
+  .end-text {
+    max-width: 34em;
+    margin: 18px 0 30px;
+  }
+
+  .code {
+    display: flex;
+    margin-bottom: 22px;
+    align-items: flex-start;
+    gap: 12px;
+    max-width: 100%;
+    padding: 14px 14px 14px 20px;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    border-radius: 12px;
+    text-align: left;
+  }
+
+  .code pre {
+    flex: 1;
+    padding: 4px 0;
+    overflow-x: auto;
+    font:
+      14px / 1.7 ui-monospace,
+      "SF Mono",
+      Menlo,
+      monospace;
+    color: #c9ced6;
+  }
+
+  .copy {
+    flex: none;
+    width: 84px;
+    justify-content: center;
+  }
+
+  .wordmark-large {
+    position: relative;
+    display: block;
+    height: min(46vw, 620px);
+  }
+
+  @media (max-width: 1040px) {
+    .promises dl {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 560px) {
+    .promises dl {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 860px) {
+    .tour {
+      display: block;
+      padding-right: var(--gutter);
+    }
+
+    .tour-stage {
+      display: none;
+    }
+
+    .step {
+      min-height: 0;
+      padding: 7vh 0;
+    }
+
+    .step-title,
+    .step-text {
+      opacity: 1;
+    }
+
+    .step .photo {
+      display: block;
+      width: 100%;
+      height: auto;
+      margin-top: 26px;
+      border-radius: 8px;
+    }
+
+    .phrase-words {
+      opacity: 0.4;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+
+    .tour-stage .photo,
+    .phrase-words,
+    .phrase-note,
+    .step-title,
+    .step-text {
+      transition: none;
+    }
+  }
+}

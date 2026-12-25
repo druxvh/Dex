@@ -13,6 +13,7 @@ scripts/setup-signing.sh    # once: a certificate, so that builds keep their mac
 npm run app                 # the app, with hot reload
 npm run app:build           # the app to install
 npm run dev                 # UI only, open http://localhost:1420/preview.html
+npm run site                # the landing page, open http://localhost:1430
 ```
 
 Before every commit, all of these pass:
@@ -39,6 +40,7 @@ npm run check && npm test
 | `crates/dex-account`    | signing in through the browser, with a Supabase project       | know about Tauri or the UI   |
 | `src-tauri`             | windows, tray, shortcuts, keychain, history                   | contain agent logic          |
 | `ui`                    | overlay, composer, settings                                   | decide anything about safety |
+| `site`                  | the landing page, which shows the notch from `ui`             | promise what Dex cannot do   |
 
 ## Rules that protect the user
 

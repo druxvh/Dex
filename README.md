@@ -111,6 +111,12 @@ cargo run --release --bin dex-worker
 
 Then choose **LiveKit room** in Settings.
 
+## The landing page
+
+`site` has it, with the real notch and photos of the app's own window. `npm run site` shows it on
+http://localhost:1430, and `npm run site:build` puts it into `site/dist`, ready for any web host.
+Once there is a signed disk image, put its address into `DOWNLOAD` in `site/src/Page.tsx`.
+
 ## Develop
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together.
