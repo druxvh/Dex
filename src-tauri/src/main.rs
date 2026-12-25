@@ -201,7 +201,7 @@ async fn start(app: &AppHandle) {
     Permission::Screen.renew(app).await;
     let store = dex.store.clone();
     let saved = spawn_blocking(move || {
-        let settings = store.settings();
+        let settings = speed::adapt(store.settings());
         let keys = store.keys(&settings);
         (settings, keys)
     });

@@ -1,7 +1,8 @@
 //! Measures how long Dex takes for everyday tasks, on this computer and with the chosen model.
 //!
 //! `open -a Dex --args --speed-test` works on a dozen of them, one after the other. It is Dex as
-//! always, with the same settings and the same safety gate, so whoever starts it sees it work.
+//! always, with the same settings and the same safety gate, so whoever starts it sees it work. Only
+//! the microphone is off.
 //! With `--speed-test=3` it only does the first three.
 //! The tasks change nothing of the user's.
 
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use dex_core::event::{ActionRecord, ActionStatus, AgentState, Event, Speaker};
+use dex_core::settings::Settings;
 use dex_runtime::Engine;
 use tauri::{AppHandle, Manager as _};
 use tokio::sync::broadcast::Receiver;
@@ -54,6 +56,16 @@ fn count(argument: &str) -> Option<usize> {
         "" => Some(TASKS.len()),
         number => number.strip_prefix('=')?.parse().ok(),
     }
+}
+
+/// Returns the settings to work with: the user's own, except that Dex does not listen while it is
+/// measured. What somebody says in the room would become one more task.
+pub(crate) fn adapt(settings: Settings) -> Settings {
+    if wanted().is_some() { without_ears(settings) } else { settings }
+}
+
+fn without_ears(settings: Settings) -> Settings {
+    Settings { transcriber: None, ..settings }
 }
 
 /// Works on the first `count` tasks, writes down the times and shows them.
@@ -222,10 +234,20 @@ fn report(title: &str, results: &[(&str, Stopwatch)]) -> String {
 mod tests {
     use dex_core::action::{Action, ActionId};
     use dex_core::event::Caption;
-    use dex_core::settings::{Settings, Voice};
+    use dex_core::safety::ControlMode;
+    use dex_core::settings::{Transcriber, Voice};
     use dex_runtime::Keys;
 
     use super::*;
+
+    #[test]
+    fn only_the_ears_are_off_while_dex_is_measured() {
+        let transcriber = Transcriber { base_url: "http://localhost".into(), model: "a".into() };
+        let deaf = Settings { control: ControlMode::FullControl, ..Settings::default() };
+        let settings = Settings { transcriber: Some(transcriber), ..deaf.clone() };
+        assert_eq!(without_ears(settings.clone()), deaf);
+        assert_eq!(adapt(settings.clone()), settings, "otherwise Dex hears as always");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn the_demo_can_be_measured_twice() {
