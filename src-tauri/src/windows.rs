@@ -22,6 +22,9 @@ const COMPOSER_TOP: f64 = 96.0;
 /// Creates the overlay: it covers the main display, lets every click through and can
 /// never take the focus.
 pub(crate) fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
+    // Whether a window may ever show over an application that fills the screen is settled when it
+    // is created. Leaving the Dock later is too late.
+    show_in_dock(app, false)?;
     let window = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("overlay.html".into()))
         .title("Dex")
         .transparent(true)
@@ -151,7 +154,7 @@ fn release_focus(_app: &AppHandle) -> tauri::Result<()> {
 /// Shows Dex in the Dock and the app switcher, or only in the menu bar.
 ///
 /// Only an application without a Dock icon may draw over another one that fills the screen. See
-/// [`belongs_in_dock`].
+/// [`create_overlay`] and [`belongs_in_dock`].
 #[cfg(target_os = "macos")]
 fn show_in_dock(app: &AppHandle, shown: bool) -> tauri::Result<()> {
     use tauri::ActivationPolicy::{Accessory, Regular};
