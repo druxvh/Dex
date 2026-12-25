@@ -26,7 +26,7 @@ mod macos {
     use std::time::{Duration, Instant};
 
     use dex_core::event::{Control, DesktopContext};
-    use dex_core::geometry::Point;
+    use dex_core::geometry::{Display, Point};
     use dex_core::safety::{Place, Target};
     use dispatch2::run_on_main;
     use objc2_app_kit::{
@@ -249,7 +249,7 @@ mod macos {
         edges(&*attribute::<AXUIElement>(&app, "AXFocusedWindow")?)
     }
 
-    pub(crate) fn context(display: (u32, u32)) -> DesktopContext {
+    pub(crate) fn context(display: Display) -> DesktopContext {
         let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
             return DesktopContext::default();
         };
@@ -260,6 +260,7 @@ mod macos {
         DesktopContext {
             running: running(app.processIdentifier()),
             browser: None,
+            display: Some(display.id),
             app: app.localizedName().map(|name| name.to_string()),
             window: window.as_deref().and_then(|window| text(window, "AXTitle")),
             controls: window.map_or_default(|window| controls(window, display)),
@@ -317,7 +318,7 @@ mod macos {
     ];
 
     /// Collects visible, interactive elements breadth-first.
-    fn controls(window: CFRetained<AXUIElement>, display: (u32, u32)) -> Vec<Control> {
+    fn controls(window: CFRetained<AXUIElement>, display: Display) -> Vec<Control> {
         let questions = QUESTIONS.map(CFString::from_static_str);
         let questions = CFArray::from_retained_objects(&questions);
         let mut queue = VecDeque::from([(window, false)]);
@@ -469,9 +470,10 @@ mod macos {
         Some(rounded([position.x, position.y, right, bottom]))
     }
 
-    fn center((position, size): (CGPoint, CGSize), display: (u32, u32)) -> Option<Point> {
-        let x = (position.x + size.width / 2.0) / f64::from(display.0);
-        let y = (position.y + size.height / 2.0) / f64::from(display.1);
+    fn center((position, size): (CGPoint, CGSize), display: Display) -> Option<Point> {
+        let (left, top) = (f64::from(display.x), f64::from(display.y));
+        let x = (position.x + size.width / 2.0 - left) / f64::from(display.width);
+        let y = (position.y + size.height / 2.0 - top) / f64::from(display.height);
         // Fails for elements scrolled out of view or on another display, as it should.
         Point::new(x, y).ok()
     }
@@ -566,6 +568,7 @@ mod macos {
 #[cfg(not(target_os = "macos"))]
 mod fallback {
     use dex_core::event::DesktopContext;
+    use dex_core::geometry::Display;
     use dex_core::safety::Target;
 
     /// Returns whether Dex may control the computer. Other systems have no such permission.
@@ -604,7 +607,7 @@ mod fallback {
         None
     }
 
-    pub(crate) fn context(_display: (u32, u32)) -> DesktopContext {
+    pub(crate) fn context(_display: Display) -> DesktopContext {
         DesktopContext::default()
     }
 }

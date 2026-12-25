@@ -21,6 +21,7 @@ const settings: SettingsView = {
     voice: { type: "system" },
     control: "guarded",
     commands: false,
+    pointer: "normal",
     connection: { type: "local" },
     appearance: PLAIN_LOOK.appearance,
     history: "month",

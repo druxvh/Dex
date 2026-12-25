@@ -305,7 +305,12 @@ mod tests {
     #[test]
     fn controls_are_listed_in_the_units_of_the_model() {
         let seen = Observation {
-            screen: Some(Frame { width: 101, height: 51, bgra: vec![0; 101 * 51 * 4].into() }),
+            screen: Some(Frame {
+                width: 101,
+                height: 51,
+                bgra: vec![0; 101 * 51 * 4].into(),
+                display: None,
+            }),
             context: DesktopContext {
                 app: Some("Notes".into()),
                 window: None,
@@ -316,6 +321,7 @@ mod tests {
                 }],
                 running: vec!["Mail".into(), "Music".into()],
                 browser: Some("Safari".into()),
+                display: None,
             },
             similar: vec!["Photoshop".into()],
             commands: false,

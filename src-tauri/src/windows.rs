@@ -19,8 +19,8 @@ const COMPOSER_SIZE: (f64, f64) = (560.0, 120.0);
 /// Distance between the top of the screen and the composer, which leaves room for the notch.
 const COMPOSER_TOP: f64 = 96.0;
 
-/// Creates the overlay: it covers the main display, lets every click through and can
-/// never take the focus.
+/// Creates the overlay: it covers the display that Dex works on, lets every click through and
+/// can never take the focus.
 pub(crate) fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
     // Whether a window may ever show over an application that fills the screen is settled when it
     // is created. Leaving the Dock later is too late.
@@ -43,7 +43,8 @@ pub(crate) fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
     window.show()
 }
 
-/// Covers the main display again, in case displays were added, removed or resized.
+/// Covers the display that Dex works on, in case that is another one by now, or displays were
+/// added, removed or resized.
 pub(crate) fn fit_overlay(app: &AppHandle) -> tauri::Result<()> {
     app.get_webview_window(OVERLAY).map_or(Ok(()), |window| float(&window))
 }
@@ -82,9 +83,10 @@ pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
 
 /// Returns where the composer goes: under the notch, on the side the user chose.
 fn composer_place(app: &AppHandle) -> tauri::Result<Option<LogicalPosition<f64>>> {
-    let Some(monitor) = app.primary_monitor()? else { return Ok(None) };
-    let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
-    let room = screen.width - COMPOSER_SIZE.0;
+    let Some(overlay) = app.get_webview_window(OVERLAY) else { return Ok(None) };
+    let scale = overlay.scale_factor()?;
+    let corner = overlay.outer_position()?.to_logical::<f64>(scale);
+    let room = overlay.outer_size()?.to_logical::<f64>(scale).width - COMPOSER_SIZE.0;
     let dex = app.state::<Dex>();
     let position = dex.appearance.lock().unwrap_or_else(PoisonError::into_inner).position;
     let x = match position {
@@ -92,7 +94,8 @@ fn composer_place(app: &AppHandle) -> tauri::Result<Option<LogicalPosition<f64>>
         Position::Center => room / 2.0,
         Position::Right => room,
     };
-    Ok(Some(LogicalPosition::new(x, COMPOSER_TOP + safe_area_top(app))))
+    let y = COMPOSER_TOP + safe_area_top(app);
+    Ok(Some(LogicalPosition::new(corner.x + x, corner.y + y)))
 }
 
 /// Hides the text field and gives the focus back to the application the user was in.
@@ -227,11 +230,31 @@ pub(crate) fn open_settings(app: &AppHandle) -> tauri::Result<()> {
     window.set_focus()
 }
 
-/// Covers the main display with a window, above the menu bar and on every space.
+/// Returns the screen that Dex works on. The first one is the one with the menu bar, while
+/// `mainScreen` follows the focus.
+#[cfg(target_os = "macos")]
+fn screen(
+    app: &AppHandle,
+    marker: objc2::MainThreadMarker,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSScreen>> {
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::{NSNumber, ns_string};
+
+    let screens = NSScreen::screens(marker);
+    let wanted = app.try_state::<Dex>().and_then(|dex| dex.engine.display());
+    let is_wanted = |screen: &NSScreen| {
+        let number = screen.deviceDescription().objectForKey(ns_string!("NSScreenNumber"));
+        let number = number.and_then(|number| number.downcast::<NSNumber>().ok());
+        number.map(|number| number.unsignedIntValue()) == wanted.map(|display| display.0)
+    };
+    screens.iter().find(|screen| is_wanted(screen)).or_else(|| screens.firstObject())
+}
+
+/// Covers a whole display with a window, above the menu bar and on every space.
 #[cfg(target_os = "macos")]
 fn float(window: &WebviewWindow) -> tauri::Result<()> {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSScreen, NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
+    use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
 
     let target = window.clone();
     window.run_on_main_thread(move || {
@@ -252,7 +275,7 @@ fn float(window: &WebviewWindow) -> tauri::Result<()> {
         window.setCanHide(false);
         // Position and size at once: AppKit measures from the bottom left, so setting them one
         // after the other leaves the window in the wrong place.
-        if let Some(screen) = NSScreen::screens(marker).firstObject() {
+        if let Some(screen) = screen(target.app_handle(), marker) {
             window.setFrame_display(screen.frame(), true);
         }
     })
@@ -265,25 +288,24 @@ fn float(window: &WebviewWindow) -> tauri::Result<()> {
     window.set_position(*monitor.position())
 }
 
-/// Returns the height of the camera housing at the top of the main display, in points.
+/// Returns the height of the camera housing at the top of the display that Dex works on, in points.
 #[cfg(target_os = "macos")]
 pub(crate) fn safe_area_top(app: &AppHandle) -> f64 {
     use std::sync::mpsc::channel;
 
     use objc2::MainThreadMarker;
-    use objc2_app_kit::NSScreen;
 
-    fn read(marker: MainThreadMarker) -> f64 {
-        // The first screen is the one with the menu bar. `mainScreen` follows the focus.
-        NSScreen::screens(marker).firstObject().map_or(0.0, |screen| screen.safeAreaInsets().top)
+    fn read(app: &AppHandle, marker: MainThreadMarker) -> f64 {
+        screen(app, marker).map_or(0.0, |screen| screen.safeAreaInsets().top)
     }
     if let Some(marker) = MainThreadMarker::new() {
-        return read(marker);
+        return read(app, marker);
     }
     let (send, receive) = channel();
+    let handle = app.clone();
     let asked = app.run_on_main_thread(move || {
         if let Some(marker) = MainThreadMarker::new() {
-            let _ = send.send(read(marker));
+            let _ = send.send(read(&handle, marker));
         }
     });
     asked.ok().and_then(|()| receive.recv().ok()).unwrap_or(0.0)

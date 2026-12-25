@@ -8,6 +8,7 @@ use dex_actuation::{ActuationError, Desktop};
 use dex_core::action::{Action, ActionId, Playback};
 use dex_core::command::Output;
 use dex_core::event::{ActionRecord, ActionStatus, ClientMessage, Event};
+use dex_core::geometry::DisplayId;
 use dex_core::kill::Generation;
 use dex_core::safety::{Rules, Target, Verdict, evaluate, is_unchanged};
 use dex_perception::playback;
@@ -24,6 +25,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const LOOKS: usize = 3;
 /// Time for something else to go away, such as a menu that closes.
 const NEXT_LOOK: Duration = Duration::from_millis(120);
+/// Time for the overlay to get to another display before something is drawn there.
+const MOVING: Duration = Duration::from_millis(150);
 
 /// Longest name shown in a question. Some applications use whole documents as a name.
 const MAX_LABEL_CHARS: usize = 80;
@@ -36,6 +39,8 @@ pub(crate) struct Act {
     /// The agent may have been misled by what a command printed.
     pub(crate) after_output: bool,
     pub(crate) generation: Generation,
+    /// The display that the positions in the action are on.
+    pub(crate) display: Option<DisplayId>,
 }
 
 /// What became of an action, and what it printed if it was a command.
@@ -47,6 +52,12 @@ const fn silent(status: ActionStatus) -> Outcome {
 
 /// Whatever carries out actions. Tests replace it.
 pub(crate) trait Hands: Send + Sync + 'static {
+    /// Turns to a display, or to the one with the focused window. Everything below is about that
+    /// one from then on. Returns which it is, if anybody knows.
+    fn face(
+        &self,
+        on: Option<DisplayId>,
+    ) -> impl Future<Output = Result<Option<DisplayId>, ActuationError>> + Send;
     /// Fails if nothing like that exists, so that nobody is asked about it.
     fn target_of(
         &self,
@@ -64,6 +75,13 @@ pub(crate) trait Hands: Send + Sync + 'static {
 
 /// `None` stands for a missing permission: Dex can still point at things.
 impl Hands for Option<Desktop> {
+    async fn face(&self, on: Option<DisplayId>) -> Result<Option<DisplayId>, ActuationError> {
+        match self {
+            Some(desktop) => desktop.face(on).await.map(Some),
+            None => Ok(on),
+        }
+    }
+
     async fn target_of(&self, action: &Action) -> Result<Option<Target>, ActuationError> {
         match self {
             Some(desktop) => desktop.target_of(action).await,
@@ -126,6 +144,18 @@ impl<H: Hands> Gate<H> {
     async fn handle(&self, act: &Act) -> (Outcome, String) {
         if self.shared.kill.is_stale(act.generation) {
             return (silent(ActionStatus::Cancelled), act.action.to_string());
+        }
+        if is_somewhere(&act.action) {
+            match self.hands.face(act.display).await {
+                Ok(Some(display)) if self.shared.work_on(display) => {
+                    tokio::time::sleep(MOVING).await;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let status = ActionStatus::Failed { message: error.to_string() };
+                    return (silent(status), act.action.to_string());
+                }
+            }
         }
         if act.action.is_visual() {
             // The overlay draws it when it sees the event.
@@ -232,6 +262,17 @@ impl<H: Hands> Gate<H> {
     }
 }
 
+/// Returns whether an action happens at some place on a display, which the overlay marks.
+const fn is_somewhere(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Annotate { .. }
+            | Action::Click { .. }
+            | Action::Type { .. }
+            | Action::Scroll { .. }
+    )
+}
+
 /// Returns whether a click would hit what the agent means. This keeps it from pressing whatever
 /// has moved there meanwhile. Whether it may press it is up to the gate.
 fn is_expected(action: &Action, target: Option<&Target>) -> bool {
@@ -276,10 +317,22 @@ mod tests {
         performed: Arc<Mutex<Vec<Action>>>,
         /// How many times the target changes right before a click.
         changes: Arc<Mutex<usize>>,
+        faced: Arc<Mutex<Option<DisplayId>>>,
     }
+
+    /// A display that has been unplugged.
+    const GONE: DisplayId = DisplayId(9);
 
     #[expect(clippy::unused_async_trait_impl, reason = "the fake answers at once")]
     impl Hands for FakeHands {
+        async fn face(&self, on: Option<DisplayId>) -> Result<Option<DisplayId>, ActuationError> {
+            if on == Some(GONE) {
+                return Err(ActuationError::Changed);
+            }
+            *self.faced.lock().unwrap() = on;
+            Ok(on)
+        }
+
         async fn target_of(&self, action: &Action) -> Result<Option<Target>, ActuationError> {
             if matches!(action, Action::OpenApp { name } if name == "Nonsense") {
                 return Err(ActuationError::NoApp { similar: "Notes".into() });
@@ -352,7 +405,22 @@ mod tests {
 
         async fn act_after(&self, after_output: bool, id: u64, action: Action) {
             let generation = self.shared.kill.generation();
-            let act = Act { id: ActionId(id), action, after_output, generation };
+            let id = ActionId(id);
+            let act = Act { id, action, after_output, generation, display: None };
+            self.acts.send(act).await.unwrap();
+        }
+
+        async fn click_at(&self, id: u64, display: DisplayId) {
+            let action = Action::Click {
+                at: Point::CENTER,
+                button: MouseButton::Left,
+                double: false,
+                name: None,
+                into: false,
+            };
+            let generation = self.shared.kill.generation();
+            let (id, display) = (ActionId(id), Some(display));
+            let act = Act { id, action, after_output: false, generation, display };
             self.acts.send(act).await.unwrap();
         }
 
@@ -391,6 +459,31 @@ mod tests {
         fn performed(&self) -> usize {
             self.hands.performed.lock().unwrap().len()
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn acts_and_draws_on_the_display_the_model_looked_at() {
+        let mut rig = Rig::new(&["Bold"]);
+        for id in 1..=2 {
+            rig.click_at(id, DisplayId(2)).await;
+            assert_eq!(rig.result().await, ActionStatus::Done);
+        }
+        assert_eq!(*rig.hands.faced.lock().unwrap(), Some(DisplayId(2)));
+        assert_eq!(*rig.shared.display.borrow(), Some(DisplayId(2)));
+        // The overlay is there first, and only has to move once.
+        assert_eq!(rig.events.recv().await.unwrap(), Event::Display { id: DisplayId(2) });
+        while let Ok(event) = rig.events.try_recv() {
+            assert!(matches!(event, Event::Action(_)), "{event:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_click_on_a_display_that_is_gone_lands_nowhere() {
+        let mut rig = Rig::new(&["Bold"]);
+        rig.click_at(1, GONE).await;
+        assert!(matches!(rig.result().await, ActionStatus::Failed { .. }));
+        assert_eq!(rig.performed(), 0);
+        assert_eq!(*rig.shared.display.borrow(), None, "the overlay stays where it is");
     }
 
     #[tokio::test(start_paused = true)]

@@ -426,7 +426,7 @@ mod tests {
     }
 
     fn seen() -> Observation {
-        let screen = Frame { width: 100, height: 100, bgra: vec![0; 40_000].into() };
+        let screen = Frame { width: 100, height: 100, bgra: vec![0; 40_000].into(), display: None };
         Observation { screen: Some(screen), ..Observation::default() }
     }
 

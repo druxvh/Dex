@@ -83,7 +83,8 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
   run commands that can change something.
 - In **Guarded** it also asks before it opens a website, and shows you the whole address: the site
   learns everything in it.
-- You see what it does: the pointer glides with a ring around it, and the notch says what is next.
+- You see what it does: the pointer glides with a ring around it, as fast as you like, and the notch
+  says what is next. Both follow you to another display.
 - Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
 - Dex never types into password fields, in any mode.
 - **Settings → History** lists what Dex did. It stays on your Mac, without the text Dex typed, for

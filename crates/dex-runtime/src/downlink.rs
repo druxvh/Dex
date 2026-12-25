@@ -84,8 +84,8 @@ impl Downlink {
                             }
                             self.shared.bus.publish(Event::Caption(caption));
                         }
-                        Some(AgentMessage::Act { id, action, after_output, generation }) => {
-                            let act = Act { id, action, after_output, generation };
+                        Some(AgentMessage::Act { id, action, after_output, generation, display }) => {
+                            let act = Act { id, action, after_output, generation, display };
                             if self.acts.send(act).await.is_err() {
                                 return;
                             }

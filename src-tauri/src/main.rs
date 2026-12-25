@@ -241,7 +241,8 @@ async fn forward_events(app: AppHandle) {
             Event::Session { .. } => None,
             _ => asking,
         };
-        if matches!(event, Event::Session { active: true }) {
+        // Before the window hears of it, and before anything is drawn there.
+        if matches!(event, Event::Session { active: true } | Event::Display { .. }) {
             log(windows::fit_overlay(&app));
         }
         if let Event::Session { active } = event {

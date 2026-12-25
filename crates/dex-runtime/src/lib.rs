@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use dex_actuation::{Desktop, watch_overrides};
+use dex_actuation::{Desktop, Manner, watch_overrides};
 use dex_agent::ServiceError;
 use dex_agent::agent::Agent;
 use dex_agent::model::Model;
@@ -23,7 +23,7 @@ use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
 use dex_core::event::{AgentState, Attention, ClientMessage, Cue, DesktopContext, Event};
-use dex_core::geometry::Rect;
+use dex_core::geometry::{DisplayId, Rect};
 use dex_core::kill::{Generation, KillSwitch};
 use dex_core::media::Frame;
 use dex_core::safety::{ControlMode, Rules};
@@ -104,6 +104,8 @@ struct Shared {
     hushes: AtomicU64,
     approvals: Approvals,
     session: Mutex<Option<Session>>,
+    /// The display that Dex looks at and draws on. `None` is the main one.
+    display: watch::Sender<Option<DisplayId>>,
 }
 
 /// Handles into the running session.
@@ -119,6 +121,19 @@ impl Shared {
     fn session(&self) -> Option<Session> {
         let session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         session.clone().filter(|session| !session.ended.is_cancelled())
+    }
+
+    /// Goes on with a display. Returns whether that is another one than before.
+    fn work_on(&self, display: DisplayId) -> bool {
+        let is_new = self.display.send_if_modified(|current| {
+            let is_new = *current != Some(display);
+            *current = Some(display);
+            is_new
+        });
+        if is_new {
+            self.bus.publish(Event::Display { id: display });
+        }
+        is_new
     }
 
     fn hushes(&self) -> u64 {
@@ -179,6 +194,12 @@ impl Engine {
     #[must_use]
     pub fn bus(&self) -> &EventBus {
         &self.shared.bus
+    }
+
+    /// Returns the display that Dex works on, or `None` for the main one.
+    #[must_use]
+    pub fn display(&self) -> Option<DisplayId> {
+        *self.shared.display.borrow()
     }
 
     /// Returns whether a session is running.
@@ -353,12 +374,28 @@ impl Engine {
             if sees { self.watch_screen(&screen, awake.clone(), &problems) } else { None };
         // Simple requests need no model, so they work without one. But only somebody who has one
         // has to know what does not work.
-        let desktop = self.open_desktop(settings.control, sees.then_some(&problems));
+        let manner = Manner {
+            speed: settings.pointer,
+            // It could not tell which display a picture shows.
+            only_main: remote,
+        };
+        let desktop = self.open_desktop(settings.control, manner, sees.then_some(&problems));
         if let Some(desktop) = &desktop {
+            // The notch begins where the user works.
+            if let Ok(display) = desktop.face(None).await {
+                shared.work_on(display);
+            }
             let commands = settings.commands && settings.control != ControlMode::Guide;
             loops.spawn(announce(desktop.clone(), commands, uplink.clone()));
             if sees {
-                loops.spawn(describe(desktop.clone(), uplink.clone(), screen.subscribe(), awake));
+                let screen = screen.subscribe();
+                loops.spawn(describe(
+                    Arc::clone(shared),
+                    desktop.clone(),
+                    uplink.clone(),
+                    screen,
+                    awake,
+                ));
             }
         }
         let (acts, acts_rx) = mpsc::channel(16);
@@ -422,12 +459,18 @@ impl Engine {
     ) -> Option<ScreenCapture> {
         let later = problems.clone();
         let on_failure = move |error| later.report(&error);
-        ScreenCapture::start(sink.clone(), self.drawings.subscribe(), awake, on_failure)
+        let (drawings, display) = (self.drawings.subscribe(), self.shared.display.subscribe());
+        ScreenCapture::start(sink.clone(), drawings, awake, display, on_failure)
             .inspect_err(|error| problems.report(error))
             .ok()
     }
 
-    fn open_desktop(&self, mode: ControlMode, problems: Option<&Problems>) -> Option<Desktop> {
+    fn open_desktop(
+        &self,
+        mode: ControlMode,
+        manner: Manner,
+        problems: Option<&Problems>,
+    ) -> Option<Desktop> {
         let (bus, drawings) = (self.shared.bus.clone(), Arc::clone(&self.drawings));
         let mark = Mutex::new(None);
         let on_cue = move |cue| {
@@ -437,7 +480,7 @@ impl Engine {
             let hands = mark.map(|Mark { area, until, .. }| (area, until));
             drawings.send_modify(|drawn| drawn.hands = hands);
         };
-        match Desktop::open(self.shared.kill.clone(), on_cue) {
+        match Desktop::open(self.shared.kill.clone(), manner, on_cue) {
             Ok(desktop) => Some(desktop),
             // Pointing works without the permission, so there is nothing to complain about.
             Err(_) if mode == ControlMode::Guide => None,
@@ -701,6 +744,7 @@ async fn doze(mut state: watch::Receiver<AgentState>, awake: watch::Sender<bool>
 
 /// Tells the agent which application is in front and what is in it, whenever that changes.
 async fn describe(
+    shared: Arc<Shared>,
     desktop: Desktop,
     uplink: mpsc::Sender<Uplink>,
     mut screen: watch::Receiver<Option<Frame>>,
@@ -720,6 +764,10 @@ async fn describe(
             }
         }
         let now = desktop.context().await;
+        // Before the agent hears of it, so that the pictures of the last display are gone.
+        if let Some(display) = now.display {
+            shared.work_on(display);
+        }
         // After a change the agent waits for a new description, even if it says the same.
         if moved || last.as_ref() != Some(&now) {
             let message = ClientMessage::Context(now.clone());

@@ -5,7 +5,7 @@ use ts_rs::TS;
 
 use crate::action::{Action, ActionId};
 use crate::command::Output;
-use crate::geometry::{Point, Rect};
+use crate::geometry::{DisplayId, Point, Rect};
 use crate::kill::Generation;
 use crate::safety::Reason;
 use crate::settings::Appearance;
@@ -137,6 +137,11 @@ pub enum Event {
         /// What they do.
         cue: Cue,
     },
+    /// Dex goes on with another display, and draws there from now on.
+    Display {
+        /// Which one.
+        id: DisplayId,
+    },
     /// The model's server asked for a pause, and Dex goes on after it.
     Waiting {
         /// Who asked for it.
@@ -190,6 +195,9 @@ pub struct DesktopContext {
     /// The application that opens websites.
     #[serde(default)]
     pub browser: Option<String>,
+    /// The display with the focused window. All positions are on it.
+    #[serde(default)]
+    pub display: Option<DisplayId>,
 }
 
 /// One on-screen control from the accessibility tree.
@@ -296,6 +304,10 @@ pub enum AgentMessage {
         /// The stamp of the request behind it. The desktop drops the action if that
         /// request has been cancelled.
         generation: Generation,
+        /// The display that the positions in the action are on: the one the model looked at.
+        /// `None` if it looked at none, and then it is the one with the focused window.
+        #[serde(default)]
+        display: Option<DisplayId>,
     },
     /// What the user has said so far.
     Hearing {

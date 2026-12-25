@@ -166,8 +166,9 @@ on in **Settings → General**; until then the model does not know of it, and th
 
 ## Hands
 
-The pointer glides to its target in 140 to 380 ms, along a path that starts and ends gently
-(`dex-actuation/src/glide.rs`). The kill switch is checked right before each step, 8 ms apart, and
+The pointer glides to its target in 140 to 340 ms, along a path that starts and ends gently
+(`dex-actuation/src/glide.rs`). With the click at the end that stays under 0.4 seconds. **Pointer
+speed** in Settings halves or doubles it. The kill switch is checked right before each step, 8 ms apart, and
 the position after it: if the pointer is not where Dex put it, the user has taken over.
 Scrolling is split into steps with the same checks.
 
@@ -175,6 +176,13 @@ Scrolling is split into steps with the same checks.
 travels by the same formula, a ripple for a click, an outline around the field Dex types into. The
 marks are gone 400 ms after the last movement. Until then, changes in their place are not taken for
 a reaction of the screen.
+
+**Several displays.** Dex works on one display at a time: the one that holds the middle of the focused
+window. Screenshots, positions, the list of controls, the notch and the marks all follow it. After a
+change the old picture is dropped, and the agent waits for a new one. Each action names the display that
+the model was looking at, and its positions are on that one. If that display has been unplugged since,
+nothing is clicked. A remote agent only gets the main display, because its video does not say which one
+it shows.
 
 ## Links
 

@@ -22,6 +22,7 @@ anthropic = { version = "0.2", features = ["schemars"] }
 anyhow = "1"
 base64 = "0.22"
 cpal = "0.18"
+cxx = "1"
 device_query = "4"
 enigo = "0.6"
 futures-util = "0.3"
@@ -52,6 +53,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ts-rs = { version = "12", features = ["no-serde-warnings"] }
 url = "2"
 voice_activity_detector = "0.2"
+webrtc-sys = "0.4"
 wiremock = "0.6"
 
 [workspace.lints.rust]

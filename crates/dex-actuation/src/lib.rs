@@ -7,6 +7,7 @@
 mod accessibility;
 mod apps;
 mod commands;
+mod displays;
 mod glide;
 mod input;
 #[cfg(target_os = "macos")]
@@ -20,8 +21,10 @@ use std::thread;
 use dex_core::action::Action;
 use dex_core::command::Output;
 use dex_core::event::{Cue, DesktopContext};
+use dex_core::geometry::DisplayId;
 use dex_core::kill::{Generation, KillSwitch};
 use dex_core::safety::Target;
+use dex_core::settings::PointerSpeed;
 use tokio::sync::oneshot;
 
 pub use accessibility::{has_permission, request_permission};
@@ -81,6 +84,15 @@ pub enum ActuationError {
     Closed,
 }
 
+/// How the hands work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Manner {
+    /// How fast the pointer glides.
+    pub speed: PointerSpeed,
+    /// They stay on the main display, wherever the focused window is.
+    pub only_main: bool,
+}
+
 type Job = Box<dyn FnOnce(&mut input::Hands) + Send>;
 
 /// Controls the mouse and keyboard, and inspects the UI.
@@ -101,13 +113,14 @@ impl Desktop {
     /// Returns [`ActuationError::Denied`] without the accessibility permission.
     pub fn open(
         kill: KillSwitch,
+        manner: Manner,
         on_cue: impl Fn(Cue) + Send + 'static,
     ) -> Result<Self, ActuationError> {
         if !has_permission() {
             return Err(ActuationError::Denied);
         }
         accessibility::limit_waits();
-        let mut hands = input::Hands::new(kill.clone(), Box::new(on_cue))?;
+        let mut hands = input::Hands::new(kill.clone(), manner, Box::new(on_cue))?;
         let (jobs, queue) = channel::<Job>();
         thread::Builder::new()
             .name("dex-input".into())
@@ -118,6 +131,17 @@ impl Desktop {
             })
             .map_err(|error| ActuationError::Input(error.to_string()))?;
         Ok(Self { jobs, kill })
+    }
+
+    /// Turns to a display: the positions of what comes next are on that one. `None` stands for the
+    /// one with the focused window. Returns which one it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ActuationError::Changed`] if there is no such display any more, and
+    /// [`ActuationError::Closed`] if the worker is gone.
+    pub async fn face(&self, on: Option<DisplayId>) -> Result<DisplayId, ActuationError> {
+        self.run(move |hands| hands.face(on)).await?.map(|display| display.id)
     }
 
     /// Carries out an action on `target`, which is what [`Self::target_of`] returned when the
@@ -175,7 +199,7 @@ impl Desktop {
     pub async fn context(&self) -> DesktopContext {
         self.run(|hands| DesktopContext {
             browser: hands.apps().default_browser(),
-            ..accessibility::context(hands.display())
+            ..accessibility::context(hands.at_work())
         })
         .await
         .unwrap_or_default()

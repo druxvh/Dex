@@ -12,6 +12,7 @@ use dex_core::event::{
     ActionStatus, AgentMessage, AgentState, Attention, Caption, ClientMessage, DesktopContext,
     Speaker,
 };
+use dex_core::geometry::DisplayId;
 use dex_core::instant;
 use dex_core::kill::Generation;
 use dex_core::media::{AudioChunk, Frame, MIC_SAMPLE_RATE};
@@ -313,6 +314,8 @@ impl Desk {
             commands: self.commands,
             is_about_window: false,
             printed: Printed::Nothing,
+            sees: false,
+            display: None,
         };
         self.running = Some(Running { work: Box::pin(turn.run(request)), progress });
     }
@@ -396,6 +399,10 @@ struct Turn {
     /// The request needs the title of the window.
     is_about_window: bool,
     printed: Printed,
+    /// Whether there are pictures of the screen at all.
+    sees: bool,
+    /// The display that the model has seen last. Its positions are on that one.
+    display: Option<DisplayId>,
 }
 
 /// What became of an action, and what it printed if it was a command.
@@ -456,6 +463,7 @@ impl Turn {
         self.look_up().await;
         self.is_about_window = attention::is_about_window(&user);
         let seen = self.introduce(&user);
+        self.display = seen.context.display;
         let mut conversation = self.agent.model.begin(&self.history, &user, &seen);
         for _ in 0..MAX_STEPS {
             let from = Instant::now();
@@ -484,7 +492,9 @@ impl Turn {
             // Pointing changes nothing the model needs to look at again.
             let seen = if let Some(last) = last {
                 self.settle(last).await;
-                Some(self.observe())
+                let seen = self.observe();
+                self.display = seen.context.display;
+                Some(seen)
             } else {
                 None
             };
@@ -556,6 +566,23 @@ impl Turn {
             }
         };
         let _ = timeout(WAKING, async { tokio::join!(picture, description) }).await;
+        self.sees = self.screen.borrow().is_some();
+        self.follow().await;
+    }
+
+    /// Waits until the picture shows the display that the description is about, if Dex has just
+    /// turned to another one.
+    async fn follow(&mut self) {
+        let Some(display) = self.context.borrow().display else { return };
+        if !self.sees && self.screen.borrow().is_none() {
+            // Nor will there be one, without the permission.
+            return;
+        }
+        let shows_it = |picture: &Option<Frame>| match picture {
+            Some(frame) => frame.display.is_none_or(|shown| shown == display),
+            None => false,
+        };
+        let _ = timeout(WAKING, self.screen.wait_for(shows_it)).await;
     }
 
     /// Returns what the model gets to see at first: also what is open, and what is installed if
@@ -585,11 +612,20 @@ impl Turn {
 
     /// Returns what the model gets to see after each step.
     fn observe(&self) -> Observation {
-        let DesktopContext { app, window, controls, .. } = self.context.borrow().clone();
+        let DesktopContext { app, window, mut controls, mut display, .. } =
+            self.context.borrow().clone();
+        let screen = self.screen.borrow().clone();
+        let shown = screen.as_ref().and_then(|frame| frame.display);
+        if shown.is_some() && shown != display {
+            // The positions of the controls are on another display than the picture.
+            controls.clear();
+            display = shown;
+        }
         // Titles name documents, people and websites.
         let window = window.filter(|_| self.is_about_window);
-        let context = DesktopContext { app, window, controls, ..DesktopContext::default() };
-        Observation { screen: self.screen.borrow().clone(), context, ..Observation::default() }
+        let context =
+            DesktopContext { app, window, controls, display, ..DesktopContext::default() };
+        Observation { screen, context, ..Observation::default() }
     }
 
     /// Captions text as it arrives and voices it sentence by sentence.
@@ -714,7 +750,8 @@ impl Turn {
         let generation = self.generation.max(*self.renewed.borrow());
         let after_output = self.printed == Printed::Read;
         let mut results = self.results.lock().await;
-        let act = AgentMessage::Act { id, action, after_output, generation };
+        let display = self.display;
+        let act = AgentMessage::Act { id, action, after_output, generation, display };
         self.messages.send(act).await.ok()?;
         // Results of an interrupted turn may still be in the queue.
         while let Some((of, (status, output))) = results.recv().await {
@@ -751,6 +788,7 @@ impl Turn {
         }
         // The old list would send clicks to where things were before.
         let _ = timeout(CONTEXT_LAG, self.context.changed()).await;
+        self.follow().await;
     }
 }
 
@@ -801,6 +839,8 @@ fn millis(from: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use dex_core::action::{Key, Loudness};
+    use dex_core::event::Control;
+    use dex_core::geometry::Point;
     use dex_core::settings::{ModelChoice, Pace, Provider};
     use dex_transport::DesktopEnd;
 
@@ -1164,6 +1204,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_action_names_the_display_that_the_model_has_seen() {
+        let (mut desktop, server) = start_with_model().await;
+        let reply = calling("open_app", r#"{"name": "Safari"}"#);
+        let mock = wiremock::Mock::given(wiremock::matchers::any()).respond_with(reply);
+        mock.up_to_n_times(1).with_priority(1).mount(&server).await;
+        let display = Some(DisplayId(2));
+        desktop.screen.send_replace(Some(picture(display)));
+        let context =
+            DesktopContext { app: Some("Notes".into()), display, ..DesktopContext::default() };
+        desktop.uplink.send(Uplink::Message(ClientMessage::Context(context))).await.unwrap();
+        ask(&desktop, "what is in here and what should I do about it").await;
+        let messages = until(&mut desktop, is_idle).await;
+        let on = messages.iter().find_map(|message| match message {
+            AgentMessage::Act { display, .. } => Some(*display),
+            _ => None,
+        });
+        assert_eq!(on, Some(display));
+    }
+
+    #[tokio::test]
     async fn the_model_only_knows_of_commands_if_the_user_allows_them() {
         let (mut desktop, server) = start_with_model().await;
         for commands in [true, false] {
@@ -1315,7 +1375,7 @@ mod tests {
         let ((), took) = tokio::join!(
             async {
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                screen.send_replace(Some(Frame { width: 1, height: 1, bgra: [0; 4].into() }));
+                screen.send_replace(Some(picture(None)));
                 let app = Some("Notes".into());
                 context.send_replace(DesktopContext { app, ..DesktopContext::default() });
             },
@@ -1326,6 +1386,52 @@ mod tests {
         );
         assert_eq!(took, Duration::from_millis(150));
         assert!(turn.observe().screen.is_some());
+    }
+
+    fn picture(display: Option<DisplayId>) -> Frame {
+        Frame { width: 1, height: 1, bgra: [0; 4].into(), display }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn picture_and_controls_are_always_of_the_same_display() {
+        let (mut turn, screen, context, _desktop) = turn();
+        let (first, second) = (Some(DisplayId(1)), Some(DisplayId(2)));
+        let button =
+            Control { role: "AXButton".into(), label: "Send".into(), center: Point::CENTER };
+        let on = |display| {
+            let controls = vec![button.clone()];
+            DesktopContext { controls, display, ..DesktopContext::default() }
+        };
+        screen.send_replace(Some(picture(first)));
+        context.send_replace(on(second));
+        // What the model says now is about the picture, and the button is not on it.
+        let seen = turn.observe();
+        assert_eq!((seen.context.display, seen.context.controls.len()), (first, 0));
+
+        let from = Instant::now();
+        tokio::join!(
+            async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                screen.send_replace(None);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                screen.send_replace(Some(picture(second)));
+            },
+            turn.follow(),
+        );
+        assert_eq!(from.elapsed(), Duration::from_millis(400), "waits for the new picture");
+        let seen = turn.observe();
+        assert_eq!((seen.context.display, seen.context.controls.len()), (second, 1));
+
+        // Without any picture there is nothing to wait for.
+        screen.send_replace(None);
+        let from = Instant::now();
+        turn.follow().await;
+        assert_eq!(from.elapsed(), Duration::ZERO);
+
+        // A remote desktop sends pictures that do not say.
+        screen.send_replace(Some(picture(None)));
+        let seen = turn.observe();
+        assert_eq!((seen.context.display, seen.context.controls.len()), (second, 1));
     }
 
     fn turn() -> (Turn, watch::Sender<Option<Frame>>, watch::Sender<DesktopContext>, DesktopEnd) {
@@ -1348,6 +1454,8 @@ mod tests {
             commands: false,
             is_about_window: false,
             printed: Printed::Nothing,
+            sees: false,
+            display: None,
         };
         (turn, screen_tx, context_tx, desktop)
     }
