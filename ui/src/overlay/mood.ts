@@ -13,6 +13,10 @@ export const FLASH_MS: Record<Flash["mood"], number> = {
   happy: 1700,
   startled: 750,
   focused: 900,
+  called: 650,
+  thanked: 1900,
+  praised: 2300,
+  loved: 2400,
 };
 const DROWSY_AFTER_MS = 45_000;
 const ASLEEP_AFTER_MS = 120_000;
@@ -32,12 +36,19 @@ const PLAIN: Record<Mood, AgentState> = {
   asleep: "idle",
   focused: "thinking",
   asking: "listening",
+  called: "listening",
+  thanked: "idle",
+  praised: "idle",
+  loved: "idle",
 };
+
+/** What the user has just done to Dex. It shows whatever else is going on. */
+const TOUCHED: Mood[] = ["startled", "called", "thanked", "praised", "loved"];
 
 /** The mood that follows from what is on screen, the most urgent first. */
 export function moodOf(overlay: Overlay, flash: Flash["mood"] | null): Mood {
   if (overlay.asking) return "asking";
-  if (flash === "startled") return flash;
+  if (flash && TOUCHED.includes(flash)) return flash;
   if (overlay.problem) return "worried";
   if (overlay.state === "listening") return "listening";
   if (flash) return flash;

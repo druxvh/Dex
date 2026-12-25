@@ -99,6 +99,14 @@ const scenes: Record<string, () => void | Promise<void>> = {
     send({ type: "state", state: "idle" });
     send({ type: "follow_up", open: true });
   },
+  "hey dex": async () => {
+    send({ type: "state", state: "idle" });
+    send({ type: "hearing", text: "" });
+    send({ type: "state", state: "listening" });
+  },
+  thanks: () => send({ type: "feeling", feeling: "thanked" }),
+  cool: () => send({ type: "feeling", feeling: "praised" }),
+  "love you": () => send({ type: "feeling", feeling: "loved" }),
   thinking: () => {
     hear("How do I turn on dark mode?");
     send({ type: "state", state: "thinking" });

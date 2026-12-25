@@ -200,6 +200,10 @@ const SCENES: { title: string; mood: Mood; overlay: Overlay }[] = [
   },
   { title: "Working", mood: "focused", overlay: { ...running, state: "thinking" } },
   { title: "Happy", mood: "happy", overlay: running },
+  { title: "Called", mood: "called", overlay: { ...running, state: "listening" } },
+  { title: "Thanked", mood: "thanked", overlay: running },
+  { title: "Cool", mood: "praised", overlay: running },
+  { title: "Loved", mood: "loved", overlay: running },
   { title: "Curious", mood: "asking", overlay: running },
   { title: "Startled", mood: "startled", overlay: running },
   {

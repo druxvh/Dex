@@ -50,6 +50,30 @@ it("wakes up, gets bored, falls asleep, and is back at once", () => {
   expect(result.current).toBe("idle");
 });
 
+it("perks up at its name, and enjoys kind words whatever it is doing", () => {
+  const { result, rerender } = follow(initial);
+  const called = play([
+    { type: "hearing", text: "" },
+    { type: "state", state: "listening" },
+  ]);
+  rerender({ overlay: called });
+  expect(result.current).toBe("called");
+  pass(FLASH_MS.called);
+  expect(result.current).toBe("listening");
+  // More words are not another call.
+  expect(play([{ type: "hearing", text: "open" }], called).flash).toEqual(called.flash);
+
+  let overlay = play([{ type: "state", state: "thinking" }], called);
+  for (const feeling of ["thanked", "praised", "loved"] as const) {
+    overlay = play([{ type: "feeling", feeling }], overlay);
+    rerender({ overlay });
+    expect(result.current).toBe(feeling);
+    pass(FLASH_MS[feeling]);
+    expect(result.current).toBe("thinking");
+  }
+  expect(moodOf(play([asking]), "loved")).toBe("asking");
+});
+
 it("shows only the four states when the user wants plain eyes", () => {
   const { result, rerender } = follow(play([{ type: "session", active: true }]), false);
   expect(result.current).toBe("idle");

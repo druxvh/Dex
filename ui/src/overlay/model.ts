@@ -2,6 +2,7 @@ import type { ActionRecord } from "../bindings/ActionRecord";
 import type { AgentState } from "../bindings/AgentState";
 import type { Cue } from "../bindings/Cue";
 import type { Event } from "../bindings/Event";
+import type { Feeling } from "../bindings/Feeling";
 import type { Point } from "../bindings/Point";
 import type { Rect } from "../bindings/Rect";
 import type { Speaker } from "../bindings/Speaker";
@@ -13,7 +14,7 @@ export type Highlight = { id: number; area: Rect; label: string | null };
 export type Flash = {
   /** Grows with every flash, so two of the same kind in a row are two. */
   id: number;
-  mood: "waking" | "happy" | "startled" | "focused";
+  mood: "waking" | "happy" | "startled" | "focused" | "called" | Feeling;
   /** Where on the screen it happened. */
   at: Point | null;
 };
@@ -113,8 +114,13 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
       const well = answered && !overlay.interrupted && !overlay.problem;
       return state === "idle" && well ? flashed(next, "happy") : next;
     }
-    case "hearing":
-      return { ...overlay, hearing: change.text, problem: null };
+    case "hearing": {
+      const next = { ...overlay, hearing: change.text, problem: null };
+      // The first words after its name, or the name alone.
+      return overlay.hearing === null ? flashed(next, "called") : next;
+    }
+    case "feeling":
+      return flashed(overlay, change.feeling);
     case "queue":
       return { ...overlay, tasks: change.tasks };
     case "follow_up":

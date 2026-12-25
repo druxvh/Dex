@@ -11,7 +11,7 @@ use dex_core::attention::{self, Order};
 use dex_core::command::Output;
 use dex_core::event::{
     ActionStatus, AgentMessage, AgentState, Attention, Caption, ClientMessage, DesktopContext,
-    Speaker,
+    Feeling, Speaker,
 };
 use dex_core::geometry::DisplayId;
 use dex_core::instant;
@@ -151,7 +151,12 @@ impl Agent {
                         Some(running) if !is_engaged => (&mut running.work).await,
                         _ => std::future::pending().await,
                     }
-                } => desk.finish(last_action).await,
+                } => {
+                    desk.finish(last_action).await;
+                    if let Some(listener) = &mut listener {
+                        listener.expect_thanks();
+                    }
+                }
             }
         }
     }
@@ -250,6 +255,9 @@ impl Desk {
     async fn read(&mut self, text: &str, generation: Generation) {
         // The name is not needed here, but people type it all the same.
         match attention::order(attention::without_name(text)) {
+            Some(Order::Enjoy(Feeling::Praised)) if is_asked(&self.history) => {
+                self.obey(Order::Task(text.to_owned()), generation).await;
+            }
             Some(order) => self.obey(order, generation).await,
             None => self.show(self.state()).await,
         }
@@ -280,6 +288,13 @@ impl Desk {
             // Nothing is there to be stopped, so only the rest matters.
             Order::Task(task) | Order::Stop { then: Some(task) } if self.running.is_none() => {
                 self.start(Request::Said(task), generation).await;
+            }
+            // Whatever is going on goes on. No model has to hear of it.
+            Order::Enjoy(feeling) => {
+                self.send(AgentMessage::Feeling { feeling }).await;
+                if self.running.is_none() {
+                    self.show(AgentState::Idle).await;
+                }
             }
             Order::Task(_) if self.waiting.len() >= MAX_WAITING => {
                 let message = "Dex has enough to do for now. Ask again when it is done".into();
@@ -369,6 +384,11 @@ fn remember(history: &mut Vec<Exchange>, progress: &Mutex<Progress>) {
         history.remove(0);
     }
     history.push(Exchange { user, agent });
+}
+
+/// Returns whether Dex has asked something last. Then "great" is a yes, and not a kind word.
+fn is_asked(history: &[Exchange]) -> bool {
+    history.last().is_some_and(|last| last.agent.contains('?'))
 }
 
 /// Returns the beginning of a text that is longer than so many characters.
@@ -466,8 +486,14 @@ impl Turn {
         // Whatever is spoken while a key is held arrives here as it is.
         let told = match attention::order(attention::without_name(&user)) {
             Some(Order::Stop { then: None }) => return Ok(()),
+            Some(Order::Enjoy(feeling))
+                if feeling != Feeling::Praised || !is_asked(&self.history) =>
+            {
+                let _ = self.messages.send(AgentMessage::Feeling { feeling }).await;
+                return Ok(());
+            }
             Some(Order::Stop { then: Some(task) }) => task,
-            Some(Order::Task(_)) | None => user.clone(),
+            Some(Order::Task(_) | Order::Enjoy(_)) | None => user.clone(),
         };
         if let Some(actions) = instant::read(&told, &self.apps) {
             info!(actions = actions.len(), "understood without the model");
@@ -1248,6 +1274,8 @@ mod tests {
             ("scroll down", 1),
             ("search YouTube for lofi", 1),
             ("new tab", 1),
+            ("thanks", 0),
+            ("love you, Dex", 0),
             ("stop", 0),
         ] {
             ask(&desktop, request).await;
@@ -1584,6 +1612,27 @@ mod tests {
         let request = server.received_requests().await.unwrap().pop().unwrap();
         let body = String::from_utf8(request.body).unwrap();
         assert!(body.contains("Quit Spotify: not done, the user said no"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn kind_words_show_and_reach_no_model() {
+        let (mut desktop, server) = start_with_model().await;
+        ask(&desktop, "Thanks, love you!").await;
+        let feeling = Feeling::Loved;
+        let messages =
+            until(&mut desktop, |message| *message == AgentMessage::Feeling { feeling }).await;
+        assert_eq!(asked(&messages), [""; 0], "there is nothing to read");
+        assert_eq!(sent(&server).await.len(), 0);
+
+        assert!(!is_asked(&[]));
+        let exchange = |agent: &str| [Exchange { user: "send it".into(), agent: agent.into() }];
+        assert!(is_asked(&exchange("To Anna? Just say yes.")) && !is_asked(&exchange("Sent.")));
+
+        let (mut desktop, _server) = start_with_ears("Thank you.").await;
+        say(&desktop, Attention::Everything).await;
+        let messages = until(&mut desktop, is_idle).await;
+        let feeling = Feeling::Thanked;
+        assert!(messages.contains(&AgentMessage::Feeling { feeling }), "{messages:?}");
     }
 
     #[tokio::test]

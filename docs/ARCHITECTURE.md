@@ -67,6 +67,10 @@ rests until someone says its name, and nothing before that reaches the model.
   longer read. A request wakes both, and waits up to a second for the first picture. A remote agent
   always gets the picture, since it could not tell a rest from a bad connection.
 
+- **Kind words** such as "thanks", "cool" and "love you" are recognised by `dex_core::attention` too.
+  They only show in Dex's face, interrupt nothing and reach no model. In the eight seconds after a task
+  they need no name. If Dex has just asked something, "great" is an answer and goes to the model.
+
 An approval is never given by voice: anyone, or a loudspeaker, could say yes.
 
 ## Instant commands

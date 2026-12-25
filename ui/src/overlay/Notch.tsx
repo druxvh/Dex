@@ -9,6 +9,7 @@ import { Eyes } from "./Eyes";
 import { type Overlay, readable } from "./model";
 import { lookedAt, type Mood, useMood } from "./mood";
 import { Question } from "./Question";
+import { Sparks } from "./Sparks";
 import { Transcript } from "./Transcript";
 
 const RADIUS = 12;
@@ -77,6 +78,7 @@ export function Notch({ overlay, look, onResize, preview = false, mood: forced }
           {beam === "glow" && <Beam {...size} radius={radius} state={state} part="halo" />}
           <span className="glass" data-background={background} data-preview={preview} />
           {beam !== "off" && <Beam {...size} radius={radius} state={state} part="edge" />}
+          <Sparks mood={mood} scale={scale} />
           <div className="notch-clip">
             <motion.div layout="position" transition={GROW} className="flex flex-col items-center">
               <Eyes
