@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::action::{Action, ActionId};
-use crate::geometry::{Point, Rect};
+use crate::command::Output;
+use crate::geometry::{DisplayId, Point, Rect};
 use crate::kill::Generation;
 use crate::safety::Reason;
 use crate::settings::Appearance;
@@ -62,6 +63,9 @@ pub enum ActionStatus {
     Denied {
         /// Explanation for the user and the model.
         message: String,
+        /// Whether Dex asked the user, who then knows about it.
+        #[serde(default)]
+        asked: bool,
     },
     /// Stopped by the kill switch or by the user speaking.
     Cancelled,
@@ -133,12 +137,22 @@ pub enum Event {
         /// What they do.
         cue: Cue,
     },
+    /// Dex goes on with another display, and draws there from now on.
+    Display {
+        /// Which one.
+        id: DisplayId,
+    },
     /// The model's server asked for a pause, and Dex goes on after it.
     Waiting {
         /// Who asked for it.
         service: String,
         /// Length of the pause.
         seconds: u32,
+    },
+    /// The model has answered once.
+    Used {
+        /// What that cost, there and back, or `None` if its server does not say.
+        tokens: Option<u32>,
     },
     /// What the user has said so far. The next one replaces it.
     Hearing {
@@ -168,7 +182,9 @@ pub enum Event {
     },
 }
 
-/// The active application, so the agent knows what it is looking at.
+/// What is open on the desktop, so the agent knows what it is looking at.
+///
+/// The agent decides how much of it a model gets to know.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DesktopContext {
     /// Name of the frontmost application.
@@ -177,6 +193,16 @@ pub struct DesktopContext {
     pub window: Option<String>,
     /// Controls the user can see, with their positions.
     pub controls: Vec<Control>,
+    /// Applications with an icon in the Dock that are open, the newest last. Neither the one in
+    /// front nor Dex.
+    #[serde(default)]
+    pub running: Vec<String>,
+    /// The application that opens websites.
+    #[serde(default)]
+    pub browser: Option<String>,
+    /// The display with the focused window. All positions are on it.
+    #[serde(default)]
+    pub display: Option<DisplayId>,
 }
 
 /// One on-screen control from the accessibility tree.
@@ -227,12 +253,25 @@ pub enum ClientMessage {
     SpeechEnded,
     /// The desktop changed.
     Context(DesktopContext),
+    /// What can be done on this desktop. Sent at the start and whenever it changes.
+    Abilities {
+        /// The names of the installed applications. The agent needs them to understand simple
+        /// requests without its model, which never gets this list.
+        apps: Vec<String>,
+        /// Whether the user lets Dex run commands. The desktop refuses them otherwise, so this
+        /// only keeps the model from trying.
+        #[serde(default)]
+        commands: bool,
+    },
     /// An action reached a final status.
     ActionResult {
         /// Which action.
         id: ActionId,
         /// What became of it.
         status: ActionStatus,
+        /// What a command printed. Nobody but the model gets it.
+        #[serde(default)]
+        output: Option<Output>,
     },
     /// The desktop has stopped, as [`AgentMessage::Stop`] asked. What the user said after that may
     /// have the old stamp, and needs this one.
@@ -263,9 +302,17 @@ pub enum AgentMessage {
         id: ActionId,
         /// What to do.
         action: Action,
+        /// The model had read what a command printed before it chose this. That text can say
+        /// anything, so the desktop asks the user first, whatever the action is.
+        #[serde(default)]
+        after_output: bool,
         /// The stamp of the request behind it. The desktop drops the action if that
         /// request has been cancelled.
         generation: Generation,
+        /// The display that the positions in the action are on: the one the model looked at.
+        /// `None` if it looked at none, and then it is the one with the focused window.
+        #[serde(default)]
+        display: Option<DisplayId>,
     },
     /// What the user has said so far.
     Hearing {
@@ -290,6 +337,11 @@ pub enum AgentMessage {
         service: String,
         /// Length of the pause.
         seconds: u32,
+    },
+    /// The model has answered once.
+    Used {
+        /// See [`Event::Used`].
+        tokens: Option<u32>,
     },
     /// The agent could not continue.
     Problem {

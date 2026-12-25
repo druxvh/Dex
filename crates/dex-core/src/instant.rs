@@ -1,0 +1,643 @@
+//! Requests that need no model: "open Safari and Notes", "volume up", "scroll down".
+//!
+//! [`read`] either understands every word of a request or none of it. Whatever it returns goes
+//! through the safety gate like the actions of a model.
+
+use std::collections::HashSet;
+
+use crate::action::{Action, Loudness, Playback};
+use crate::apps;
+use crate::attention::{Word, joined, without_name, words};
+use crate::web::WebAddress;
+
+/// Longest request, in words. Whoever says more wants something else.
+const MAX_WORDS: usize = 40;
+
+/// Lines that "scroll down" moves, and with "a bit" or "a lot" after it.
+const LINES: i32 = 15;
+const FEW_LINES: i32 = 5;
+const MANY_LINES: i32 = 45;
+
+/// Words that connect two commands. Not "or", which leaves the choice to someone.
+const LINKS: [&str; 4] = ["and", "then", "also", "plus"];
+/// What people say before a command without meaning anything by it.
+const BEFORE: [&str; 12] = [
+    "please",
+    "now",
+    "just",
+    "ok",
+    "okay",
+    "alright",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+    "go ahead",
+    "go ahead and",
+];
+/// The same after a command.
+const AFTER: [&str; 8] =
+    ["please", "now", "right now", "for me", "too", "as well", "thanks", "thank you"];
+/// Words without which a command says the same.
+const ARTICLES: [&str; 2] = ["the", "my"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Verb {
+    /// Opens applications and websites.
+    Open,
+    /// Goes to a website, or to the application that belongs to it. "Go to messages" is more
+    /// likely about something on the screen.
+    GoTo,
+    /// Brings an application to the front.
+    Switch,
+    Quit,
+}
+
+const VERBS: [(&str, Verb); 10] = [
+    ("open", Verb::Open),
+    ("open up", Verb::Open),
+    ("launch", Verb::Open),
+    ("go to", Verb::GoTo),
+    ("switch to", Verb::Switch),
+    ("switch over to", Verb::Switch),
+    ("bring up", Verb::Switch),
+    ("quit", Verb::Quit),
+    ("close", Verb::Quit),
+    ("exit", Verb::Quit),
+];
+
+/// Well-known websites, by the names people use. Everything else could be a mistake of the speech
+/// recognition, or a trap.
+const SITES: &[(&str, &str)] = &[
+    ("amazon", "amazon.com"),
+    ("bing", "bing.com"),
+    ("canva", "canva.com"),
+    ("chatgpt", "chatgpt.com"),
+    ("claude", "claude.ai"),
+    ("discord", "discord.com"),
+    ("dropbox", "dropbox.com"),
+    ("duckduckgo", "duckduckgo.com"),
+    ("ebay", "ebay.com"),
+    ("facebook", "facebook.com"),
+    ("figma", "figma.com"),
+    ("gemini", "gemini.google.com"),
+    ("github", "github.com"),
+    ("gmail", "mail.google.com"),
+    ("google", "google.com"),
+    ("google calendar", "calendar.google.com"),
+    ("google docs", "docs.google.com"),
+    ("google drive", "drive.google.com"),
+    ("google maps", "maps.google.com"),
+    ("google sheets", "sheets.google.com"),
+    ("google translate", "translate.google.com"),
+    ("hacker news", "news.ycombinator.com"),
+    ("imdb", "imdb.com"),
+    ("instagram", "instagram.com"),
+    ("linkedin", "linkedin.com"),
+    ("netflix", "netflix.com"),
+    ("notion", "notion.so"),
+    ("pinterest", "pinterest.com"),
+    ("reddit", "reddit.com"),
+    ("slack", "slack.com"),
+    ("spotify", "open.spotify.com"),
+    ("stack overflow", "stackoverflow.com"),
+    ("tiktok", "tiktok.com"),
+    ("trello", "trello.com"),
+    ("twitch", "twitch.tv"),
+    ("twitter", "x.com"),
+    ("whatsapp", "web.whatsapp.com"),
+    ("wikipedia", "wikipedia.org"),
+    ("yahoo", "yahoo.com"),
+    ("youtube", "youtube.com"),
+    ("youtube music", "music.youtube.com"),
+];
+
+/// Commands that are always the same words, apart from [`ARTICLES`].
+const LOUDER: &[&str] = &[
+    "volume up",
+    "turn up volume",
+    "turn volume up",
+    "increase volume",
+    "raise volume",
+    "turn up sound",
+    "turn sound up",
+    "louder",
+    "make it louder",
+];
+const QUIETER: &[&str] = &[
+    "volume down",
+    "turn down volume",
+    "turn volume down",
+    "decrease volume",
+    "lower volume",
+    "reduce volume",
+    "turn down sound",
+    "turn sound down",
+    "quieter",
+    "make it quieter",
+];
+const MUTE: &[&str] = &[
+    "mute",
+    "mute sound",
+    "mute volume",
+    "mute audio",
+    "mute computer",
+    "mute mac",
+    "turn off sound",
+    "turn sound off",
+];
+const UNMUTE: &[&str] = &[
+    "unmute",
+    "unmute sound",
+    "unmute volume",
+    "unmute audio",
+    "unmute computer",
+    "unmute mac",
+    "turn on sound",
+    "turn sound on",
+];
+const PAUSE: &[&str] = &[
+    "pause",
+    "pause music",
+    "pause song",
+    "pause video",
+    "pause playback",
+    "stop music",
+    "stop song",
+    "stop playback",
+];
+const PLAY: &[&str] = &[
+    "play",
+    "resume",
+    "unpause",
+    "resume music",
+    "resume song",
+    "resume video",
+    "resume playback",
+    "continue playing",
+];
+const TOGGLE: &[&str] = &["play pause", "play or pause"];
+
+/// What can stand before the number of a volume, and after it.
+const VOLUME_TO: [&str; 6] = [
+    "volume",
+    "volume to",
+    "set volume to",
+    "turn volume to",
+    "turn volume up to",
+    "turn volume down to",
+];
+const PERCENT: [&str; 2] = ["percent", "per cent"];
+
+const FAR: [&str; 2] = ["a lot", "far"];
+const NEAR: [&str; 4] = ["a bit", "a little", "a little bit", "slightly"];
+const MORE: [&str; 6] = ["more", "further", "again", "a page", "one page", "the page"];
+
+/// Returns what `text` asks for, in order, or `None` unless every word of it is clear.
+///
+/// `installed` are the names of the applications on the computer. The text can be a transcript,
+/// so it is untrusted and often a little wrong.
+#[must_use]
+pub fn read(text: &str, installed: &[String]) -> Option<Vec<Action>> {
+    if !has_only_words(text, installed) {
+        return None;
+    }
+    let words = words(without_name(text));
+    if words.is_empty() || words.len() > MAX_WORDS {
+        return None;
+    }
+    let mut names: Vec<&str> = installed.iter().map(String::as_str).collect();
+    // One application can be in two places.
+    names.sort_unstable();
+    names.dedup();
+    let mut reader = Reader { names, dead_ends: HashSet::new() };
+    let actions = reader.commands(&words, 0, None)?;
+    (!actions.is_empty()).then_some(actions)
+}
+
+/// Returns whether `text` consists of words and ordinary punctuation. Any other sign can mean
+/// something, and [`words`] would leave it out: "volume +10", "open ~/Music".
+fn has_only_words(text: &str, installed: &[String]) -> bool {
+    const PUNCTUATION: &str = ".,;:!?&%'\"-\u{2019}\u{201c}\u{201d}\u{2026}";
+    let is_known = |c: char| c.is_alphanumeric() || c.is_whitespace() || PUNCTUATION.contains(c);
+    let text = text.to_lowercase().replace("play/pause", "play pause");
+    text.chars().all(is_known)
+        && text.split_whitespace().all(|part| {
+            let part = part.trim_matches(|c: char| ",;:!?\"\u{201c}\u{201d}\u{2026}".contains(c));
+            let part = part.trim_end_matches('.');
+            // A dot in the middle belongs to an address or the name of a file.
+            let is_whole = !part.contains('.')
+                || part.strip_suffix(".app").is_some()
+                || known_site(&joined(&words(part))).is_some()
+                || installed.iter().any(|name| name.to_lowercase() == part);
+            is_whole && !part.starts_with('-')
+        })
+}
+
+struct Reader<'a> {
+    names: Vec<&'a str>,
+    /// Where nothing fits, so that no text takes long to read.
+    dead_ends: HashSet<(usize, Option<Verb>)>,
+}
+
+impl Reader<'_> {
+    /// Reads everything from the word at `start`. `verb` is the last one before it, which also
+    /// counts for what follows: "open Safari, Notes and Mail".
+    fn commands(
+        &mut self,
+        words: &[Word],
+        start: usize,
+        verb: Option<Verb>,
+    ) -> Option<Vec<Action>> {
+        if start == words.len() {
+            return Some(Vec::new());
+        }
+        if self.dead_ends.contains(&(start, verb)) {
+            return None;
+        }
+        let is_link = |index: usize| LINKS.contains(&words[index].text.as_str());
+        // A name can have an "and" or a dot in it, so the longest one goes first.
+        for end in (start + 1..=words.len()).rev() {
+            if end < words.len() && !words[end - 1].ends && !is_link(end) {
+                continue;
+            }
+            let Some((action, verb)) = self.command(&joined(&words[start..end]), verb) else {
+                continue;
+            };
+            let next = (end..words.len()).find(|index| !is_link(*index)).unwrap_or(words.len());
+            // Whoever ends with an "and" has not said everything.
+            if next == words.len() && next > end {
+                continue;
+            }
+            if let Some(rest) = self.commands(words, next, verb) {
+                return Some(action.into_iter().chain(rest).collect());
+            }
+        }
+        self.dead_ends.insert((start, verb));
+        None
+    }
+
+    /// Reads one command, and returns the verb for what follows. There is no action in "please".
+    fn command(&self, text: &str, before: Option<Verb>) -> Option<(Option<Action>, Option<Verb>)> {
+        let text = without_courtesy(text);
+        if text.is_empty() {
+            return Some((None, before));
+        }
+        if let Some(action) = fixed(text).or_else(|| scroll(text)) {
+            return Some((Some(action), None));
+        }
+        let begun = VERBS.iter().filter_map(|(words, verb)| Some((after(text, words)?, *verb)));
+        begun
+            .chain(before.map(|verb| (text, verb)))
+            .find_map(|(name, verb)| Some((Some(self.on(verb, name)?), Some(verb))))
+    }
+
+    /// Returns what a verb does to what `name` names.
+    fn on(&self, verb: Verb, name: &str) -> Option<Action> {
+        if apps::is_any_browser(name) {
+            let name = "browser".to_owned();
+            return Some(match verb {
+                Verb::Quit => Action::QuitApp { name },
+                Verb::Open | Verb::GoTo | Verb::Switch => Action::OpenApp { name },
+            });
+        }
+        let (name, kind) = match name.rsplit_once(' ') {
+            Some((name, "app" | "application" | "browser")) => (name, Some(Kind::App)),
+            Some((name, "website" | "site")) => (name, Some(Kind::Site)),
+            _ => (name, None),
+        };
+        let name = match (after(name, "my"), after(name, "the")) {
+            (Some(name), _) => name,
+            // "Open the messages" can be about something on the screen.
+            (None, Some(name)) => kind.map(|_| name)?,
+            (None, None) => name,
+        };
+        let app = || {
+            let index = apps::clear(name, &self.names).filter(|_| kind != Some(Kind::Site))?;
+            Some(self.names[index].to_owned())
+        };
+        let site = || known_site(name).filter(|_| kind != Some(Kind::App));
+        let open = |name| Action::OpenApp { name };
+        let visit = |address| Action::OpenWebsite { address };
+        match verb {
+            Verb::Open => app().map(open).or_else(|| site().map(visit)),
+            Verb::GoTo => {
+                let site = site()?;
+                Some(app().map_or_else(|| visit(site), open))
+            }
+            Verb::Switch => app().map(open),
+            // It has no quitting. This is more likely about one of its windows.
+            Verb::Quit => {
+                app().filter(|name| name != "Finder").map(|name| Action::QuitApp { name })
+            }
+        }
+    }
+}
+
+/// What the user says something is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    App,
+    Site,
+}
+
+/// Returns what follows `words` at the beginning of `text`.
+fn after<'a>(text: &'a str, words: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(words)?;
+    if rest.is_empty() { Some(rest) } else { rest.strip_prefix(' ') }
+}
+
+/// Returns what comes before `words` at the end of `text`.
+fn ahead_of<'a>(text: &'a str, words: &str) -> Option<&'a str> {
+    let rest = text.strip_suffix(words)?;
+    if rest.is_empty() { Some(rest) } else { rest.strip_suffix(' ') }
+}
+
+fn without_courtesy(mut text: &str) -> &str {
+    while let Some(rest) = BEFORE
+        .iter()
+        .find_map(|words| after(text, words))
+        .or_else(|| AFTER.iter().find_map(|words| ahead_of(text, words)))
+    {
+        text = rest;
+    }
+    text
+}
+
+/// Reads a command about sound.
+fn fixed(text: &str) -> Option<Action> {
+    let words: Vec<&str> = text.split(' ').filter(|word| !ARTICLES.contains(word)).collect();
+    let text = words.join(" ");
+    let phrases = [
+        (LOUDER, Action::Volume { to: Loudness::Up }),
+        (QUIETER, Action::Volume { to: Loudness::Down }),
+        (MUTE, Action::Volume { to: Loudness::Mute }),
+        (UNMUTE, Action::Volume { to: Loudness::Unmute }),
+        (PLAY, Action::Playback { to: Playback::Play }),
+        (PAUSE, Action::Playback { to: Playback::Pause }),
+        (TOGGLE, Action::Playback { to: Playback::Toggle }),
+    ];
+    let action = phrases.into_iter().find(|(phrases, _)| phrases.contains(&text.as_str()));
+    action.map(|(_, action)| action).or_else(|| {
+        let number = VOLUME_TO.iter().find_map(|words| {
+            let rest = after(&text, words)?;
+            PERCENT.iter().find_map(|unit| ahead_of(rest, unit)).unwrap_or(rest).parse().ok()
+        });
+        let percent = number.filter(|percent| *percent <= 100)?;
+        Some(Action::Volume { to: Loudness::Percent(percent) })
+    })
+}
+
+fn scroll(text: &str) -> Option<Action> {
+    let down = |text| after(text, "scroll down").or_else(|| after(text, "page down"));
+    let up = |text| after(text, "scroll up").or_else(|| after(text, "page up"));
+    let (how_far, direction) = match down(text) {
+        Some(how_far) => (how_far, 1),
+        None => (up(text)?, -1),
+    };
+    let lines = match how_far {
+        "" => LINES,
+        more if MORE.contains(&more) => LINES,
+        near if NEAR.contains(&near) => FEW_LINES,
+        far if FAR.contains(&far) => MANY_LINES,
+        _ => return None,
+    };
+    Some(Action::Scroll { at: None, lines: direction * lines })
+}
+
+/// Finds a well-known website by its name or its address, which can have lost its dots.
+fn known_site(name: &str) -> Option<WebAddress> {
+    let name: String = name.split(' ').collect();
+    let name = name.strip_prefix("www").unwrap_or(&name);
+    let (_, address) = SITES.iter().find(|(own, address)| {
+        let own = own.replace(' ', "");
+        name == own || name.strip_suffix("com") == Some(&own) || name == address.replace('.', "")
+    })?;
+    WebAddress::parse(address).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn installed() -> Vec<String> {
+        [
+            "Safari",
+            "Notes",
+            "Spotify",
+            "Google Chrome",
+            "Finder",
+            "Image Capture",
+            "Mail",
+            "Messages",
+            "Music",
+            "System Settings",
+            "Rock and Roll",
+            "Dex",
+            "Safari",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    fn open(name: &str) -> Action {
+        Action::OpenApp { name: name.into() }
+    }
+
+    fn quit(name: &str) -> Action {
+        Action::QuitApp { name: name.into() }
+    }
+
+    fn visit(address: &str) -> Action {
+        Action::OpenWebsite { address: WebAddress::parse(address).unwrap() }
+    }
+
+    const fn volume(to: Loudness) -> Action {
+        Action::Volume { to }
+    }
+
+    const fn playback(to: Playback) -> Action {
+        Action::Playback { to }
+    }
+
+    const fn scrolled(lines: i32) -> Action {
+        Action::Scroll { at: None, lines }
+    }
+
+    fn understood(cases: impl IntoIterator<Item = (&'static str, Vec<Action>)>) {
+        for (text, actions) in cases {
+            assert_eq!(read(text, &installed()), Some(actions), "{text}");
+        }
+    }
+
+    #[test]
+    fn applications_are_opened_switched_to_and_quit() {
+        understood([
+            ("Open Safari.", vec![open("Safari")]),
+            ("Hey Dex, can you open the Notes app for me, please?", vec![open("Notes")]),
+            ("open chrome", vec![open("Google Chrome")]),
+            ("open my browser", vec![open("browser")]),
+            ("launch settings", vec![open("System Settings")]),
+            ("switch to Mail", vec![open("Mail")]),
+            ("Quit Spotify", vec![quit("Spotify")]),
+            ("close the Notes app", vec![quit("Notes")]),
+            ("quit dex", vec![quit("Dex")]),
+        ]);
+    }
+
+    #[test]
+    fn several_are_done_in_the_order_they_are_said() {
+        let three = || vec![open("Safari"), open("Notes"), open("Spotify")];
+        understood([
+            ("open Safari, Notes and Spotify", three()),
+            ("Open Safari, Notes, and Spotify.", three()),
+            ("open Safari and Notes and then Spotify", three()),
+            ("Please open Safari. Then open Notes, and Spotify too.", three()),
+            ("Open Safari & Notes, open Spotify", three()),
+            ("open Rock and Roll and Notes", vec![open("Rock and Roll"), open("Notes")]),
+            (
+                "Pause the music, quit Spotify and Mail, then open YouTube and scroll down a bit",
+                vec![
+                    playback(Playback::Pause),
+                    quit("Spotify"),
+                    quit("Mail"),
+                    visit("youtube.com"),
+                    scrolled(FEW_LINES),
+                ],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn well_known_websites_open_unless_there_is_an_application() {
+        understood([
+            ("open YouTube", vec![visit("youtube.com")]),
+            ("go to youtube.com", vec![visit("youtube.com")]),
+            ("Go to www.github.com please", vec![visit("github.com")]),
+            ("open stack overflow", vec![visit("stackoverflow.com")]),
+            (
+                "open Gmail and Google Maps",
+                vec![visit("mail.google.com"), visit("maps.google.com")],
+            ),
+            ("open spotify", vec![open("Spotify")]),
+            ("open the Spotify website", vec![visit("open.spotify.com")]),
+        ]);
+        for (name, address) in SITES {
+            assert_eq!(known_site(name), WebAddress::parse(address).ok(), "{name}");
+            assert!(known_site(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn sound_and_scrolling_need_no_name() {
+        understood([
+            ("Volume up", vec![volume(Loudness::Up)]),
+            ("turn the volume down", vec![volume(Loudness::Down)]),
+            ("Set the volume to 40%.", vec![volume(Loudness::Percent(40))]),
+            ("volume 100 percent", vec![volume(Loudness::Percent(100))]),
+            ("mute", vec![volume(Loudness::Mute)]),
+            ("Unmute my Mac", vec![volume(Loudness::Unmute)]),
+            ("play", vec![playback(Playback::Play)]),
+            ("Play/pause", vec![playback(Playback::Toggle)]),
+            ("Stop the music.", vec![playback(Playback::Pause)]),
+            ("scroll down", vec![scrolled(LINES)]),
+            ("scroll up a lot", vec![scrolled(-MANY_LINES)]),
+            ("page down", vec![scrolled(LINES)]),
+        ]);
+    }
+
+    #[test]
+    fn one_unclear_word_leaves_all_of_it_to_the_model() {
+        for text in [
+            "",
+            "please",
+            "open Notes and write a poem",
+            "open Safari, Notes and Photoshop",
+            "open Safari and",
+            "open Safari or Notes",
+            "don't open Safari",
+            "open Safari in five minutes",
+            "how do I open Safari?",
+            "open",
+            "open it",
+            "open the app",
+            "open the messages",
+            "open the image",
+            "go to messages",
+            "go to settings",
+            "switch to YouTube",
+            "open evil.example",
+            "open youtube.com.evil.example",
+            "open Safari with the page about cats",
+            "quit",
+            "quit everything",
+            "quit YouTube",
+            "close the window",
+            "close Finder",
+            "mute my microphone",
+            "volume 400",
+            "volume -5",
+            "open Notes (and write a poem)",
+            "volume +10",
+            "volume \u{2212}10",
+            "volume < 40",
+            "open ~/Music",
+            "open @notes",
+            "open github.com/notes",
+            "open mail.github.com",
+            "open notes.txt",
+            "open .mail",
+            "set the volume to something nice",
+            "turn it up",
+            "play some jazz",
+            "play music",
+            "pause for a moment",
+            "scroll",
+            "scroll down to the comments",
+            "stop",
+        ] {
+            assert_eq!(read(text, &installed()), None, "{text}");
+        }
+        assert_eq!(read("open Safari", &[]), None, "nobody knows what is installed");
+    }
+
+    #[test]
+    fn a_long_request_is_read_quickly() {
+        let long = ["mail and"; 19].join(" ");
+        let start = std::time::Instant::now();
+        assert_eq!(read(&format!("open {long} nothing"), &installed()), None);
+        assert_eq!(read(&"open mail ".repeat(5_000), &installed()), None);
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+    }
+
+    proptest! {
+        #[test]
+        fn any_text_can_be_read(text in "\\PC{0,60}") {
+            let _ = read(&text, &installed());
+        }
+
+        #[test]
+        fn nothing_is_left_out(
+            words in prop::collection::vec("[a-z]{1,8}|open|and|mail|notes|scroll|up|,", 1..9),
+        ) {
+            let text = words.join(" ");
+            let known = |word: &str| {
+                ["open", "and", "mail", "notes", "scroll", "up", "play", "pause", "mute", "quit",
+                 "please", "now", "just", "ok", "then", "also", "plus", "too", ","].contains(&word)
+            };
+            if read(&text, &installed()).is_some() {
+                for word in words {
+                    // A word that means nothing here is never skipped in silence.
+                    prop_assert!(known(&word) || installed().iter().any(|name| {
+                        name.to_lowercase().split(' ').any(|part| part == word)
+                    }) || SITES.iter().any(|(site, _)| site.contains(&word))
+                        || ["launch", "exit", "close", "thanks", "louder", "quieter", "resume",
+                            "unmute", "unpause", "settings", "browser", "my", "okay", "alright",
+                            "page", "down"].contains(&word.as_str()), "{text}: {word}");
+                }
+            }
+        }
+    }
+}

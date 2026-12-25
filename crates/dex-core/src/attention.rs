@@ -118,6 +118,16 @@ pub fn continues(text: &str) -> bool {
     words(text).first().is_some_and(|word| LINKS.contains(&word.text.as_str()))
 }
 
+/// Returns whether `text` is about a window or what is open in it, so that its title matters.
+#[must_use]
+pub fn is_about_window(text: &str) -> bool {
+    const WINDOWS: [&str; 6] = ["window", "tab", "title", "document", "file", "page"];
+    words(text).iter().any(|word| {
+        let word = word.text.as_str();
+        WINDOWS.contains(&word) || word.strip_suffix('s').is_some_and(|one| WINDOWS.contains(&one))
+    })
+}
+
 /// Returns whether both consist of the same words.
 #[must_use]
 pub fn same_words(one: &str, other: &str) -> bool {
@@ -144,18 +154,18 @@ pub fn confirms(rest: &str, plain: &str) -> bool {
 }
 
 #[derive(Debug)]
-struct Word {
+pub(crate) struct Word {
     /// In lower case, without apostrophes.
-    text: String,
+    pub(crate) text: String,
     at: Range<usize>,
     /// It is the first of a sentence.
     begins: bool,
     /// Something separates it from the next one.
-    ends: bool,
+    pub(crate) ends: bool,
 }
 
 /// Splits `text` into words, without descriptions of sounds such as `[Music]` or `(laughs)`.
-fn words(text: &str) -> Vec<Word> {
+pub(crate) fn words(text: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     let mut closing = None;
     let mut begins = true;
@@ -197,7 +207,7 @@ fn words(text: &str) -> Vec<Word> {
     words
 }
 
-fn joined(words: &[Word]) -> String {
+pub(crate) fn joined(words: &[Word]) -> String {
     words.iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ")
 }
 
@@ -234,6 +244,12 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn some_requests_are_about_a_window() {
+        assert!(is_about_window("What's the title of this?") && is_about_window("Close all tabs"));
+        assert!(!is_about_window("Reply to Anna") && !is_about_window(""));
+    }
 
     #[test]
     fn only_a_name_at_the_beginning_is_left_out_of_a_text() {

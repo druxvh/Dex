@@ -374,6 +374,7 @@ async fn receive_from_desktop(
             ClientMessage::SpeechStarted { .. }
             | ClientMessage::Stopped { .. }
             | ClientMessage::Context(_)
+            | ClientMessage::Abilities { .. }
             | ClientMessage::ActionResult { .. } => {}
         }
         if uplink.send(Uplink::Message(message)).await.is_err() {
@@ -553,7 +554,8 @@ fn from_video(video: &dyn VideoBuffer) -> Frame {
         width.cast_signed(),
         height.cast_signed(),
     );
-    Frame { width, height, bgra: bgra.into() }
+    // The picture does not say which display it shows. The description beside it does.
+    Frame { width, height, bgra: bgra.into(), display: None }
 }
 
 #[cfg(test)]
@@ -563,7 +565,8 @@ mod tests {
     #[test]
     fn colours_survive_the_trip_through_yuv() {
         let orange = [40_u8, 140, 230, 255];
-        let frame = Frame { width: 64, height: 32, bgra: orange.repeat(64 * 32).into() };
+        let frame =
+            Frame { width: 64, height: 32, bgra: orange.repeat(64 * 32).into(), display: None };
         let back = from_video(&to_i420(&frame));
         assert_eq!((back.width, back.height), (64, 32));
         for (channel, expected) in orange.iter().enumerate() {

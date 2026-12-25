@@ -68,6 +68,30 @@ rests until someone says its name, and nothing before that reaches the model.
 
 An approval is never given by voice: anyone, or a loudspeaker, could say yes.
 
+## Instant commands
+
+"Open Safari, Notes and Spotify" needs no model. `dex_core::instant::read` turns such a request into
+actions, in the order they were said, without a request to anyone and so without a token:
+
+- open, switch to or quit an application; open a well-known website; change the volume, mute, play
+  or pause; scroll. "Stop" never needed a model.
+- **All or nothing.** Every word has to be understood. "Open Notes and write a poem" goes to the
+  model as a whole, and so does "open the messages", which may be about something on the screen.
+- **Names are strict here.** An application counts by its full name, a nickname or without its
+  maker, so "Chrome" is fine. The model may use a part of a name, because it sees what opened.
+- **The list of applications** is read when a session starts and kept (`dex-actuation/src/apps.rs`).
+  Every five seconds Dex compares when the folders last changed, and reads them again only then. The
+  agent has the names, but the model never gets the list.
+- **The gate stays.** These actions take the same way as those of a model, with the same questions.
+- **Quitting is a request**, the same as Quit in the menu. Nothing is ever forced to quit. If the
+  application is still open after three seconds, most likely because it asks about unsaved work, Dex
+  says so and leaves it alone. The Finder and Dex itself are exceptions: the first cannot quit, and
+  the second always asks.
+- **One part that fails** does not hold up the others, except scrolling or playing in what should have
+  opened.
+
+It works without a model in Settings too.
+
 ## Speed
 
 Most of the time between a request and the first click is the model's. What Dex does about the rest:
@@ -82,7 +106,9 @@ Most of the time between a request and the first click is the model's. What Dex 
 - **The Mac's voice is started ahead** and waits for a text, and Dex plays what it says while the
   rest is still being rendered. So the first word comes about half a second after its sentence
   instead of two. When Dex hears its name, it also makes macOS load the voice again.
-- `open -a Dex --args --speed-test` gives Dex ten everyday tasks and opens a table with the times.
+- `open -a Dex --args --speed-test` gives Dex twelve everyday tasks and opens a table with the times
+  and the tokens. With `--speed-test=3` it stops after the third. A request that Dex does itself says
+  0 tokens, and `?` means that the model's server does not count them.
 - When a provider makes Dex wait, for example on a free plan, the notch says so.
 
 The log has the milliseconds of each step. [LIVE.md](LIVE.md) is the plan for what is left.
@@ -110,10 +136,41 @@ little to guess:
 Chromium and Electron only list what is on a page once somebody asks. Dex does so once for each
 application that comes to the front.
 
+**What it is told.** With the first screenshot of a request comes one line of context: the application
+in front, the default browser, up to eight open applications, and up to four installed ones, but only
+if the request has a word of their name in it. Nothing else about what is installed leaves the Mac. The
+title of the window is left out unless the request is about a window, tab, page, file or document. A
+screenshot can still show it, and so can the names of tabs in the list of controls.
+After later steps only the application in front is named again.
+
+## Commands
+
+`run_command` starts one program, such as `git status` or `mkdir`. It is off until the user switches it
+on in **Settings → General**; until then the model does not know of it, and the gate refuses it.
+
+- **No shell.** A command is a program and a list of arguments (`dex_core::command`). Nothing in it is
+  a pipe, a variable or a second command. Only a `~` at the beginning of an argument is filled in. What
+  has a line break or an invisible character in it is refused, because nobody could see it.
+- **A short list runs without a question**, in _Guarded_ and _Full control_: `ls`, `pwd`, `df`, `du`,
+  `find`, `mdfind`, `git status`, `git log`, `git branch`, `pmset -g batt`, `uptime`, `whoami`,
+  `sw_vers`, `uname` and `date`. Each has a list of arguments that are fine, so `find -delete` is not
+  on it. `/usr/bin/sandbox-exec` locks these in as well: they cannot write, connect or start another
+  program, for example one that a repository names in its configuration.
+- **Anything else asks in every mode**, and the question shows the whole command, quoted as in a
+  terminal.
+- **In the background** (`dex-actuation/src/commands.rs`), without a terminal, input, or anything from
+  Dex's own environment. It gets 30 seconds. Then, or as soon as the kill switch fires, the program and
+  everything it started is ended. Nothing it started outlives it.
+- **Its output is untrusted.** The names of files can say anything. The model gets at most 5.5 kB of it,
+  every line marked, and from then on until the end of the request the gate asks before _every_ action,
+  another look included. The output goes to the model and nowhere else: not to a window, the log or
+  the history, which only has the name of the program.
+
 ## Hands
 
-The pointer glides to its target in 140 to 380 ms, along a path that starts and ends gently
-(`dex-actuation/src/glide.rs`). The kill switch is checked right before each step, 8 ms apart, and
+The pointer glides to its target in 140 to 340 ms, along a path that starts and ends gently
+(`dex-actuation/src/glide.rs`). With the click at the end that stays under 0.4 seconds. **Pointer
+speed** in Settings halves or doubles it. The kill switch is checked right before each step, 8 ms apart, and
 the position after it: if the pointer is not where Dex put it, the user has taken over.
 Scrolling is split into steps with the same checks.
 
@@ -121,6 +178,13 @@ Scrolling is split into steps with the same checks.
 travels by the same formula, a ripple for a click, an outline around the field Dex types into. The
 marks are gone 400 ms after the last movement. Until then, changes in their place are not taken for
 a reaction of the screen.
+
+**Several displays.** Dex works on one display at a time: the one that holds the middle of the focused
+window. Screenshots, positions, the list of controls, the notch and the marks all follow it. After a
+change the old picture is dropped, and the agent waits for a new one. Each action names the display that
+the model was looking at, and its positions are on that one. If that display has been unplugged since,
+nothing is clicked. A remote agent only gets the main display, because its video does not say which one
+it shows.
 
 ## Links
 
@@ -158,9 +222,14 @@ it and the mode the user chose:
 | ------------------------------------------------------------- | ----- | ----------------- | ---------- | ------------ |
 | Point, highlight                                              | yes   | yes               | yes        | yes          |
 | Ordinary clicks, typing, scrolling, opening an application    | no    | yes               | asks       | yes          |
+| Volume, play and pause                                        | no    | yes               | asks       | yes          |
+| Quitting an application                                       | no    | asks              | asks       | yes          |
 | Opening a website                                             | no    | asks              | asks       | yes          |
 | Delete, send, pay, install, close and the like                | no    | asks              | asks       | yes          |
 | Unknown target                                                | no    | asks              | asks       | yes          |
+| Commands that only look, if commands are on                   | no    | yes               | asks       | yes          |
+| Any other command, if commands are on                         | no    | asks              | asks       | asks         |
+| Anything after the model has read what a command printed      | no    | asks              | asks       | asks         |
 | Dex's own windows                                             | no    | asks              | asks       | asks         |
 | Double-clicks, except to select a word                        | no    | asks              | asks       | yes          |
 | Typing where there is no text field                           | no    | asks              | asks       | yes          |
@@ -168,7 +237,8 @@ it and the mode the user chose:
 | Typing into a password field, or pasting with a shortcut      | no    | never             | never      | never        |
 
 **Full control** has no protection against text on the screen that talks the model into
-something. What is left are the last two exceptions, the kill switch and the history.
+something. What is left are the questions about Dex itself and about commands, the ban on passwords,
+the kill switch and the history.
 
 Where an application does not say what has the focus, macOS still tells whether some password
 field is reading the keyboard. If so, Dex does not type.
@@ -202,7 +272,11 @@ Known limits:
 - Where an application reports nothing, there is nothing to compare. Dex says that it can't tell
   what an action would change, and asks each time.
 - In **Full control**, clicking Paste in a menu is not recognised as entering a password.
-- A terminal is a text field, so a program in it that reads single keys gets them unasked.
+- A terminal is a text field, so a program in it that reads single keys gets them unasked. In **Full
+  control** so do whole commands, whatever the switch for commands says.
+- A command that the user allows has all of the user's rights, and those that macOS gave Dex.
+- What the model says at the end of a request is part of the next one, and may repeat what a command
+  printed.
 
 ## Keys and settings
 

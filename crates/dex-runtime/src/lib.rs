@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use dex_actuation::{Desktop, watch_overrides};
+use dex_actuation::{Desktop, Manner, watch_overrides};
 use dex_agent::ServiceError;
 use dex_agent::agent::Agent;
 use dex_agent::model::Model;
@@ -23,10 +23,10 @@ use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
 use dex_core::event::{AgentState, Attention, ClientMessage, Cue, DesktopContext, Event};
-use dex_core::geometry::Rect;
+use dex_core::geometry::{DisplayId, Rect};
 use dex_core::kill::{Generation, KillSwitch};
 use dex_core::media::Frame;
-use dex_core::safety::ControlMode;
+use dex_core::safety::{ControlMode, Rules};
 use dex_core::settings::{
     Connection, InvalidSettings, KeySlot, Listening, Settings, Transcriber, Voice as VoiceSetting,
 };
@@ -51,6 +51,15 @@ use crate::voice::Narrator;
 /// screen changes or the patience runs out.
 const CONTEXT_PAUSE: Duration = Duration::from_millis(120);
 const CONTEXT_PATIENCE: Duration = Duration::from_millis(700);
+
+/// Time between two looks at whether an application was added or removed. It takes no more than
+/// asking a few folders when they changed.
+const APPS_PAUSE: Duration = Duration::from_secs(5);
+/// Longest list of applications, so that it fits into one message to a remote agent.
+const MAX_APPS_BYTES: usize = 8_000;
+
+/// Longest time to find out where the user is. Somebody waits for a window.
+const COMING: Duration = Duration::from_millis(250);
 
 /// How long the user can go on without Dex's name after it has done something.
 const FOLLOW_UP: Duration = Duration::from_secs(8);
@@ -98,6 +107,19 @@ struct Shared {
     hushes: AtomicU64,
     approvals: Approvals,
     session: Mutex<Option<Session>>,
+    /// The display that Dex looks at and draws on. `None` is the main one.
+    display: watch::Sender<Option<DisplayId>>,
+    /// Something is being done on that display, so Dex stays there.
+    stays: Mutex<bool>,
+}
+
+/// Keeps Dex on a display until it is dropped.
+struct Stay<'a>(&'a Mutex<bool>);
+
+impl Drop for Stay<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+    }
 }
 
 /// Handles into the running session.
@@ -106,6 +128,7 @@ struct Session {
     runtime: Handle,
     uplink: mpsc::Sender<Uplink>,
     speaker: Option<Speaker>,
+    desktop: Option<Desktop>,
     ended: CancellationToken,
 }
 
@@ -113,6 +136,34 @@ impl Shared {
     fn session(&self) -> Option<Session> {
         let session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
         session.clone().filter(|session| !session.ended.is_cancelled())
+    }
+
+    /// Goes on with a display. Returns whether that is another one than before.
+    fn work_on(&self, display: DisplayId) -> bool {
+        let is_new = self.display.send_if_modified(|current| {
+            let is_new = *current != Some(display);
+            *current = Some(display);
+            is_new
+        });
+        if is_new {
+            self.bus.publish(Event::Display { id: display });
+        }
+        is_new
+    }
+
+    /// Goes with the user to a display, unless something is being done on another one.
+    fn follow(&self, display: DisplayId) {
+        // Held until it is done, so that nothing can begin in between.
+        let stays = self.stays.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*stays {
+            self.work_on(display);
+        }
+    }
+
+    /// Stays on the display of an action. [`Self::follow`] does nothing until the result is dropped.
+    fn stay(&self) -> Stay<'_> {
+        *self.stays.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        Stay(&self.stays)
     }
 
     fn hushes(&self) -> u64 {
@@ -173,6 +224,12 @@ impl Engine {
     #[must_use]
     pub fn bus(&self) -> &EventBus {
         &self.shared.bus
+    }
+
+    /// Returns the display that Dex works on, or `None` for the main one.
+    #[must_use]
+    pub fn display(&self) -> Option<DisplayId> {
+        *self.shared.display.borrow()
     }
 
     /// Returns whether a session is running.
@@ -278,6 +335,17 @@ impl Engine {
         self.shared.stop_now();
     }
 
+    /// Goes to the display that the user works on. While Dex rests it does not notice when that is
+    /// another one. Gives up soon if the hands are busy, and does nothing without a session.
+    pub async fn come_here(&self) {
+        let Some(desktop) = self.shared.session().and_then(|session| session.desktop) else {
+            return;
+        };
+        if let Ok(Some(display)) = tokio::time::timeout(COMING, desktop.at_work()).await {
+            self.shared.follow(display);
+        }
+    }
+
     /// Sends a typed request, which is done after everything asked before it. Returns `false` if
     /// no session is running.
     pub async fn ask(&self, text: String) -> bool {
@@ -309,7 +377,7 @@ impl Engine {
         ended: CancellationToken,
     ) -> JoinHandle<()> {
         let shared = &self.shared;
-        let (problems, mut reported) = mpsc::unbounded_channel();
+        let (problems, reported) = mpsc::unbounded_channel();
         let problems = Problems(problems);
         let DesktopEnd { uplink, screen, messages, speech } = end;
         let remote = settings.connection != Connection::Local;
@@ -345,13 +413,36 @@ impl Engine {
         }
         let capture =
             if sees { self.watch_screen(&screen, awake.clone(), &problems) } else { None };
-        let desktop = if sees { self.open_desktop(settings.control, &problems) } else { None };
+        // Simple requests need no model, so they work without one. But only somebody who has one
+        // has to know what does not work.
+        let manner = Manner {
+            speed: settings.pointer,
+            // It could not tell which display a picture shows.
+            only_main: remote,
+        };
+        let desktop = self.open_desktop(settings.control, manner, sees.then_some(&problems));
         if let Some(desktop) = &desktop {
-            loops.spawn(describe(desktop.clone(), uplink.clone(), screen.subscribe(), awake));
+            // The notch begins where the user works.
+            if let Ok(display) = desktop.face(None).await {
+                shared.work_on(display);
+            }
+            let commands = settings.commands && settings.control != ControlMode::Guide;
+            loops.spawn(announce(desktop.clone(), commands, uplink.clone()));
+            if sees {
+                let screen = screen.subscribe();
+                loops.spawn(describe(
+                    Arc::clone(shared),
+                    desktop.clone(),
+                    uplink.clone(),
+                    screen,
+                    awake,
+                ));
+            }
         }
         let (acts, acts_rx) = mpsc::channel(16);
-        let mode = settings.control;
-        loops.spawn(actuate(Arc::clone(shared), mode, desktop, acts_rx, uplink.clone()));
+        let rules =
+            Rules { mode: settings.control, commands: settings.commands, after_output: false };
+        loops.spawn(actuate(Arc::clone(shared), rules, desktop.clone(), acts_rx, uplink.clone()));
 
         let voice = match (&settings.voice, &speaker) {
             (VoiceSetting::System, Some(speaker)) => {
@@ -370,17 +461,13 @@ impl Engine {
             runtime: Handle::current(),
             uplink,
             speaker: speaker.clone(),
+            desktop,
             ended: ended.clone(),
         };
         *shared.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
         shared.bus.publish(Event::Session { active: true });
         // Only now, because a new session clears what the last one complained about.
-        let bus = shared.bus.clone();
-        loops.spawn(async move {
-            while let Some(message) = reported.recv().await {
-                bus.publish(Event::Problem { message });
-            }
-        });
+        loops.spawn(pass_on(reported, shared.bus.clone()));
 
         let downlink = Downlink { shared: Arc::clone(shared), acts, state, speaker, voice };
         let shared = Arc::clone(shared);
@@ -409,12 +496,18 @@ impl Engine {
     ) -> Option<ScreenCapture> {
         let later = problems.clone();
         let on_failure = move |error| later.report(&error);
-        ScreenCapture::start(sink.clone(), self.drawings.subscribe(), awake, on_failure)
+        let (drawings, display) = (self.drawings.subscribe(), self.shared.display.subscribe());
+        ScreenCapture::start(sink.clone(), drawings, awake, display, on_failure)
             .inspect_err(|error| problems.report(error))
             .ok()
     }
 
-    fn open_desktop(&self, mode: ControlMode, problems: &Problems) -> Option<Desktop> {
+    fn open_desktop(
+        &self,
+        mode: ControlMode,
+        manner: Manner,
+        problems: Option<&Problems>,
+    ) -> Option<Desktop> {
         let (bus, drawings) = (self.shared.bus.clone(), Arc::clone(&self.drawings));
         let mark = Mutex::new(None);
         let on_cue = move |cue| {
@@ -424,12 +517,14 @@ impl Engine {
             let hands = mark.map(|Mark { area, until, .. }| (area, until));
             drawings.send_modify(|drawn| drawn.hands = hands);
         };
-        match Desktop::open(self.shared.kill.clone(), on_cue) {
+        match Desktop::open(self.shared.kill.clone(), manner, on_cue) {
             Ok(desktop) => Some(desktop),
             // Pointing works without the permission, so there is nothing to complain about.
             Err(_) if mode == ControlMode::Guide => None,
             Err(error) => {
-                problems.report(&error);
+                if let Some(problems) = problems {
+                    problems.report(&error);
+                }
                 None
             }
         }
@@ -593,7 +688,40 @@ async fn hear(
 
 async fn others_play() -> bool {
     // If the task fails, a name too many is better than a song that gives orders.
-    tokio::task::spawn_blocking(playback::others_play).await.unwrap_or(true)
+    tokio::task::spawn_blocking(|| playback::others_play().unwrap_or(false)).await.unwrap_or(true)
+}
+
+/// Shows the user what does not work.
+async fn pass_on(mut reported: mpsc::UnboundedReceiver<String>, bus: EventBus) {
+    while let Some(message) = reported.recv().await {
+        bus.publish(Event::Problem { message });
+    }
+}
+
+/// Tells the agent what is installed, and what comes and goes.
+async fn announce(desktop: Desktop, commands: bool, uplink: mpsc::Sender<Uplink>) {
+    let mut known = None;
+    loop {
+        let apps = within(MAX_APPS_BYTES, desktop.apps().await);
+        if known.as_ref() != Some(&apps) {
+            known = Some(apps.clone());
+            let message = ClientMessage::Abilities { apps, commands };
+            if uplink.send(Uplink::Message(message)).await.is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(APPS_PAUSE).await;
+    }
+}
+
+/// Returns the first of `names` that fit into so many bytes.
+fn within(bytes: usize, mut names: Vec<String>) -> Vec<String> {
+    let mut room = bytes;
+    names.retain(|name| {
+        room = room.saturating_sub(name.len());
+        room > 0
+    });
+    names
 }
 
 /// The moment after Dex has done something, when the user can go on without its name.
@@ -660,6 +788,7 @@ async fn doze(mut state: watch::Receiver<AgentState>, awake: watch::Sender<bool>
 
 /// Tells the agent which application is in front and what is in it, whenever that changes.
 async fn describe(
+    shared: Arc<Shared>,
     desktop: Desktop,
     uplink: mpsc::Sender<Uplink>,
     mut screen: watch::Receiver<Option<Frame>>,
@@ -679,6 +808,10 @@ async fn describe(
             }
         }
         let now = desktop.context().await;
+        // Before the agent hears of it, so that the pictures of the last display are gone.
+        if let Some(display) = now.display {
+            shared.follow(display);
+        }
         // After a change the agent waits for a new description, even if it says the same.
         if moved || last.as_ref() != Some(&now) {
             let message = ClientMessage::Context(now.clone());

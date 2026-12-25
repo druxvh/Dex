@@ -6,16 +6,17 @@ use std::time::{Duration, Instant};
 use device_query::{DeviceQuery, DeviceState, Keycode};
 use dex_core::action::{Action, Key, Modifier, MouseButton};
 use dex_core::event::Cue;
-use dex_core::geometry::{Point, Rect};
+use dex_core::geometry::{Display, DisplayId, Point};
 use dex_core::kill::{Generation, KillSwitch, OverrideDetector};
 use dex_core::safety::{Target, is_unchanged};
 use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse, Settings};
 
+use crate::apps::Catalog;
 use crate::glide::{self, glide};
-use crate::{ActuationError, accessibility, apps};
+use crate::{ActuationError, Manner, accessibility, apps, displays, sound};
 
 /// Time for an application to notice the pointer before the button goes down.
-const SETTLE: Duration = Duration::from_millis(40);
+pub(crate) const SETTLE: Duration = Duration::from_millis(40);
 /// How long the user may take to let go of the modifier keys, for example after approving
 /// an action with a shortcut.
 const RELEASE_PATIENCE: Duration = Duration::from_millis(1_500);
@@ -40,18 +41,29 @@ pub(crate) struct Hands {
     double_click: Duration,
     /// Told what the hands are about to do.
     on_cue: OnCue,
+    apps: Catalog,
+    manner: Manner,
+    /// The display that the positions of the current action are on.
+    display: Display,
+    /// Where the focused window was when there last was one.
+    at_work: Display,
 }
 
 pub(crate) type OnCue = Box<dyn Fn(Cue) + Send>;
 
 impl Hands {
-    pub(crate) fn new(kill: KillSwitch, on_cue: OnCue) -> Result<Self, ActuationError> {
+    pub(crate) fn new(
+        kill: KillSwitch,
+        manner: Manner,
+        on_cue: OnCue,
+    ) -> Result<Self, ActuationError> {
         // Dex explains the permission itself instead of surprising the user with a prompt.
         let settings = Settings { open_prompt_to_get_permissions: false, ..Settings::default() };
         let enigo = Enigo::new(&settings).map_err(|error| match error {
             enigo::NewConError::NoPermission => ActuationError::Denied,
             other => ActuationError::Input(other.to_string()),
         })?;
+        let main = displays::all(main_display(&enigo))[0];
         Ok(Self {
             enigo,
             keyboard: DeviceState::new(),
@@ -59,18 +71,50 @@ impl Hands {
             last_click: None,
             double_click: double_click(),
             on_cue,
+            apps: Catalog::default(),
+            manner,
+            display: main,
+            at_work: main,
         })
     }
 
-    /// Size of the main display in the units the mouse moves in.
-    pub(crate) fn display(&self) -> (u32, u32) {
-        let (width, height) = self.enigo.main_display().unwrap_or_default();
-        (width.unsigned_abs(), height.unsigned_abs())
+    pub(crate) const fn apps(&mut self) -> &mut Catalog {
+        &mut self.apps
+    }
+
+    /// Turns to a display: from now on every position is on that one. `None` stands for the one
+    /// with the focused window.
+    ///
+    /// Fails if it is gone. Then nobody knows what the positions on it mean now.
+    pub(crate) fn face(&mut self, on: Option<DisplayId>) -> Result<Display, ActuationError> {
+        self.display = match on {
+            None => self.at_work(),
+            Some(id) => {
+                let mut displays = displays::all(main_display(&self.enigo)).into_iter();
+                displays.find(|display| display.id == id).ok_or(ActuationError::Changed)?
+            }
+        };
+        Ok(self.display)
+    }
+
+    /// Returns the display with the focused window, or where the last one was.
+    pub(crate) fn at_work(&mut self) -> Display {
+        let displays = displays::all(main_display(&self.enigo));
+        if self.manner.only_main || displays.len() == 1 {
+            self.at_work = displays[0];
+            return self.at_work;
+        }
+        let window = accessibility::front_window();
+        let before = self.at_work;
+        self.at_work = window
+            .and_then(|edges| displays::under(&displays, edges))
+            .or_else(|| displays.iter().copied().find(|display| *display == before))
+            .unwrap_or(displays[0]);
+        self.at_work
     }
 
     pub(crate) fn locate(&self, point: Point) -> (i32, i32) {
-        let (width, height) = self.display();
-        point.to_pixels(width, height)
+        self.display.locate(point)
     }
 
     pub(crate) fn perform(
@@ -123,11 +167,18 @@ impl Hands {
                 if *into { self.wait_for_cursor((x, y), generation) } else { Ok(()) }
             }
             Action::OpenApp { name } => {
-                let app = apps::find(name)?;
+                let app = self.apps.find(name)?;
                 if !is_unchanged(approved, Some(&app.target())) {
                     return Err(ActuationError::Changed);
                 }
                 apps::open(&app, || self.check(generation))
+            }
+            Action::QuitApp { name } => {
+                let app = self.apps.find_running(name)?;
+                if !is_unchanged(approved, Some(&app.target())) {
+                    return Err(ActuationError::Changed);
+                }
+                app.quit(|| self.check(generation))
             }
             Action::OpenWebsite { address } => apps::visit(address, || self.check(generation)),
             Action::Type { text } => self.type_text(text, approved, generation),
@@ -137,8 +188,16 @@ impl Hands {
                 }
                 self.press(modifiers, *key, generation)
             }
+            Action::Volume { to } => sound::set_volume(*to),
+            // It needs no hands, so `Desktop::perform` never sends one here.
+            Action::RunCommand { .. } => Err(ActuationError::Closed),
+            // The key works for whatever played last, like the one on the keyboard.
+            Action::Playback { .. } => {
+                self.enigo.key(enigo::Key::MediaPlayPause, Direction::Click).map_err(refused)
+            }
             Action::Scroll { at, lines } => {
-                let expected = self.move_to(*at, generation)?;
+                let at = at.unwrap_or_else(|| self.middle_of_window());
+                let expected = self.move_to(at, generation)?;
                 for lines in scroll_steps(*lines) {
                     self.check_pointer(expected)?;
                     self.check(generation)?;
@@ -148,6 +207,12 @@ impl Hands {
                 Ok(())
             }
         }
+    }
+
+    /// Returns the middle of the window in front, or of the screen if there is none.
+    fn middle_of_window(&self) -> Point {
+        accessibility::front_window()
+            .map_or(Point::CENTER, |edges| self.display.area(edges).center())
     }
 
     fn check(&self, generation: Generation) -> Result<(), ActuationError> {
@@ -192,11 +257,13 @@ impl Hands {
         generation: Generation,
     ) -> Result<(i32, i32), ActuationError> {
         let target = self.locate(point);
-        let from = self.enigo.location().map_err(refused)?;
-        let duration = glide::duration(from, target);
-        let (width, height) = self.display();
+        // The way from another display begins at the edge of this one: between the two there may
+        // be places that the pointer cannot be in.
+        let start = self.display.nearest(self.enigo.location().map_err(refused)?);
+        let from = self.locate(start);
+        let duration = glide::duration(from, target, self.manner.speed);
         (self.on_cue)(Cue::Glide {
-            from: Point::from_pixels(from, width, height),
+            from: start,
             to: point,
             millis: u32::try_from(duration.as_millis()).unwrap_or(u32::MAX),
         });
@@ -231,12 +298,8 @@ impl Hands {
         if !is_unchanged(approved, accessibility::focused().as_ref()) {
             return Err(ActuationError::Changed);
         }
-        let (width, height) = self.display();
         let area =
-            approved.and_then(|field| field.place.edges).map(|[left, top, right, bottom]| {
-                let corner = |x, y| Point::from_pixels((x, y), width, height);
-                Rect::between(corner(left, top), corner(right, bottom))
-            });
+            approved.and_then(|field| field.place.edges).map(|edges| self.display.area(edges));
         (self.on_cue)(Cue::Typing { area });
         for burst in characters.chunks(TYPING_BURST) {
             self.check_pointer(pointer)?;
@@ -288,6 +351,12 @@ impl Hands {
         }
         result.map_err(refused)
     }
+}
+
+fn main_display(enigo: &Enigo) -> Display {
+    let (width, height) = enigo.main_display().unwrap_or_default();
+    let (width, height) = (width.unsigned_abs(), height.unsigned_abs());
+    Display { id: DisplayId(0), x: 0, y: 0, width, height }
 }
 
 /// Splits a scroll into steps that look smooth.
@@ -410,6 +479,17 @@ mod tests {
         assert!(!takes_text_at(&field(true, Some([100, 200, 300, 400])), (200, 110)), "another");
         assert!(!takes_text_at(&field(false, search), (200, 110)), "the page around it");
         assert!(!takes_text_at(&field(true, None), (200, 110)), "nobody knows");
+    }
+
+    #[test]
+    fn scrolls_where_the_window_can_be_seen() {
+        let display = Display { id: DisplayId(1), x: 0, y: 0, width: 1_001, height: 501 };
+        let at = |edges| {
+            let at = display.area(edges).center();
+            (at.x.get(), at.y.get())
+        };
+        assert_eq!(at([200, 100, 600, 300]), (0.4, 0.4));
+        assert_eq!(at([800, -100, 2_000, 250]), (0.9, 0.25), "half of it is off the screen");
     }
 
     #[test]

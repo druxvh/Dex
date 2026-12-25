@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use crate::geometry::DisplayId;
+
 /// Sample rate of microphone audio, which is what speech models expect.
 pub const MIC_SAMPLE_RATE: u32 = 16_000;
 
@@ -29,6 +31,9 @@ pub struct Frame {
     pub height: u32,
     /// Tightly packed BGRA rows.
     pub bgra: Arc<[u8]>,
+    /// The display it shows, or `None` if nobody passed that on. Then it is the one that
+    /// [`crate::event::DesktopContext::display`] names.
+    pub display: Option<DisplayId>,
 }
 
 /// Mono 16-bit audio.

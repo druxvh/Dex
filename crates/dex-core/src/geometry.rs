@@ -58,6 +58,9 @@ pub struct Point {
 }
 
 impl Point {
+    /// The middle of the display.
+    pub const CENTER: Self = Self { x: Fraction(0.5), y: Fraction(0.5) };
+
     /// Creates a point from raw fractions.
     ///
     /// # Errors
@@ -123,6 +126,15 @@ impl Rect {
         }
     }
 
+    /// Returns the middle.
+    #[must_use]
+    pub fn center(self) -> Point {
+        let middle = |start: Fraction, length: Fraction| {
+            Fraction((start.0 + length.0 / 2.0).clamp(0.0, 1.0))
+        };
+        Point { x: middle(self.x, self.width), y: middle(self.y, self.height) }
+    }
+
     /// Returns the smallest rectangle that holds both.
     #[must_use]
     pub fn around(self, other: Self) -> Self {
@@ -150,6 +162,55 @@ impl Rect {
     }
 }
 
+/// The operating system's number for a display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(transparent)]
+pub struct DisplayId(pub u32);
+
+/// Where a display is on the desktop, in the units the mouse moves in. The main one begins at
+/// 0, 0, and others may be left of it or above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Display {
+    /// Which one it is.
+    pub id: DisplayId,
+    /// Left edge.
+    pub x: i32,
+    /// Top edge.
+    pub y: i32,
+    /// Width.
+    pub width: u32,
+    /// Height.
+    pub height: u32,
+}
+
+impl Display {
+    /// Returns where a point of this display is on the desktop.
+    #[must_use]
+    pub fn locate(self, point: Point) -> (i32, i32) {
+        let (x, y) = point.to_pixels(self.width, self.height);
+        (self.x.saturating_add(x), self.y.saturating_add(y))
+    }
+
+    /// Returns the point of this display that is the nearest to a place on the desktop.
+    #[must_use]
+    pub fn nearest(self, (x, y): (i32, i32)) -> Point {
+        let here = (x.saturating_sub(self.x), y.saturating_sub(self.y));
+        Point::from_pixels(here, self.width, self.height)
+    }
+
+    /// Returns whether a place on the desktop is on this display.
+    #[must_use]
+    pub fn contains(self, place: (i32, i32)) -> bool {
+        self.locate(self.nearest(place)) == place
+    }
+
+    /// Returns the part of this display between the edges left, top, right and bottom.
+    #[must_use]
+    pub fn area(self, [left, top, right, bottom]: [i32; 4]) -> Rect {
+        Rect::between(self.nearest((left, top)), self.nearest((right, bottom)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -162,6 +223,21 @@ mod tests {
             assert!(Fraction::new(bad).is_err(), "{bad} should be rejected");
         }
         assert!(serde_json::from_str::<Point>(r#"{"x": 512, "y": 0.5}"#).is_err());
+    }
+
+    #[test]
+    fn a_point_stays_on_its_own_display() {
+        // Left of the main display and a little higher, as people place a second one.
+        let left = Display { id: DisplayId(2), x: -1920, y: -180, width: 1920, height: 1080 };
+        let main = Display { id: DisplayId(1), x: 0, y: 0, width: 1440, height: 900 };
+        assert_eq!(left.locate(Point::new(0.0, 0.0).unwrap()), (-1920, -180));
+        assert_eq!(left.locate(Point::new(1.0, 1.0).unwrap()), (-1, 899));
+        assert!(left.contains((-1, 899)) && !main.contains((-1, 899)));
+        assert!(main.contains((0, 0)) && !left.contains((0, 0)));
+        // From the main display, the way there begins where the two meet.
+        assert_eq!(left.locate(left.nearest((700, 400))), (-1, 400));
+        let window = left.area([-960, -180, 300, 360]);
+        assert!((window.center().x.get() - 0.75).abs() < 0.001, "{window:?}");
     }
 
     #[test]

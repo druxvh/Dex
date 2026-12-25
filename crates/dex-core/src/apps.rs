@@ -1,0 +1,225 @@
+//! Which application somebody means.
+//!
+//! People and models rarely use the full name: "Chrome" is Google Chrome, and "settings" is
+//! System Settings.
+
+/// What people and models call some applications.
+const NICKNAMES: [(&str, &str); 6] = [
+    ("preferences", "systemsettings"),
+    ("settings", "systemsettings"),
+    ("systempreferences", "systemsettings"),
+    ("vscode", "visualstudiocode"),
+    ("zoom", "zoomus"),
+    ("iterm", "iterm2"),
+];
+
+/// Words that say what it is, not which.
+const FILLERS: [&str; 5] = ["app", "application", "browser", "my", "the"];
+
+/// Names of companies that people leave out.
+const MAKERS: [&str; 4] = ["adobe", "apple", "google", "microsoft"];
+
+/// Applications suggested if there is none by the name.
+const SUGGESTIONS: usize = 5;
+
+/// Shortest word that can hint at an application.
+const SHORTEST_HINT: usize = 4;
+
+/// No application goes by a name, or more than one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoneSuch {
+    /// Names that come close.
+    pub similar: Vec<String>,
+}
+
+fn words(name: &str) -> Vec<String> {
+    let parts = name.split(|c: char| !c.is_alphanumeric()).filter(|part| !part.is_empty());
+    parts.map(str::to_lowercase).collect()
+}
+
+/// Returns whether any browser is meant, and not a certain one.
+#[must_use]
+pub fn is_any_browser(request: &str) -> bool {
+    let asked = words(request);
+    asked.iter().any(|word| word == "browser")
+        && asked.iter().all(|word| FILLERS.contains(&word.as_str()))
+}
+
+/// Returns the position of the application that `request` most likely names.
+///
+/// For a model, which can look at what has opened and learn from an error.
+///
+/// # Errors
+///
+/// Returns [`NoneSuch`] if nothing fits, or several do.
+pub fn likely(request: &str, names: &[&str]) -> Result<usize, NoneSuch> {
+    if let Some(index) = exact(request, names) {
+        return Ok(index);
+    }
+    // "Chrome" is Google Chrome, and not Google Chrome Dev.
+    let asked = words(request);
+    let telling: Vec<_> = asked.iter().filter(|word| !FILLERS.contains(&word.as_str())).collect();
+    let mut fitting: Vec<(usize, usize)> = names
+        .iter()
+        .map(|name| words(name))
+        .enumerate()
+        .filter(|(_, own)| !telling.is_empty() && telling.iter().all(|word| own.contains(word)))
+        .map(|(index, own)| (own.len(), index))
+        .collect();
+    fitting.sort_unstable();
+    match fitting[..] {
+        [(_, index)] => return Ok(index),
+        [(shortest, index), (next, _), ..] if shortest < next => return Ok(index),
+        _ => {}
+    }
+    let is_similar = |name: &&&str| {
+        let own = words(name);
+        telling.iter().any(|word| own.iter().any(|own| own.starts_with(word.as_str())))
+    };
+    let similar = names.iter().filter(is_similar).take(SUGGESTIONS);
+    Err(NoneSuch { similar: similar.map(|name| (*name).to_owned()).collect() })
+}
+
+/// Returns the position of the application that `request` can only mean.
+///
+/// For acting without a second look. A word from the middle of a name is not enough: "open the
+/// image" is not about Image Capture.
+#[must_use]
+pub fn clear(request: &str, names: &[&str]) -> Option<usize> {
+    exact(request, names).or_else(|| {
+        let asked = words(request);
+        let telling = telling(&asked);
+        let mut fitting = names.iter().enumerate().filter(|(_, name)| {
+            let own = words(name);
+            !telling.is_empty() && self::telling(&own) == telling
+        });
+        let (index, _) = fitting.next()?;
+        fitting.next().is_none().then_some(index)
+    })
+}
+
+/// Returns the applications that `text` may be about, because it has a word of their name in it.
+///
+/// This is what a model needs to know about what is installed. The rest is private.
+pub fn mentioned<'names>(
+    text: &str,
+    names: impl IntoIterator<Item = &'names str>,
+) -> impl Iterator<Item = &'names str> {
+    let text = words(text);
+    let is_hint = move |word: &String| {
+        word.chars().count() >= SHORTEST_HINT
+            && !FILLERS.contains(&word.as_str())
+            && !MAKERS.contains(&word.as_str())
+            && text.contains(word)
+    };
+    names.into_iter().filter(move |name| words(name).iter().any(&is_hint))
+}
+
+/// Finds the full name, however it is spelled, or a nickname.
+fn exact(request: &str, names: &[&str]) -> Option<usize> {
+    let joined = words(request).concat();
+    let is_called = |full: &str| names.iter().position(|name| words(name).concat() == full);
+    is_called(&joined).or_else(|| {
+        let (_, full) = NICKNAMES.iter().find(|(nickname, _)| *nickname == joined)?;
+        is_called(full)
+    })
+}
+
+/// Returns a name without the maker at its beginning, and without the version and the kind of
+/// application at its end.
+fn telling(mut name: &[String]) -> &[String] {
+    if let [maker, rest @ ..] = name
+        && MAKERS.contains(&maker.as_str())
+    {
+        name = rest;
+    }
+    while let [rest @ .., last] = name
+        && (FILLERS.contains(&last.as_str()) || last.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        name = rest;
+    }
+    name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INSTALLED: [&str; 14] = [
+        "Google Chrome Dev",
+        "Google Chrome",
+        "Safari",
+        "Visual Studio Code",
+        "Microsoft Teams",
+        "System Settings",
+        "Notes",
+        "MongoDB Compass",
+        "Brave Browser",
+        "Adobe Photoshop 2026",
+        "Image Capture",
+        "zoom.us",
+        "Microsoft Word",
+        "Microsoft Excel",
+    ];
+
+    #[test]
+    fn applications_go_by_the_names_people_use() {
+        for (request, name) in [
+            ("safari", "Safari"),
+            ("Safari browser", "Safari"),
+            ("Notes app", "Notes"),
+            ("chrome", "Google Chrome"),
+            ("Google Chrome Dev", "Google Chrome Dev"),
+            ("VS Code", "Visual Studio Code"),
+            ("vscode", "Visual Studio Code"),
+            ("teams", "Microsoft Teams"),
+            ("Settings", "System Settings"),
+            ("mongo db compass", "MongoDB Compass"),
+            ("Brave", "Brave Browser"),
+            ("photoshop", "Adobe Photoshop 2026"),
+            ("Zoom", "zoom.us"),
+        ] {
+            assert_eq!(likely(request, &INSTALLED).map(|at| INSTALLED[at]), Ok(name), "{request}");
+            assert_eq!(clear(request, &INSTALLED).map(|at| INSTALLED[at]), Some(name), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_word_from_a_name_is_a_guess_and_not_clear() {
+        for (request, name) in [("image", "Image Capture"), ("mongo compass", "MongoDB Compass")] {
+            assert_eq!(clear(request, &INSTALLED), None, "{request}");
+            let guess = likely(request, &INSTALLED);
+            assert!(guess.is_err() || guess.map(|at| INSTALLED[at]) == Ok(name), "{request}");
+        }
+        assert_eq!(likely("image", &INSTALLED), Ok(10));
+        // Two of them, so neither.
+        assert_eq!(clear("Word", &["Microsoft Word", "Apple Word"]), None);
+    }
+
+    #[test]
+    fn an_unclear_name_is_explained() {
+        let similar = |request| likely(request, &INSTALLED).unwrap_err().similar;
+        assert_eq!(similar("Microsoft"), ["Microsoft Teams", "Microsoft Word", "Microsoft Excel"]);
+        for request in ["", "the app", "Photos", "/Applications/Notes.app/../../evil"] {
+            assert!(likely(request, &INSTALLED).is_err(), "{request}");
+            assert_eq!(clear(request, &INSTALLED), None, "{request}");
+        }
+    }
+
+    #[test]
+    fn only_what_a_request_mentions_is_relevant() {
+        let found = |text| mentioned(text, INSTALLED).collect::<Vec<_>>();
+        assert_eq!(
+            found("make a new image in Photoshop"),
+            ["Adobe Photoshop 2026", "Image Capture"]
+        );
+        assert_eq!(found("what is new on google?"), [""; 0], "a maker is not an application");
+        assert_eq!(found("open the browser app"), [""; 0]);
+    }
+
+    #[test]
+    fn just_a_browser_is_any_of_them() {
+        assert!(is_any_browser("browser") && is_any_browser("my browser app"));
+        assert!(!is_any_browser("Brave Browser") && !is_any_browser("my app"));
+    }
+}

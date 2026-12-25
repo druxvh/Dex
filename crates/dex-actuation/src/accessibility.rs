@@ -5,12 +5,14 @@
 //! refuses it, and a question that could reach Dex by surprise runs on the main thread.
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{context, element_at, focus, focused, has_window, limit_waits};
+pub(crate) use macos::{
+    context, element_at, focus, focused, front_window, has_window, limit_waits,
+};
 #[cfg(target_os = "macos")]
 pub use macos::{has_permission, request_permission};
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::{context, element_at, focus, focused, limit_waits};
+pub(crate) use fallback::{context, element_at, focus, focused, front_window, limit_waits};
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{has_permission, request_permission};
 
@@ -24,10 +26,12 @@ mod macos {
     use std::time::{Duration, Instant};
 
     use dex_core::event::{Control, DesktopContext};
-    use dex_core::geometry::Point;
+    use dex_core::geometry::{Display, Point};
     use dex_core::safety::{Place, Target};
     use dispatch2::run_on_main;
-    use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWorkspace};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSScreen, NSWindow, NSWorkspace,
+    };
     use objc2_application_services::{
         AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
         AXUIElement, AXValue, AXValueType, kAXTrustedCheckOptionPrompt,
@@ -237,7 +241,15 @@ mod macos {
         attribute::<AXUIElement>(&app, "AXFocusedWindow").is_some()
     }
 
-    pub(crate) fn context(display: (u32, u32)) -> DesktopContext {
+    /// Returns the edges of the window that the user works in.
+    pub(crate) fn front_window() -> Option<[i32; 4]> {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        // SAFETY: any process id is valid; for a dead process every query fails.
+        let app = unsafe { AXUIElement::new_application(app.processIdentifier()) };
+        edges(&*attribute::<AXUIElement>(&app, "AXFocusedWindow")?)
+    }
+
+    pub(crate) fn context(display: Display) -> DesktopContext {
         let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
             return DesktopContext::default();
         };
@@ -246,10 +258,24 @@ mod macos {
         ask_for_web_pages(&element);
         let window: Option<CFRetained<AXUIElement>> = attribute(&element, "AXFocusedWindow");
         DesktopContext {
+            running: running(app.processIdentifier()),
+            browser: None,
+            display: Some(display.id),
             app: app.localizedName().map(|name| name.to_string()),
             window: window.as_deref().and_then(|window| text(window, "AXTitle")),
             controls: window.map_or_default(|window| controls(window, display)),
         }
+    }
+
+    /// Returns the names of the other applications in the Dock that are open. What runs in the
+    /// background is nothing the user could mean.
+    fn running(front: i32) -> Vec<String> {
+        let apps = NSWorkspace::sharedWorkspace().runningApplications();
+        let others = apps.iter().filter(|app| {
+            app.activationPolicy() == NSApplicationActivationPolicy::Regular
+                && ![front, own_process()].contains(&app.processIdentifier())
+        });
+        others.filter_map(|app| Some(app.localizedName()?.to_string())).collect()
     }
 
     /// Browsers and applications made with web technology say what is on a page only once
@@ -292,7 +318,7 @@ mod macos {
     ];
 
     /// Collects visible, interactive elements breadth-first.
-    fn controls(window: CFRetained<AXUIElement>, display: (u32, u32)) -> Vec<Control> {
+    fn controls(window: CFRetained<AXUIElement>, display: Display) -> Vec<Control> {
         let questions = QUESTIONS.map(CFString::from_static_str);
         let questions = CFArray::from_retained_objects(&questions);
         let mut queue = VecDeque::from([(window, false)]);
@@ -444,9 +470,10 @@ mod macos {
         Some(rounded([position.x, position.y, right, bottom]))
     }
 
-    fn center((position, size): (CGPoint, CGSize), display: (u32, u32)) -> Option<Point> {
-        let x = (position.x + size.width / 2.0) / f64::from(display.0);
-        let y = (position.y + size.height / 2.0) / f64::from(display.1);
+    fn center((position, size): (CGPoint, CGSize), display: Display) -> Option<Point> {
+        let (left, top) = (f64::from(display.x), f64::from(display.y));
+        let x = (position.x + size.width / 2.0 - left) / f64::from(display.width);
+        let y = (position.y + size.height / 2.0 - top) / f64::from(display.height);
         // Fails for elements scrolled out of view or on another display, as it should.
         Point::new(x, y).ok()
     }
@@ -541,6 +568,7 @@ mod macos {
 #[cfg(not(target_os = "macos"))]
 mod fallback {
     use dex_core::event::DesktopContext;
+    use dex_core::geometry::Display;
     use dex_core::safety::Target;
 
     /// Returns whether Dex may control the computer. Other systems have no such permission.
@@ -575,7 +603,11 @@ mod fallback {
         focus()?.target()
     }
 
-    pub(crate) fn context(_display: (u32, u32)) -> DesktopContext {
+    pub(crate) fn front_window() -> Option<[i32; 4]> {
+        None
+    }
+
+    pub(crate) fn context(_display: Display) -> DesktopContext {
         DesktopContext::default()
     }
 }

@@ -145,10 +145,10 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
             warn!(%error, keys, "could not register a shortcut");
         }
     }
-    if speed::is_wanted() {
+    if let Some(count) = speed::wanted() {
         let app = app.clone();
         spawn(async move {
-            if let Err(error) = speed::run(app).await {
+            if let Err(error) = speed::run(app, count).await {
                 error!(%error, "the speed test failed");
             }
         });
@@ -201,7 +201,7 @@ async fn start(app: &AppHandle) {
     Permission::Screen.renew(app).await;
     let store = dex.store.clone();
     let saved = spawn_blocking(move || {
-        let settings = store.settings();
+        let settings = speed::adapt(store.settings());
         let keys = store.keys(&settings);
         (settings, keys)
     });
@@ -241,7 +241,8 @@ async fn forward_events(app: AppHandle) {
             Event::Session { .. } => None,
             _ => asking,
         };
-        if matches!(event, Event::Session { active: true }) {
+        // Before the window hears of it, and before anything is drawn there.
+        if matches!(event, Event::Session { active: true } | Event::Display { .. }) {
             log(windows::fit_overlay(&app));
         }
         if let Event::Session { active } = event {

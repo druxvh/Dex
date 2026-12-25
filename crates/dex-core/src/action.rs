@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::command::Command;
 use crate::geometry::{Point, Rect};
 use crate::web::WebAddress;
 
@@ -69,6 +70,35 @@ pub enum Key {
     Char(char),
 }
 
+/// What to do with the sound of the computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Loudness {
+    /// A little louder.
+    Up,
+    /// A little quieter.
+    Down,
+    /// Silent, until it is turned on again.
+    Mute,
+    /// As loud as before it was muted.
+    Unmute,
+    /// Exactly this loud, in percent. More than 100 counts as 100.
+    #[serde(untagged)]
+    Percent(u8),
+}
+
+/// What to do with music or a film.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Playback {
+    /// Go on, unless something is playing already.
+    Play,
+    /// Pause, unless nothing is playing.
+    Pause,
+    /// Whichever of the two changes something.
+    Toggle,
+}
+
 /// One command from the agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -107,6 +137,12 @@ pub enum Action {
         /// What the user calls it.
         name: String,
     },
+    /// Ask an application to quit, the way its own menu does. If something in it is not saved, it
+    /// asks the user, and stays open.
+    QuitApp {
+        /// What the user calls it.
+        name: String,
+    },
     /// Open a website in the user's browser.
     OpenWebsite {
         /// Its address.
@@ -128,10 +164,28 @@ pub enum Action {
     },
     /// Scroll at a point.
     Scroll {
-        /// Where the pointer should be while scrolling.
-        at: Point,
+        /// Where the pointer should be while scrolling. Without one, it is the middle of the
+        /// window in front.
+        #[serde(default)]
+        at: Option<Point>,
         /// Lines to scroll. Positive scrolls down.
         lines: i32,
+    },
+    /// Change how loud the computer is.
+    Volume {
+        /// How loud.
+        to: Loudness,
+    },
+    /// Start or pause what is playing.
+    Playback {
+        /// Which of the two.
+        to: Playback,
+    },
+    /// Run a program in the background, without a terminal.
+    RunCommand {
+        /// The program and its arguments.
+        #[schemars(with = "String")]
+        command: Command,
     },
 }
 
@@ -157,6 +211,7 @@ impl fmt::Display for Action {
             Self::Click { .. } => f.write_str("Click"),
             // The name is what the agent says, not what is going to open.
             Self::OpenApp { .. } => f.write_str("Open an application"),
+            Self::QuitApp { .. } => f.write_str("Quit an application"),
             // The rest of the address can hold what the user searches for.
             Self::OpenWebsite { address } => write!(f, "Open {}", address.site()),
             Self::Type { text } => write!(f, "Type {} characters", text.chars().count()),
@@ -172,6 +227,23 @@ impl fmt::Display for Action {
             }
             Self::Scroll { lines, .. } if *lines < 0 => f.write_str("Scroll up"),
             Self::Scroll { .. } => f.write_str("Scroll down"),
+            Self::Volume { to } => match to {
+                Loudness::Up => f.write_str("Turn the volume up"),
+                Loudness::Down => f.write_str("Turn the volume down"),
+                Loudness::Mute => f.write_str("Mute the sound"),
+                Loudness::Unmute => f.write_str("Unmute the sound"),
+                Loudness::Percent(percent) => write!(f, "Set the volume to {percent} percent"),
+            },
+            // The arguments can say what the user is working on, and this ends up in the history.
+            Self::RunCommand { command } => match command.name() {
+                Some(name) => write!(f, "Run \u{201c}{name}\u{201d}"),
+                None => f.write_str("Run a command"),
+            },
+            Self::Playback { to } => f.write_str(match to {
+                Playback::Play => "Play",
+                Playback::Pause => "Pause",
+                Playback::Toggle => "Play or pause",
+            }),
         }
     }
 }
@@ -192,6 +264,13 @@ mod tests {
         let action: Action =
             serde_json::from_str(r#"{"type":"hotkey","key":"page_down"}"#).unwrap();
         assert_eq!(action, Action::Hotkey { modifiers: vec![], key: Key::PageDown });
+
+        for (to, json) in [(Loudness::Mute, r#""mute""#), (Loudness::Percent(40), "40")] {
+            let text = format!(r#"{{"type":"volume","to":{json}}}"#);
+            let action: Action = serde_json::from_str(&text).unwrap();
+            assert_eq!(action, Action::Volume { to });
+            assert_eq!(serde_json::to_string(&action).unwrap(), text);
+        }
     }
 
     #[test]

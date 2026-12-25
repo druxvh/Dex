@@ -140,6 +140,19 @@ pub enum Listening {
     Always,
 }
 
+/// How fast the pointer glides to what Dex clicks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerSpeed {
+    /// Half the time.
+    Fast,
+    /// Long enough to follow it, short enough not to wait for it.
+    #[default]
+    Normal,
+    /// Twice the time.
+    Slow,
+}
+
 /// How Dex speaks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -351,6 +364,10 @@ pub struct Settings {
     pub voice: Voice,
     /// How much Dex may do without asking.
     pub control: ControlMode,
+    /// Whether Dex may run commands at all. Which of them it asks about is not up to a setting.
+    pub commands: bool,
+    /// How fast the pointer glides.
+    pub pointer: PointerSpeed,
     /// How the desktop reaches the agent.
     pub connection: Connection,
     /// How Dex looks.
@@ -623,6 +640,7 @@ mod tests {
         let appearance = Appearance { background: Background::Glass, ..Appearance::default() };
         let new = Settings { appearance, history: Retention::Off, ..old.clone() };
         assert!(!old.needs_restart(&new));
-        assert!(old.needs_restart(&Settings { control: ControlMode::Guide, ..new }));
+        assert!(old.needs_restart(&Settings { control: ControlMode::Guide, ..new.clone() }));
+        assert!(old.needs_restart(&Settings { commands: true, ..new }));
     }
 }

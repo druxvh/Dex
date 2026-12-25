@@ -20,6 +20,8 @@ const settings: SettingsView = {
     listening: "by_name",
     voice: { type: "system" },
     control: "guarded",
+    commands: false,
+    pointer: "normal",
     connection: { type: "local" },
     appearance: PLAIN_LOOK.appearance,
     history: "month",
@@ -182,6 +184,22 @@ const scenes: Record<string, () => void | Promise<void>> = {
       action: { type: "open_website", address: "https://www.google.com/search?q=lofi%20beats" },
       summary: "Open google.com",
       status: { type: "awaiting_approval", reason: "opens_website" },
+    }),
+  command: () =>
+    send({
+      type: "action",
+      id: 5,
+      action: {
+        type: "run_command",
+        command: {
+          program: "mkdir",
+          arguments: ["-p", "~/Desktop/My Trip"],
+          folder: "~",
+          line: "mkdir -p ~/'Desktop/My Trip'",
+        },
+      },
+      summary: "Run “mkdir”",
+      status: { type: "awaiting_approval", reason: "runs_command" },
     }),
   problem: () =>
     send({ type: "problem", message: "OpenAI rejected the API key. Check it in Settings" }),

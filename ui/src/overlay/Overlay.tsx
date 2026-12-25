@@ -24,6 +24,7 @@ export function Overlay() {
   const [overlay, change] = useReducer(reduce, initial);
   const [inset, setInset] = useState(0);
   const [size, setSize] = useState<Size | null>(null);
+  const [screen, setScreen] = useState(measured);
   const [look, setLook] = useState<Look>(PLAIN_LOOK);
   const { position } = look.appearance;
   const { active, state, lines, highlights, asking, problem } = overlay;
@@ -36,8 +37,8 @@ export function Overlay() {
         return;
       }
       change(event);
-      // The main display may be another one since the last session.
-      if (event.type === "session" && event.active) {
+      // The display may be another one from now on, with or without a camera housing.
+      if (event.type === "display" || (event.type === "session" && event.active)) {
         ipc.overlayReady().then((now) => setInset(now.inset), console.error);
       }
     });
@@ -46,7 +47,12 @@ export function Overlay() {
       setLook(start.look);
       if (start.active) change({ type: "session", active: true });
     }, console.error);
-    return stop;
+    const measure = () => setScreen(measured());
+    window.addEventListener("resize", measure);
+    return () => {
+      stop();
+      window.removeEventListener("resize", measure);
+    };
   }, []);
 
   // Fold up after a quiet moment.
@@ -62,9 +68,9 @@ export function Overlay() {
 
   const visible = active || problem !== null;
   useEffect(() => {
-    const area = visible && size ? covered(size, inset + GAP, position) : null;
+    const area = visible && size ? covered(size, inset + GAP, position, screen) : null;
     ipc.notchBounds(area).catch(console.error);
-  }, [visible, size, inset, position]);
+  }, [visible, size, inset, position, screen]);
 
   return (
     <main className="fixed inset-0 overflow-hidden" style={lookStyle(look)}>
@@ -82,20 +88,26 @@ export function Overlay() {
   );
 }
 
+const measured = (): Size => ({ width: window.innerWidth, height: window.innerHeight });
+
 /** The part of the screen the notch and its glow cover, as fractions of the screen. */
-export function covered({ width, height }: Size, from: number, position: Position): Rect {
+export function covered(
+  { width, height }: Size,
+  from: number,
+  position: Position,
+  screen: Size,
+): Rect {
   const margin = 48;
-  const { innerWidth, innerHeight } = window;
-  const room = innerWidth - width;
+  const room = screen.width - width;
   const start = { left: SIDE, center: room / 2, right: room - SIDE }[position];
   const left = Math.max(0, start - margin);
   const top = Math.max(0, from - margin);
-  const right = Math.min(innerWidth, start + width + margin);
-  const bottom = Math.min(innerHeight, from + height + margin);
+  const right = Math.min(screen.width, start + width + margin);
+  const bottom = Math.min(screen.height, from + height + margin);
   return {
-    x: left / innerWidth,
-    y: top / innerHeight,
-    width: Math.max(0, right - left) / innerWidth,
-    height: Math.max(0, bottom - top) / innerHeight,
+    x: left / screen.width,
+    y: top / screen.height,
+    width: Math.max(0, right - left) / screen.width,
+    height: Math.max(0, bottom - top) / screen.height,
   };
 }

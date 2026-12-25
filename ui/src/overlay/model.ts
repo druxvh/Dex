@@ -131,7 +131,11 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
         { ...overlay, asking: null, highlights: [], work: null, doing: null, interrupted: true },
         "startled",
       );
+    case "display":
+      // They are fractions of the display that Dex has left.
+      return { ...overlay, highlights: [], work: null };
     case "appearance":
+    case "used":
       return overlay; // not something that happened to Dex
     case "problem":
       return { ...overlay, problem: change.message, doing: null };

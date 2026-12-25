@@ -4,6 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dex_core::kill::GrabDetector;
+use dex_core::settings::PointerSpeed;
 use enigo::{Coordinate, Mouse};
 
 use crate::ActuationError;
@@ -14,14 +15,19 @@ const STEP: Duration = Duration::from_millis(8);
 /// A shorter way than this, in points, is not worth an animation.
 const SHORT: f64 = 3.0;
 
-/// Returns how long the pointer takes from one place to another: long enough to follow it with
-/// the eyes, short enough not to wait for it.
-pub(crate) fn duration(from: (i32, i32), to: (i32, i32)) -> Duration {
+/// Returns how long the pointer takes from one place to another. At normal speed, even the longest
+/// way and the click at the end of it take less than 0.4 seconds.
+pub(crate) fn duration(from: (i32, i32), to: (i32, i32), speed: PointerSpeed) -> Duration {
     let distance = f64::from(to.0 - from.0).hypot(f64::from(to.1 - from.1));
     if distance < SHORT {
         return Duration::ZERO;
     }
-    Duration::from_secs_f64((0.11 + distance * 0.000_22).clamp(0.14, 0.38))
+    let normal = (0.11 + distance * 0.000_22).clamp(0.14, 0.34);
+    Duration::from_secs_f64(match speed {
+        PointerSpeed::Fast => normal / 2.0,
+        PointerSpeed::Normal => normal,
+        PointerSpeed::Slow => normal * 2.0,
+    })
 }
 
 /// Moves the pointer. Calls `check` right before each step and stops at once if it fails, or if
@@ -112,6 +118,19 @@ mod tests {
 
     const FROM: (i32, i32) = (100, 100);
     const TO: (i32, i32) = (900, 500);
+
+    fn duration(from: (i32, i32), to: (i32, i32)) -> Duration {
+        super::duration(from, to, PointerSpeed::Normal)
+    }
+
+    #[test]
+    fn the_longest_way_and_its_click_stay_under_the_limit_at_normal_speed() {
+        let across = |speed| super::duration((0, 0), (5_120, 2_880), speed);
+        let normal = across(PointerSpeed::Normal);
+        assert!(normal + crate::input::SETTLE + STEP < Duration::from_millis(400), "{normal:?}");
+        assert_eq!(across(PointerSpeed::Fast) * 2, normal);
+        assert_eq!(across(PointerSpeed::Slow), normal * 2);
+    }
 
     #[test]
     fn arrives_on_time_and_never_turns_back() {

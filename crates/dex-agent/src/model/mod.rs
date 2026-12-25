@@ -77,8 +77,12 @@ pub struct Exchange {
 pub struct Observation {
     /// The screen, if it is being shared.
     pub screen: Option<Frame>,
-    /// The frontmost application.
+    /// What is known about the desktop, without what is not meant for the model.
     pub context: DesktopContext,
+    /// Installed applications that the request may be about.
+    pub similar: Vec<String>,
+    /// The user lets Dex run commands.
+    pub commands: bool,
 }
 
 /// What a model measures positions on a screenshot in.
@@ -111,7 +115,9 @@ impl Observation {
     fn describe(&self, units: Units) -> String {
         let (width, height) = self.size(units);
         if width == 0 {
-            return "The screen is not visible right now.".to_owned();
+            let mut text = "The screen is not visible right now.".to_owned();
+            self.describe_apps(&mut text);
+            return text;
         }
         let context = &self.context;
         let mut text = match units {
@@ -128,6 +134,7 @@ impl Observation {
         if let Some(window) = &context.window {
             let _ = write!(text, " Window: {window}.");
         }
+        self.describe_apps(&mut text);
         if !context.controls.is_empty() {
             text.push_str("\nControls (number, name, role, centre):");
             for (index, control) in context.controls.iter().enumerate() {
@@ -138,6 +145,18 @@ impl Observation {
             }
         }
         text
+    }
+
+    /// Adds what is open, in as few words as possible: it is part of every request.
+    fn describe_apps(&self, text: &mut String) {
+        if let Some(browser) = &self.context.browser {
+            let _ = write!(text, " Default browser: {browser}.");
+        }
+        for (what, names) in [("Also open", &self.context.running), ("Installed", &self.similar)] {
+            if !names.is_empty() {
+                let _ = write!(text, " {what}: {}.", names.join(", "));
+            }
+        }
     }
 
     fn jpeg(&self) -> Option<Vec<u8>> {
@@ -166,6 +185,8 @@ pub enum Report {
         /// Length of the pause.
         pause: Duration,
     },
+    /// The tokens of this step, there and back, or `None` if the server does not say.
+    Used(Option<u32>),
 }
 
 /// Something the model wants to do.
@@ -286,7 +307,12 @@ mod tests {
     #[test]
     fn controls_are_listed_in_the_units_of_the_model() {
         let seen = Observation {
-            screen: Some(Frame { width: 101, height: 51, bgra: vec![0; 101 * 51 * 4].into() }),
+            screen: Some(Frame {
+                width: 101,
+                height: 51,
+                bgra: vec![0; 101 * 51 * 4].into(),
+                display: None,
+            }),
             context: DesktopContext {
                 app: Some("Notes".into()),
                 window: None,
@@ -295,7 +321,12 @@ mod tests {
                     label: "New Note".into(),
                     center: Point::new(0.5, 0.2).unwrap(),
                 }],
+                running: vec!["Mail".into(), "Music".into()],
+                browser: Some("Safari".into()),
+                display: None,
             },
+            similar: vec!["Photoshop".into()],
+            commands: false,
         };
         let text = seen.describe(Units::Pixels);
         assert!(text.contains("101x51") && text.contains("Application: Notes"), "{text}");
@@ -305,6 +336,10 @@ mod tests {
         assert!(text.contains("1. New Note, Button, 500,200"), "{text}");
         assert_eq!(seen.view(Units::Pixels).controls, seen.context.controls);
         let blind = Observation { screen: None, ..seen.clone() };
+        let apps = " Default browser: Safari. Also open: Mail, Music. Installed: Photoshop.";
+        for text in [text, blind.describe(Units::Pixels)] {
+            assert!(text.contains(apps), "{text}");
+        }
         assert_eq!(blind.view(Units::Pixels).controls, [], "it was not shown the numbers");
         let jpeg = seen.jpeg().unwrap();
         assert_eq!(jpeg[..2], [0xFF, 0xD8], "starts with the JPEG marker");

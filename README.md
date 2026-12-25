@@ -46,6 +46,18 @@ several things in a row, and it does one after the other. "Dex, stop" stops it.
 
 If you'd rather have it react to every word, choose **Always** in **Settings → Voice**.
 
+### Simple things happen at once
+
+"Open Safari, Notes and Spotify", "quit Mail", "open YouTube", "volume up", "mute", "pause",
+"scroll down": Dex understands these on your Mac, without asking a model. They cost no tokens and work
+without a key. If any part is unclear, the model gets the whole request.
+
+### Commands, if you want them
+
+"How full is my disk?", "find the invoice from March", "is there anything to commit?" Switch on **Run
+commands** in **Settings → General**, and Dex can answer with a command in the background. A few that only
+look run at once. It shows you any other one exactly as it is and asks, even with full control.
+
 ## Bring your own model
 
 Choose Anthropic, OpenAI, Google, or any server that speaks OpenAI's Chat Completions protocol,
@@ -67,10 +79,12 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
-  **Ask always** asks before every action. **Full control** does everything without asking.
+  **Ask always** asks before every action. **Full control** does everything without asking, except
+  run commands that can change something.
 - In **Guarded** it also asks before it opens a website, and shows you the whole address: the site
   learns everything in it.
-- You see what it does: the pointer glides with a ring around it, and the notch says what is next.
+- You see what it does: the pointer glides with a ring around it, as fast as you like, and the notch
+  says what is next. Both follow you to another display.
 - Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
 - Dex never types into password fields, in any mode.
 - **Settings → History** lists what Dex did. It stays on your Mac, without the text Dex typed, for
@@ -101,5 +115,5 @@ Then choose **LiveKit room** in Settings.
 pinned in `.claude/skills.lock`, and `scripts/setup-skills.sh` installs them.
 
 To see how fast Dex is on your Mac and with your model, quit it and run
-`open -a Dex --args --speed-test`. It works on ten harmless tasks while you watch, which takes a few
-minutes, and then opens a table with the times. Moving the mouse stops the task it is working on.
+`open -a Dex --args --speed-test`. It works on twelve harmless tasks while you watch, which takes a
+few minutes, and then opens a table with the times and the tokens. `--speed-test=3` stops after three. Moving the mouse stops the task it is working on.

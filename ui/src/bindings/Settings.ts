@@ -4,6 +4,7 @@ import type { Connection } from "./Connection";
 import type { ControlMode } from "./ControlMode";
 import type { Listening } from "./Listening";
 import type { ModelChoice } from "./ModelChoice";
+import type { PointerSpeed } from "./PointerSpeed";
 import type { Retention } from "./Retention";
 import type { Transcriber } from "./Transcriber";
 import type { Voice } from "./Voice";
@@ -32,6 +33,14 @@ voice: Voice,
  * How much Dex may do without asking.
  */
 control: ControlMode, 
+/**
+ * Whether Dex may run commands at all. Which of them it asks about is not up to a setting.
+ */
+commands: boolean, 
+/**
+ * How fast the pointer glides.
+ */
+pointer: PointerSpeed, 
 /**
  * How the desktop reaches the agent.
  */

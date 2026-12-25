@@ -84,8 +84,9 @@ impl Downlink {
                             }
                             self.shared.bus.publish(Event::Caption(caption));
                         }
-                        Some(AgentMessage::Act { id, action, generation }) => {
-                            if self.acts.send(Act { id, action, generation }).await.is_err() {
+                        Some(AgentMessage::Act { id, action, after_output, generation, display }) => {
+                            let act = Act { id, action, after_output, generation, display };
+                            if self.acts.send(act).await.is_err() {
                                 return;
                             }
                         }
@@ -97,6 +98,9 @@ impl Downlink {
                         }
                         Some(AgentMessage::Stop { then, generation }) => {
                             self.shared.stop_for(then, generation);
+                        }
+                        Some(AgentMessage::Used { tokens }) => {
+                            self.shared.bus.publish(Event::Used { tokens });
                         }
                         Some(AgentMessage::Waiting { service, seconds }) => {
                             self.shared.bus.publish(Event::Waiting { service, seconds });

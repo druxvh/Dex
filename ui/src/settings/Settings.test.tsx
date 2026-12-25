@@ -12,6 +12,8 @@ const view: SettingsView = {
     listening: "by_name",
     voice: { type: "system" },
     control: "guarded",
+    commands: false,
+    pointer: "normal",
     connection: { type: "local" },
     appearance: PLAIN_LOOK.appearance,
     history: "month",
@@ -116,6 +118,34 @@ it("explains what full control means, and saves it", async () => {
     expect(calls).toContainEqual([
       "save_settings",
       { settings: { ...view.settings, control: "full_control" } },
+    ]),
+  );
+});
+
+it("saves the speed of the pointer", async () => {
+  render(<Settings />);
+  const speeds = within(await screen.findByRole("radiogroup", { name: "Pointer speed" }));
+  expect(speeds.getByLabelText<HTMLInputElement>("Normal").checked).toBe(true);
+  fireEvent.click(speeds.getByLabelText("Slow"));
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() =>
+    expect(calls).toContainEqual([
+      "save_settings",
+      { settings: { ...view.settings, pointer: "slow" } },
+    ]),
+  );
+});
+
+it("keeps commands off until they are switched on", async () => {
+  render(<Settings />);
+  const toggle = await screen.findByRole("switch", { name: /^Run commands/ });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() =>
+    expect(calls).toContainEqual([
+      "save_settings",
+      { settings: { ...view.settings, commands: true } },
     ]),
   );
 });

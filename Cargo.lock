@@ -1323,7 +1323,10 @@ dependencies = [
  "objc2-app-kit",
  "objc2-application-services",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
+ "rustix",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -1370,6 +1373,7 @@ name = "dex-perception"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "cxx",
  "dex-core",
  "image",
  "libwebrtc",
@@ -1380,6 +1384,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "voice_activity_detector",
+ "webrtc-sys",
 ]
 
 [[package]]
@@ -1392,6 +1397,7 @@ dependencies = [
  "dex-perception",
  "dex-transport",
  "secrecy",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

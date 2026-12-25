@@ -4,6 +4,7 @@ import type { AgentState } from "./AgentState";
 import type { Appearance } from "./Appearance";
 import type { Caption } from "./Caption";
 import type { Cue } from "./Cue";
+import type { DisplayId } from "./DisplayId";
 
 /**
  * Something that happened, for any loop or window that cares.
@@ -20,7 +21,11 @@ state: AgentState, } | { "type": "caption" } & Caption | { "type": "action" } & 
 /**
  * What they do.
  */
-cue: Cue, } | { "type": "waiting", 
+cue: Cue, } | { "type": "display", 
+/**
+ * Which one.
+ */
+id: DisplayId, } | { "type": "waiting", 
 /**
  * Who asked for it.
  */
@@ -28,7 +33,11 @@ service: string,
 /**
  * Length of the pause.
  */
-seconds: number, } | { "type": "hearing", 
+seconds: number, } | { "type": "used", 
+/**
+ * What that cost, there and back, or `None` if its server does not say.
+ */
+tokens: number | null, } | { "type": "hearing", 
 /**
  * The words up to now.
  */
