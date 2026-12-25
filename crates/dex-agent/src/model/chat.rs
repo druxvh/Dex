@@ -111,10 +111,13 @@ impl Chat {
             messages.push(json!({"role": "assistant", "content": exchange.agent}));
         }
         let mut content = show(seen, self.units);
-        content.push(json!({"type": "text", "text": user}));
+        let shown = Some(Shown { message: messages.len(), parts: content.len() });
+        // This stays when the screen is left out.
+        content.extend(seen.surroundings().map(text));
+        content.push(text(user));
         messages.push(json!({"role": "user", "content": content}));
         let view = seen.view(self.units);
-        Turn { chat: self.clone(), messages, commands: seen.commands, view }
+        Turn { chat: self.clone(), messages, commands: seen.commands, view, shown }
     }
 
     /// Asks for a reply. Waits when the server wants a pause, because otherwise a free plan
@@ -182,6 +185,15 @@ pub struct Turn {
     commands: bool,
     /// What the model saw last.
     view: View,
+    /// Where that is in `messages`.
+    shown: Option<Shown>,
+}
+
+/// The parts at the beginning of a message that show the screen.
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+    message: usize,
+    parts: usize,
 }
 
 impl Turn {
@@ -259,8 +271,24 @@ impl Turn {
         }
         // Tool messages cannot carry images, so the new screen follows as the user.
         if let Some(seen) = seen {
+            self.forget();
             self.view = seen.view(self.chat.units);
-            self.messages.push(json!({"role": "user", "content": show(seen, self.chat.units)}));
+            let content = show(seen, self.chat.units);
+            self.shown = Some(Shown { message: self.messages.len(), parts: content.len() });
+            self.messages.push(json!({"role": "user", "content": content}));
+        }
+    }
+
+    /// Takes the last screen out of the conversation. It is out of date, and every later step
+    /// would have to pay for it again.
+    ///
+    /// These servers keep no state, and what they want back unchanged is what the model said.
+    fn forget(&mut self) {
+        let Some(Shown { message, parts }) = self.shown.take() else { return };
+        let Some(content) = self.messages[message]["content"].as_array_mut() else { return };
+        content.drain(..parts);
+        if content.is_empty() {
+            self.messages.remove(message);
         }
     }
 }
@@ -287,8 +315,12 @@ fn show(seen: &Observation, units: Units) -> Vec<Value> {
         let url = format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg));
         content.push(json!({"type": "image_url", "image_url": {"url": url}}));
     }
-    content.push(json!({"type": "text", "text": seen.describe(units)}));
+    content.push(text(seen.describe(units)));
     content
+}
+
+fn text(text: impl Into<String>) -> Value {
+    json!({"type": "text", "text": text.into()})
 }
 
 /// Splits a byte stream into lines without breaking characters that span two chunks.
@@ -485,6 +517,53 @@ mod tests {
         // Gemini rejects the next step if its signature is not returned.
         let echoed = &turn.messages.last().unwrap()["tool_calls"][0];
         assert_eq!(echoed["extra_content"]["google"]["thought_signature"], "abc");
+    }
+
+    #[tokio::test]
+    async fn only_the_newest_screen_is_sent() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(stream(&[json!({"choices": [{"delta": {"tool_calls": [{"index": 0,
+                "id": "c1", "extra_content": {"google": {"thought_signature": "abc"}},
+                "function": {"name": "note", "arguments": "{\"text\": \"room 12\"}"}}]},
+                "finish_reason": "tool_calls"}]})]))
+            .mount(&server)
+            .await;
+        let screen = |app: String| {
+            let mut seen = seen();
+            seen.context.app = Some(app);
+            seen
+        };
+        let first =
+            Observation { similar: vec!["Photoshop".into()], ..screen("Application 0".into()) };
+        let mut turn = model(&server).begin(&[], "book the room", &first);
+        let (say, _said) = mpsc::channel(64);
+        for step in 1..=6 {
+            let calls = turn.step(&say).await.unwrap();
+            let results = calls
+                .into_iter()
+                .map(|call| ToolResult { id: call.id, text: "done".into(), failed: false })
+                .collect();
+            // Pointing at something, for example, does not change the screen.
+            let seen = (step != 3).then(|| screen(format!("Application {step}")));
+            turn.answer(results, seen.as_ref());
+        }
+        let bodies: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|request| String::from_utf8(request.body).unwrap())
+            .collect();
+        for (body, newest) in bodies.iter().zip([0, 1, 2, 2, 4, 5]) {
+            assert_eq!(body.matches("data:image/jpeg").count(), 1, "one picture: {body}");
+            assert_eq!(body.matches("Application: Application").count(), 1, "{body}");
+            assert!(body.contains(&format!("Application: Application {newest}.")), "{body}");
+            assert!(body.contains("book the room") && body.contains("Photoshop"), "{body}");
+        }
+        let last = &bodies[5];
+        assert_eq!(last.matches("room 12").count(), 5, "what the model noted stays: {last}");
+        assert_eq!(last.matches("thought_signature").count(), 5, "Gemini wants them back");
     }
 
     #[tokio::test]

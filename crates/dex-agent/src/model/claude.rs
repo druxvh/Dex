@@ -60,6 +60,7 @@ impl Claude {
             messages.push(MessageParam::assistant(exchange.agent.as_str()));
         }
         let mut content = show(seen);
+        content.extend(seen.surroundings().map(ContentBlockParam::text));
         content.push(ContentBlockParam::text(user));
         messages.push(MessageParam::user(content));
 
@@ -161,6 +162,8 @@ impl Turn {
                     .into()
             })
             .collect();
+        // The old screens stay. These models reject a conversation that was changed, and what
+        // they have read before costs a tenth.
         if let Some(seen) = seen {
             self.view = seen.view(Units::Pixels);
             content.extend(show(seen));

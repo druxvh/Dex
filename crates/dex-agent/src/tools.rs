@@ -137,6 +137,12 @@ struct RunCommand {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct Note {
+    /// What to remember
+    text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct Nothing {}
 
 /// Returns the tools, always in the same order so that prompt caches stay valid. The one for
@@ -175,6 +181,7 @@ pub(crate) fn definitions(commands: bool) -> Vec<Definition> {
             "Highlight an area on the user's screen. Use this to show the user where something is.",
         ),
         define::<Nothing>("clear_highlights", "Remove all highlights from the screen."),
+        define::<Note>("note", "Keep something from the screen for later steps."),
     ];
     if commands {
         tools.push(define::<RunCommand>("run_command", RUN_COMMAND));
@@ -219,6 +226,11 @@ fn simplify(schema: &mut Value) {
 /// Translates a tool call into what has to be done for it, in order. The error is written for
 /// the model, so that it can correct itself.
 pub(crate) fn to_actions(name: &str, input: Value, view: &View) -> Result<Vec<Action>, String> {
+    if name == "note" {
+        // It stays in the conversation, which is all it is for.
+        let Note { text } = serde_json::from_value(input).map_err(|error| invalid(&error))?;
+        return if text.is_empty() { Err("there is no text".into()) } else { Ok(Vec::new()) };
+    }
     if name == "type_text" {
         let TypeText { text, control, replace, enter } =
             serde_json::from_value(input).map_err(|error| invalid(&error))?;

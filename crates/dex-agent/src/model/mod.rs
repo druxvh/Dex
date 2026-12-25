@@ -2,8 +2,9 @@
 //!
 //! A [`Model`] is a provider plus credentials. [`Model::begin`] opens a [`Turn`], which is
 //! one user request and every step the model takes to fulfil it. Each provider keeps the
-//! turn in its own native format and only ever appends to it: reasoning models reject
-//! conversations whose earlier messages were edited.
+//! turn in its own native format. What a model said is never changed, because reasoning models
+//! reject that. Old screens are left out where the server allows it, because each step pays for
+//! everything that is sent with it.
 
 mod chat;
 mod claude;
@@ -49,7 +50,8 @@ exact, so use click with a position only for what is not in the list.
 
 Call all actions you already know in one reply, in order, for example an application and then \
 the shortcut for a new note. You get a new screenshot and a new list after each reply, and \
-positions and numbers refer to the latest ones. So do not guess what an application or a page \
+positions and numbers refer to the latest ones. Earlier ones may be gone, so note what you need \
+from them later. Do not guess what an application or a page \
 you have just opened looks like: end the reply there and look. Before you say that something is \
 done, check that the screen shows it. If an action changed nothing, do not repeat it: try \
 another way, and after two ways that failed tell the user what is in the way.
@@ -115,9 +117,7 @@ impl Observation {
     fn describe(&self, units: Units) -> String {
         let (width, height) = self.size(units);
         if width == 0 {
-            let mut text = "The screen is not visible right now.".to_owned();
-            self.describe_apps(&mut text);
-            return text;
+            return "The screen is not visible right now.".to_owned();
         }
         let context = &self.context;
         let mut text = match units {
@@ -134,7 +134,6 @@ impl Observation {
         if let Some(window) = &context.window {
             let _ = write!(text, " Window: {window}.");
         }
-        self.describe_apps(&mut text);
         if !context.controls.is_empty() {
             text.push_str("\nControls (number, name, role, centre):");
             for (index, control) in context.controls.iter().enumerate() {
@@ -147,16 +146,20 @@ impl Observation {
         text
     }
 
-    /// Adds what is open, in as few words as possible: it is part of every request.
-    fn describe_apps(&self, text: &mut String) {
-        if let Some(browser) = &self.context.browser {
-            let _ = write!(text, " Default browser: {browser}.");
-        }
-        for (what, names) in [("Also open", &self.context.running), ("Installed", &self.similar)] {
-            if !names.is_empty() {
-                let _ = write!(text, " {what}: {}.", names.join(", "));
-            }
-        }
+    /// Returns what else is open, in as few words as possible: it is part of every step.
+    fn surroundings(&self) -> Option<String> {
+        let browser = self.context.browser.as_slice();
+        let known = [
+            ("Default browser", browser),
+            ("Also open", &self.context.running),
+            ("Installed", &self.similar),
+        ];
+        let parts: Vec<String> = known
+            .iter()
+            .filter(|(_, names)| !names.is_empty())
+            .map(|(what, names)| format!("{what}: {}.", names.join(", ")))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
     }
 
     fn jpeg(&self) -> Option<Vec<u8>> {
@@ -336,10 +339,11 @@ mod tests {
         assert!(text.contains("1. New Note, Button, 500,200"), "{text}");
         assert_eq!(seen.view(Units::Pixels).controls, seen.context.controls);
         let blind = Observation { screen: None, ..seen.clone() };
-        let apps = " Default browser: Safari. Also open: Mail, Music. Installed: Photoshop.";
-        for text in [text, blind.describe(Units::Pixels)] {
-            assert!(text.contains(apps), "{text}");
+        let apps = "Default browser: Safari. Also open: Mail, Music. Installed: Photoshop.";
+        for seen in [&seen, &blind] {
+            assert_eq!(seen.surroundings().as_deref(), Some(apps));
         }
+        assert_eq!(Observation::default().surroundings(), None);
         assert_eq!(blind.view(Units::Pixels).controls, [], "it was not shown the numbers");
         let jpeg = seen.jpeg().unwrap();
         assert_eq!(jpeg[..2], [0xFF, 0xD8], "starts with the JPEG marker");

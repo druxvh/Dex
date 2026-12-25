@@ -719,7 +719,7 @@ impl Turn {
         actions: Vec<Action>,
         last: &mut Option<Effect>,
     ) -> (String, bool) {
-        let mut outcome = ("nothing to do".to_owned(), false);
+        let mut outcome = ("done".to_owned(), false);
         for (index, action) in actions.into_iter().enumerate() {
             if index > 0 {
                 tokio::time::sleep(WITHIN).await;
