@@ -144,18 +144,18 @@ pub fn confirms(rest: &str, plain: &str) -> bool {
 }
 
 #[derive(Debug)]
-struct Word {
+pub(crate) struct Word {
     /// In lower case, without apostrophes.
-    text: String,
+    pub(crate) text: String,
     at: Range<usize>,
     /// It is the first of a sentence.
     begins: bool,
     /// Something separates it from the next one.
-    ends: bool,
+    pub(crate) ends: bool,
 }
 
 /// Splits `text` into words, without descriptions of sounds such as `[Music]` or `(laughs)`.
-fn words(text: &str) -> Vec<Word> {
+pub(crate) fn words(text: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     let mut closing = None;
     let mut begins = true;
@@ -197,7 +197,7 @@ fn words(text: &str) -> Vec<Word> {
     words
 }
 
-fn joined(words: &[Word]) -> String {
+pub(crate) fn joined(words: &[Word]) -> String {
     words.iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ")
 }
 

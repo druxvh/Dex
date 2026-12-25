@@ -17,6 +17,9 @@ enigo.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [target."cfg(target_os = \"macos\")".dependencies]
 dispatch2 = "0.3"
 objc2-app-kit = "0.3"

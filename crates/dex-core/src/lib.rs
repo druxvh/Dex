@@ -4,11 +4,13 @@
 //! decide what Dex may do to a computer can be tested without one.
 
 pub mod action;
+pub mod apps;
 pub mod attention;
 pub mod bus;
 pub mod differ;
 pub mod event;
 pub mod geometry;
+pub mod instant;
 pub mod kill;
 pub mod media;
 pub mod safety;

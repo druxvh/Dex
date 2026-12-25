@@ -238,7 +238,7 @@ const SAFE_PRIMARY_KEYS: &[char] = &['a', 'c', 'f', 'l', 't', 'z'];
 /// Decides what to do with `action`.
 ///
 /// `target` is the element under the pointer for clicks, the focused element for typing, and
-/// the application for opening one. Pass `None` when it could not be determined.
+/// the application for opening or quitting one. Pass `None` when it could not be determined.
 #[must_use]
 pub fn evaluate(action: &Action, target: Option<&Target>, mode: ControlMode) -> Verdict {
     if action.is_visual() {
@@ -281,10 +281,13 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
         return Some(Reason::OwnWindow);
     }
     match action {
-        // A context menu changes nothing until something in it is clicked.
+        // A context menu changes nothing until something in it is clicked. Sound is as easy to
+        // turn off as on.
         Action::Annotate { .. }
         | Action::ClearOverlay
         | Action::Scroll { .. }
+        | Action::Volume { .. }
+        | Action::Playback { .. }
         | Action::Click { button: MouseButton::Right, .. } => None,
         Action::Click { double, .. } => match target {
             Some(target) if target.names.iter().any(|name| is_risky_name(name)) => {
@@ -303,6 +306,10 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
             Some(_) => None,
             None => Some(Reason::UnknownTarget),
         },
+        // The application asks about unsaved work, but its windows and what runs in it are gone.
+        Action::QuitApp { .. } => {
+            Some(if target.is_some() { Reason::RiskyTarget } else { Reason::UnknownTarget })
+        }
         Action::OpenWebsite { .. } => Some(Reason::OpensWebsite),
         Action::Type { text } => {
             if text.chars().any(char::is_control) {
@@ -442,6 +449,38 @@ mod tests {
             assert_eq!(verdict(ControlMode::Guide), Verdict::Deny(Reason::GuideOnly));
             assert_eq!(verdict(ControlMode::AskAlways), Verdict::Confirm(Reason::AlwaysAsk));
             assert_eq!(verdict(ControlMode::FullControl), Verdict::Allow);
+        }
+    }
+
+    #[test]
+    fn quitting_asks_unless_dex_has_full_control_and_always_asks_about_dex() {
+        let quit = Action::QuitApp { name: "notes".into() };
+        let verdict = |target: Option<&Target>, mode| evaluate(&quit, target, mode);
+        let (notes, dex) = (named("Notes"), Target { own: true, ..named("Dex") });
+        for (target, mode, expected) in [
+            (Some(&notes), ControlMode::Guide, Verdict::Deny(Reason::GuideOnly)),
+            (Some(&notes), ControlMode::Guarded, Verdict::Confirm(Reason::RiskyTarget)),
+            (None, ControlMode::Guarded, Verdict::Confirm(Reason::UnknownTarget)),
+            (Some(&notes), ControlMode::AskAlways, Verdict::Confirm(Reason::AlwaysAsk)),
+            (Some(&notes), ControlMode::FullControl, Verdict::Allow),
+            (Some(&dex), ControlMode::Guarded, Verdict::Confirm(Reason::OwnWindow)),
+            (Some(&dex), ControlMode::FullControl, Verdict::Confirm(Reason::OwnWindow)),
+        ] {
+            assert_eq!(verdict(target, mode), expected, "{target:?} in {mode:?}");
+        }
+    }
+
+    #[test]
+    fn sound_is_harmless_but_not_in_guide_mode() {
+        use crate::action::{Loudness, Playback};
+        for action in [
+            Action::Volume { to: Loudness::Percent(100) },
+            Action::Playback { to: Playback::Toggle },
+        ] {
+            assert_eq!(guarded(&action, None), Verdict::Allow);
+            let verdict = |mode| evaluate(&action, None, mode);
+            assert_eq!(verdict(ControlMode::Guide), Verdict::Deny(Reason::GuideOnly));
+            assert_eq!(verdict(ControlMode::AskAlways), Verdict::Confirm(Reason::AlwaysAsk));
         }
     }
 
@@ -610,7 +649,7 @@ mod tests {
 
         #[test]
         fn guide_mode_never_touches_the_os(text in ".*", lines in any::<i32>()) {
-            let at = Point::new(0.1, 0.9)?;
+            let at = Some(Point::new(0.1, 0.9)?);
             for action in [click(), Action::Type { text }, Action::Scroll { at, lines }] {
                 let verdict = evaluate(&action, Some(&named("OK")), ControlMode::Guide);
                 prop_assert_eq!(verdict, Verdict::Deny(Reason::GuideOnly));

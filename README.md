@@ -46,6 +46,12 @@ several things in a row, and it does one after the other. "Dex, stop" stops it.
 
 If you'd rather have it react to every word, choose **Always** in **Settings → Voice**.
 
+### Simple things happen at once
+
+"Open Safari, Notes and Spotify", "quit Mail", "open YouTube", "volume up", "mute", "pause",
+"scroll down": Dex understands these on your Mac, without asking a model. They cost no tokens and work
+without a key. If any part is unclear, the model gets the whole request.
+
 ## Bring your own model
 
 Choose Anthropic, OpenAI, Google, or any server that speaks OpenAI's Chat Completions protocol,

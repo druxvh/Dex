@@ -374,6 +374,7 @@ async fn receive_from_desktop(
             ClientMessage::SpeechStarted { .. }
             | ClientMessage::Stopped { .. }
             | ClientMessage::Context(_)
+            | ClientMessage::Apps { .. }
             | ClientMessage::ActionResult { .. } => {}
         }
         if uplink.send(Uplink::Message(message)).await.is_err() {

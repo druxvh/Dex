@@ -11,6 +11,7 @@ mod input;
 #[cfg(target_os = "macos")]
 mod keymap;
 mod overrides;
+mod sound;
 
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
@@ -57,6 +58,12 @@ pub enum ActuationError {
         /// Names that come close.
         similar: String,
     },
+    /// An application that should quit is not open.
+    #[error("{0} is not open")]
+    NotOpen(String),
+    /// An application was asked to quit and has not done so.
+    #[error("it has not quit yet. Something in it may not be saved, so have a look at it")]
+    StillOpen,
     /// The operating system reported an error.
     #[error("the system refused the input: {0}")]
     Input(String),
@@ -135,10 +142,17 @@ impl Desktop {
                 Ok(accessibility::element_at(x, y))
             }
             Action::Type { .. } | Action::Hotkey { .. } => Ok(accessibility::focused()),
-            Action::OpenApp { name } => Ok(Some(apps::find(&name)?.target())),
+            Action::OpenApp { name } => Ok(Some(hands.apps().find(&name)?.target())),
+            Action::QuitApp { name } => Ok(Some(hands.apps().find_running(&name)?.target())),
             _ => Ok(None),
         })
         .await?
+    }
+
+    /// Returns the names of the installed applications. Only reads them again if one was added
+    /// or removed.
+    pub async fn apps(&self) -> Vec<String> {
+        self.run(|hands| hands.apps().names()).await.unwrap_or_default()
     }
 
     /// Describes the frontmost application and its visible controls.

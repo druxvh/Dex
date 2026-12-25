@@ -5,12 +5,14 @@
 //! refuses it, and a question that could reach Dex by surprise runs on the main thread.
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{context, element_at, focus, focused, has_window, limit_waits};
+pub(crate) use macos::{
+    context, element_at, focus, focused, front_window, has_window, limit_waits,
+};
 #[cfg(target_os = "macos")]
 pub use macos::{has_permission, request_permission};
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::{context, element_at, focus, focused, limit_waits};
+pub(crate) use fallback::{context, element_at, focus, focused, front_window, limit_waits};
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{has_permission, request_permission};
 
@@ -235,6 +237,14 @@ mod macos {
         // SAFETY: any process id is valid; for a dead process every query fails.
         let app = unsafe { AXUIElement::new_application(process) };
         attribute::<AXUIElement>(&app, "AXFocusedWindow").is_some()
+    }
+
+    /// Returns the edges of the window that the user works in.
+    pub(crate) fn front_window() -> Option<[i32; 4]> {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        // SAFETY: any process id is valid; for a dead process every query fails.
+        let app = unsafe { AXUIElement::new_application(app.processIdentifier()) };
+        edges(&*attribute::<AXUIElement>(&app, "AXFocusedWindow")?)
     }
 
     pub(crate) fn context(display: (u32, u32)) -> DesktopContext {
@@ -573,6 +583,10 @@ mod fallback {
 
     pub(crate) fn focused() -> Option<Target> {
         focus()?.target()
+    }
+
+    pub(crate) fn front_window() -> Option<[i32; 4]> {
+        None
     }
 
     pub(crate) fn context(_display: (u32, u32)) -> DesktopContext {

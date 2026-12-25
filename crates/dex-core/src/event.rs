@@ -62,6 +62,9 @@ pub enum ActionStatus {
     Denied {
         /// Explanation for the user and the model.
         message: String,
+        /// Whether Dex asked the user, who then knows about it.
+        #[serde(default)]
+        asked: bool,
     },
     /// Stopped by the kill switch or by the user speaking.
     Cancelled,
@@ -227,6 +230,12 @@ pub enum ClientMessage {
     SpeechEnded,
     /// The desktop changed.
     Context(DesktopContext),
+    /// The applications that are installed, now and whenever one is added or removed. The agent
+    /// needs them to understand simple requests without its model, which never gets this list.
+    Apps {
+        /// What they are called.
+        names: Vec<String>,
+    },
     /// An action reached a final status.
     ActionResult {
         /// Which action.

@@ -11,8 +11,9 @@ use dex_core::kill::{Generation, KillSwitch, OverrideDetector};
 use dex_core::safety::{Target, is_unchanged};
 use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse, Settings};
 
+use crate::apps::Catalog;
 use crate::glide::{self, glide};
-use crate::{ActuationError, accessibility, apps};
+use crate::{ActuationError, accessibility, apps, sound};
 
 /// Time for an application to notice the pointer before the button goes down.
 const SETTLE: Duration = Duration::from_millis(40);
@@ -40,6 +41,7 @@ pub(crate) struct Hands {
     double_click: Duration,
     /// Told what the hands are about to do.
     on_cue: OnCue,
+    apps: Catalog,
 }
 
 pub(crate) type OnCue = Box<dyn Fn(Cue) + Send>;
@@ -59,7 +61,12 @@ impl Hands {
             last_click: None,
             double_click: double_click(),
             on_cue,
+            apps: Catalog::default(),
         })
+    }
+
+    pub(crate) const fn apps(&mut self) -> &mut Catalog {
+        &mut self.apps
     }
 
     /// Size of the main display in the units the mouse moves in.
@@ -123,11 +130,18 @@ impl Hands {
                 if *into { self.wait_for_cursor((x, y), generation) } else { Ok(()) }
             }
             Action::OpenApp { name } => {
-                let app = apps::find(name)?;
+                let app = self.apps.find(name)?;
                 if !is_unchanged(approved, Some(&app.target())) {
                     return Err(ActuationError::Changed);
                 }
                 apps::open(&app, || self.check(generation))
+            }
+            Action::QuitApp { name } => {
+                let app = self.apps.find_running(name)?;
+                if !is_unchanged(approved, Some(&app.target())) {
+                    return Err(ActuationError::Changed);
+                }
+                app.quit(|| self.check(generation))
             }
             Action::OpenWebsite { address } => apps::visit(address, || self.check(generation)),
             Action::Type { text } => self.type_text(text, approved, generation),
@@ -137,8 +151,14 @@ impl Hands {
                 }
                 self.press(modifiers, *key, generation)
             }
+            Action::Volume { to } => sound::set_volume(*to),
+            // The key works for whatever played last, like the one on the keyboard.
+            Action::Playback { .. } => {
+                self.enigo.key(enigo::Key::MediaPlayPause, Direction::Click).map_err(refused)
+            }
             Action::Scroll { at, lines } => {
-                let expected = self.move_to(*at, generation)?;
+                let at = at.unwrap_or_else(|| self.middle_of_window());
+                let expected = self.move_to(at, generation)?;
                 for lines in scroll_steps(*lines) {
                     self.check_pointer(expected)?;
                     self.check(generation)?;
@@ -148,6 +168,17 @@ impl Hands {
                 Ok(())
             }
         }
+    }
+
+    /// Returns the middle of the window in front, or of the screen if there is none.
+    fn middle_of_window(&self) -> Point {
+        accessibility::front_window().map_or(Point::CENTER, |edges| self.area(edges).center())
+    }
+
+    /// Returns the visible part of what lies between some edges.
+    fn area(&self, edges: [i32; 4]) -> Rect {
+        let (width, height) = self.display();
+        visible(edges, width, height)
     }
 
     fn check(&self, generation: Generation) -> Result<(), ActuationError> {
@@ -231,12 +262,7 @@ impl Hands {
         if !is_unchanged(approved, accessibility::focused().as_ref()) {
             return Err(ActuationError::Changed);
         }
-        let (width, height) = self.display();
-        let area =
-            approved.and_then(|field| field.place.edges).map(|[left, top, right, bottom]| {
-                let corner = |x, y| Point::from_pixels((x, y), width, height);
-                Rect::between(corner(left, top), corner(right, bottom))
-            });
+        let area = approved.and_then(|field| field.place.edges).map(|edges| self.area(edges));
         (self.on_cue)(Cue::Typing { area });
         for burst in characters.chunks(TYPING_BURST) {
             self.check_pointer(pointer)?;
@@ -288,6 +314,11 @@ impl Hands {
         }
         result.map_err(refused)
     }
+}
+
+fn visible([left, top, right, bottom]: [i32; 4], width: u32, height: u32) -> Rect {
+    let corner = |x, y| Point::from_pixels((x, y), width, height);
+    Rect::between(corner(left, top), corner(right, bottom))
 }
 
 /// Splits a scroll into steps that look smooth.
@@ -410,6 +441,16 @@ mod tests {
         assert!(!takes_text_at(&field(true, Some([100, 200, 300, 400])), (200, 110)), "another");
         assert!(!takes_text_at(&field(false, search), (200, 110)), "the page around it");
         assert!(!takes_text_at(&field(true, None), (200, 110)), "nobody knows");
+    }
+
+    #[test]
+    fn scrolls_where_the_window_can_be_seen() {
+        let at = |edges| {
+            let at = visible(edges, 1_001, 501).center();
+            (at.x.get(), at.y.get())
+        };
+        assert_eq!(at([200, 100, 600, 300]), (0.4, 0.4));
+        assert_eq!(at([800, -100, 2_000, 250]), (0.9, 0.25), "half of it is off the screen");
     }
 
     #[test]

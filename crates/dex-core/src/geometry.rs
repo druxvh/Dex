@@ -58,6 +58,9 @@ pub struct Point {
 }
 
 impl Point {
+    /// The middle of the display.
+    pub const CENTER: Self = Self { x: Fraction(0.5), y: Fraction(0.5) };
+
     /// Creates a point from raw fractions.
     ///
     /// # Errors
@@ -121,6 +124,15 @@ impl Rect {
             width: span(a.x, b.x),
             height: span(a.y, b.y),
         }
+    }
+
+    /// Returns the middle.
+    #[must_use]
+    pub fn center(self) -> Point {
+        let middle = |start: Fraction, length: Fraction| {
+            Fraction((start.0 + length.0 / 2.0).clamp(0.0, 1.0))
+        };
+        Point { x: middle(self.x, self.width), y: middle(self.y, self.height) }
     }
 
     /// Returns the smallest rectangle that holds both.

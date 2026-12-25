@@ -284,7 +284,7 @@ fn to_action(name: &str, input: Value, view: &View) -> Result<Action, String> {
         }
         "scroll" => {
             let Scroll { x, y, lines } = parse(input)?;
-            Ok(Action::Scroll { at: point(x, y)?, lines })
+            Ok(Action::Scroll { at: Some(point(x, y)?), lines })
         }
         unknown => Err(format!("there is no tool named {unknown}")),
     }

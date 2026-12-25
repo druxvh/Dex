@@ -52,6 +52,12 @@ use crate::voice::Narrator;
 const CONTEXT_PAUSE: Duration = Duration::from_millis(120);
 const CONTEXT_PATIENCE: Duration = Duration::from_millis(700);
 
+/// Time between two looks at whether an application was added or removed. It takes no more than
+/// asking a few folders when they changed.
+const APPS_PAUSE: Duration = Duration::from_secs(5);
+/// Longest list of applications, so that it fits into one message to a remote agent.
+const MAX_APPS_BYTES: usize = 8_000;
+
 /// How long the user can go on without Dex's name after it has done something.
 const FOLLOW_UP: Duration = Duration::from_secs(8);
 /// How long Dex keeps looking at the screen once it is idle.
@@ -345,9 +351,14 @@ impl Engine {
         }
         let capture =
             if sees { self.watch_screen(&screen, awake.clone(), &problems) } else { None };
-        let desktop = if sees { self.open_desktop(settings.control, &problems) } else { None };
+        // Simple requests need no model, so they work without one. But only somebody who has one
+        // has to know what does not work.
+        let desktop = self.open_desktop(settings.control, sees.then_some(&problems));
         if let Some(desktop) = &desktop {
-            loops.spawn(describe(desktop.clone(), uplink.clone(), screen.subscribe(), awake));
+            loops.spawn(announce(desktop.clone(), uplink.clone()));
+            if sees {
+                loops.spawn(describe(desktop.clone(), uplink.clone(), screen.subscribe(), awake));
+            }
         }
         let (acts, acts_rx) = mpsc::channel(16);
         let mode = settings.control;
@@ -414,7 +425,7 @@ impl Engine {
             .ok()
     }
 
-    fn open_desktop(&self, mode: ControlMode, problems: &Problems) -> Option<Desktop> {
+    fn open_desktop(&self, mode: ControlMode, problems: Option<&Problems>) -> Option<Desktop> {
         let (bus, drawings) = (self.shared.bus.clone(), Arc::clone(&self.drawings));
         let mark = Mutex::new(None);
         let on_cue = move |cue| {
@@ -429,7 +440,9 @@ impl Engine {
             // Pointing works without the permission, so there is nothing to complain about.
             Err(_) if mode == ControlMode::Guide => None,
             Err(error) => {
-                problems.report(&error);
+                if let Some(problems) = problems {
+                    problems.report(&error);
+                }
                 None
             }
         }
@@ -593,7 +606,33 @@ async fn hear(
 
 async fn others_play() -> bool {
     // If the task fails, a name too many is better than a song that gives orders.
-    tokio::task::spawn_blocking(playback::others_play).await.unwrap_or(true)
+    tokio::task::spawn_blocking(|| playback::others_play().unwrap_or(false)).await.unwrap_or(true)
+}
+
+/// Tells the agent what is installed, and what comes and goes.
+async fn announce(desktop: Desktop, uplink: mpsc::Sender<Uplink>) {
+    let mut known = Vec::new();
+    loop {
+        let names = within(MAX_APPS_BYTES, desktop.apps().await);
+        if names != known {
+            known.clone_from(&names);
+            let message = ClientMessage::Apps { names };
+            if uplink.send(Uplink::Message(message)).await.is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(APPS_PAUSE).await;
+    }
+}
+
+/// Returns the first of `names` that fit into so many bytes.
+fn within(bytes: usize, mut names: Vec<String>) -> Vec<String> {
+    let mut room = bytes;
+    names.retain(|name| {
+        room = room.saturating_sub(name.len());
+        room > 0
+    });
+    names
 }
 
 /// The moment after Dex has done something, when the user can go on without its name.

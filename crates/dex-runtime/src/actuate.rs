@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dex_actuation::{ActuationError, Desktop};
-use dex_core::action::{Action, ActionId};
+use dex_core::action::{Action, ActionId, Playback};
 use dex_core::event::{ActionRecord, ActionStatus, ClientMessage, Event};
 use dex_core::kill::Generation;
 use dex_core::safety::{ControlMode, Target, Verdict, evaluate, is_unchanged};
+use dex_perception::playback;
 use dex_transport::Uplink;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -65,11 +66,21 @@ impl Hands for Option<Desktop> {
         target: Option<Target>,
         generation: Generation,
     ) -> Result<(), ActuationError> {
-        match self {
-            Some(desktop) => desktop.perform(action, target, generation).await,
-            None => Err(ActuationError::Denied),
+        let Some(desktop) = self else { return Err(ActuationError::Denied) };
+        if let Action::Playback { to } = action {
+            let playing = tokio::task::spawn_blocking(playback::others_play).await;
+            if is_already(to, playing.unwrap_or(None)) {
+                return Ok(());
+            }
         }
+        desktop.perform(action, target, generation).await
     }
+}
+
+/// Returns whether nothing has to change. There is only one key for both, so pressing it for
+/// "pause" would start the music where there is none.
+const fn is_already(to: Playback, playing: Option<bool>) -> bool {
+    matches!((to, playing), (Playback::Play, Some(true)) | (Playback::Pause, Some(false)))
 }
 
 /// Runs actions in order until the agent or the session ends.
@@ -143,7 +154,8 @@ impl<H: Hands> Gate<H> {
         match evaluate(&act.action, target.as_ref(), self.mode) {
             Verdict::Allow => {}
             Verdict::Deny(reason) => {
-                return Some(ActionStatus::Denied { message: reason.to_string() });
+                let message = reason.to_string();
+                return Some(ActionStatus::Denied { message, asked: false });
             }
             Verdict::Confirm(reason) => {
                 self.publish(act, summary.to_owned(), ActionStatus::AwaitingApproval { reason });
@@ -154,7 +166,7 @@ impl<H: Hands> Gate<H> {
                 let now = self.hands.target_of(&act.action).await;
                 if !now.is_ok_and(|now| is_unchanged(target.as_ref(), now.as_ref())) {
                     let message = "the screen changed while waiting for approval".to_owned();
-                    return Some(ActionStatus::Denied { message });
+                    return Some(ActionStatus::Denied { message, asked: true });
                 }
                 approved = true;
             }
@@ -181,11 +193,14 @@ impl<H: Hands> Gate<H> {
         tokio::select! {
             biased;
             () = self.shared.kill.cancelled(act.generation) => Err(ActionStatus::Cancelled),
-            answer = timeout(PATIENCE, answer) => match answer {
-                Ok(Ok(true)) => Ok(()),
-                Ok(_) => Err(ActionStatus::Denied { message: "the user said no".into() }),
-                Err(_) => Err(ActionStatus::Denied { message: "the user did not answer".into() }),
-            },
+            answer = timeout(PATIENCE, answer) => {
+                let message = match answer {
+                    Ok(Ok(true)) => return Ok(()),
+                    Ok(_) => "the user said no".to_owned(),
+                    Err(_) => "the user did not answer".to_owned(),
+                };
+                Err(ActionStatus::Denied { message, asked: true })
+            }
         }
     }
 
@@ -217,6 +232,7 @@ fn summarize(action: &Action, target: Option<&Target>) -> String {
     match (action, label) {
         (Action::Click { .. }, Some(label)) => format!("{action} \u{201c}{label}\u{201d}"),
         (Action::OpenApp { .. }, Some(label)) => format!("Open \u{201c}{label}\u{201d}"),
+        (Action::QuitApp { .. }, Some(label)) => format!("Quit \u{201c}{label}\u{201d}"),
         (Action::Type { .. }, Some(label)) => format!("{action} into \u{201c}{label}\u{201d}"),
         _ => action.to_string(),
     }
@@ -404,6 +420,31 @@ mod tests {
             .collect();
         assert_eq!(summaries[0], "Open an application");
         assert_eq!(summaries.last().unwrap(), "Open \u{201c}Notes\u{201d}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quitting_goes_through_the_gate_and_names_the_application() {
+        let mut rig = Rig::new(&["Deleted Notes"]);
+        rig.act(1, Action::QuitApp { name: "notes".into() }).await;
+        let id = rig.until_asked().await;
+        assert_eq!(rig.performed(), 0);
+        assert!(rig.shared.approvals.resolve(id, true));
+        assert_eq!(rig.result().await, ActionStatus::Done);
+        assert_eq!(rig.performed(), 1);
+    }
+
+    #[test]
+    fn the_key_is_only_pressed_if_it_does_what_was_asked() {
+        for (to, playing, expected) in [
+            (Playback::Play, Some(true), true),
+            (Playback::Play, Some(false), false),
+            (Playback::Pause, Some(false), true),
+            (Playback::Pause, Some(true), false),
+            (Playback::Pause, None, false),
+            (Playback::Toggle, Some(true), false),
+        ] {
+            assert_eq!(is_already(to, playing), expected, "{to:?} while {playing:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

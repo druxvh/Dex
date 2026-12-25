@@ -68,6 +68,30 @@ rests until someone says its name, and nothing before that reaches the model.
 
 An approval is never given by voice: anyone, or a loudspeaker, could say yes.
 
+## Instant commands
+
+"Open Safari, Notes and Spotify" needs no model. `dex_core::instant::read` turns such a request into
+actions, in the order they were said, without a request to anyone and so without a token:
+
+- open, switch to or quit an application; open a well-known website; change the volume, mute, play
+  or pause; scroll. "Stop" never needed a model.
+- **All or nothing.** Every word has to be understood. "Open Notes and write a poem" goes to the
+  model as a whole, and so does "open the messages", which may be about something on the screen.
+- **Names are strict here.** An application counts by its full name, a nickname or without its
+  maker, so "Chrome" is fine. The model may use a part of a name, because it sees what opened.
+- **The list of applications** is read when a session starts and kept (`dex-actuation/src/apps.rs`).
+  Every five seconds Dex compares when the folders last changed, and reads them again only then. The
+  agent has the names, but the model never gets the list.
+- **The gate stays.** These actions take the same way as those of a model, with the same questions.
+- **Quitting is a request**, the same as Quit in the menu. Nothing is ever forced to quit. If the
+  application is still open after three seconds, most likely because it asks about unsaved work, Dex
+  says so and leaves it alone. The Finder and Dex itself are exceptions: the first cannot quit, and
+  the second always asks.
+- **One part that fails** does not hold up the others, except scrolling or playing in what should have
+  opened.
+
+It works without a model in Settings too.
+
 ## Speed
 
 Most of the time between a request and the first click is the model's. What Dex does about the rest:
@@ -158,6 +182,8 @@ it and the mode the user chose:
 | ------------------------------------------------------------- | ----- | ----------------- | ---------- | ------------ |
 | Point, highlight                                              | yes   | yes               | yes        | yes          |
 | Ordinary clicks, typing, scrolling, opening an application    | no    | yes               | asks       | yes          |
+| Volume, play and pause                                        | no    | yes               | asks       | yes          |
+| Quitting an application                                       | no    | asks              | asks       | yes          |
 | Opening a website                                             | no    | asks              | asks       | yes          |
 | Delete, send, pay, install, close and the like                | no    | asks              | asks       | yes          |
 | Unknown target                                                | no    | asks              | asks       | yes          |

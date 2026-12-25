@@ -5,14 +5,14 @@
 
 /// Returns whether any other application is sending sound to the speakers right now.
 ///
-/// Blocks for a few milliseconds. Returns `false` where the system does not tell, which is before
+/// Blocks for a few milliseconds. Returns `None` where the system does not tell, which is before
 /// macOS 14.2 and on other systems.
 #[must_use]
-pub fn others_play() -> bool {
+pub fn others_play() -> Option<bool> {
     #[cfg(target_os = "macos")]
-    return macos::others_play().unwrap_or(false);
+    return macos::others_play();
     #[cfg(not(target_os = "macos"))]
-    false
+    None
 }
 
 #[cfg(target_os = "macos")]

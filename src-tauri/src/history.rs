@@ -77,7 +77,7 @@ impl Recorder {
                     }
                     ActionStatus::Running => return None,
                     ActionStatus::Done => ("done", ""),
-                    ActionStatus::Denied { message } => ("denied", message.as_str()),
+                    ActionStatus::Denied { message, .. } => ("denied", message.as_str()),
                     ActionStatus::Cancelled => ("cancelled", ""),
                     ActionStatus::Failed { message } => ("failed", message.as_str()),
                 };
@@ -285,7 +285,7 @@ mod tests {
         let mut recorder = Recorder::default();
         let asking = ActionStatus::AwaitingApproval { reason: Reason::RiskyTarget };
         assert_eq!(recorder.record(&action(1, Action::ClearOverlay, asking)), None);
-        let denied = ActionStatus::Denied { message: "You said no".into() };
+        let denied = ActionStatus::Denied { message: "You said no".into(), asked: true };
         let answer = recorder.record(&action(1, Action::ClearOverlay, denied)).unwrap();
         assert!(answer.asked && answer.kind == "denied" && answer.detail == "You said no");
         let next = recorder.record(&action(2, Action::ClearOverlay, ActionStatus::Done)).unwrap();

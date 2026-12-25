@@ -10,6 +10,7 @@ use dex_core::event::{
     ActionStatus, AgentMessage, AgentState, Attention, Caption, ClientMessage, DesktopContext,
     Speaker,
 };
+use dex_core::instant;
 use dex_core::kill::Generation;
 use dex_core::media::{AudioChunk, Frame, MIC_SAMPLE_RATE};
 use dex_core::sentences::Sentences;
@@ -102,6 +103,7 @@ impl Agent {
             recording: None,
             running: None,
             waiting: VecDeque::new(),
+            apps: Arc::default(),
         };
         let mut was_engaged = false;
         loop {
@@ -163,6 +165,8 @@ struct Desk {
     running: Option<Running>,
     /// Tasks for later, in the order they were asked for.
     waiting: VecDeque<(String, Generation)>,
+    /// What is installed on the desktop.
+    apps: Arc<[String]>,
 }
 
 impl Desk {
@@ -178,6 +182,7 @@ impl Desk {
             Uplink::Message(ClientMessage::Context(now)) => {
                 self.context_tx.send_replace(now);
             }
+            Uplink::Message(ClientMessage::Apps { names }) => self.apps = names.into(),
             Uplink::Message(ClientMessage::ActionResult { id, status }) => {
                 // Full only if a turn stopped reading, and then nobody needs it.
                 let _ = self.results_tx.try_send((id, status));
@@ -292,6 +297,7 @@ impl Desk {
             next_action: self.next_action,
             generation,
             renewed: self.renewed.subscribe(),
+            apps: Arc::clone(&self.apps),
         };
         self.running = Some(Running { work: Box::pin(turn.run(request)), progress });
     }
@@ -368,6 +374,8 @@ struct Turn {
     next_action: u64,
     generation: Generation,
     renewed: watch::Receiver<Generation>,
+    /// Never shown to the model.
+    apps: Arc<[String]>,
 }
 
 impl Turn {
@@ -398,6 +406,18 @@ impl Turn {
         }
         caption(&self.messages, Speaker::User, user.clone(), true).await;
         self.progress.lock().unwrap_or_else(PoisonError::into_inner).user.clone_from(&user);
+
+        // Whatever is spoken while a key is held arrives here as it is.
+        let told = match attention::order(attention::without_name(&user)) {
+            Some(Order::Stop { then: None }) => return Ok(()),
+            Some(Order::Stop { then: Some(task) }) => task,
+            Some(Order::Task(_)) | None => user.clone(),
+        };
+        if let Some(actions) = instant::read(&told, &self.apps) {
+            info!(actions = actions.len(), "understood without the model");
+            self.do_at_once(actions).await;
+            return Ok(());
+        }
 
         self.look_up().await;
         let mut conversation = self.agent.model.begin(&self.history, &user, &self.observe());
@@ -433,6 +453,52 @@ impl Turn {
             conversation.answer(results, seen.as_ref());
         }
         Err(ServiceError::Stopped(format!("no result after {MAX_STEPS} steps")))
+    }
+
+    /// Carries out a request that is so clear that it needs no model.
+    ///
+    /// The parts of it are independent, so if one fails the others still happen, unless they are
+    /// about what it should have opened.
+    async fn do_at_once(&mut self, actions: Vec<Action>) {
+        let mut problems = Vec::new();
+        let mut opened = None;
+        for action in actions {
+            let needs_opened = matches!(action, Action::Scroll { .. } | Action::Playback { .. });
+            match opened {
+                Some(false) if needs_opened => continue,
+                Some(true) if needs_opened => self.settle(Effect::Opens).await,
+                _ => {}
+            }
+            let what = match &action {
+                Action::OpenApp { name } => format!("Open {name}"),
+                Action::QuitApp { name } => format!("Quit {name}"),
+                action => action.to_string(),
+            };
+            let opens = Effect::of(&action) == Effect::Opens;
+            let outcome = self.carry_out(action).await;
+            let done = matches!(outcome, Some(ActionStatus::Done));
+            if opens {
+                opened = Some(done);
+            } else if needs_opened {
+                opened = None;
+            }
+            match outcome {
+                // The desktop is gone, or somebody stopped Dex.
+                None | Some(ActionStatus::Cancelled) => return,
+                Some(
+                    ActionStatus::Failed { message }
+                    | ActionStatus::Denied { message, asked: false },
+                ) => problems.push(format!("{what}: {message}")),
+                Some(_) => {}
+            }
+        }
+        // The model hears about it with the next request, which can be about this one.
+        let said = if problems.is_empty() { "Done.".to_owned() } else { problems.join("\n") };
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner).said = said;
+        if !problems.is_empty() {
+            let message = problems.join("\n");
+            let _ = self.messages.send(AgentMessage::Problem { message }).await;
+        }
     }
 
     /// Waits until the desktop shows the screen again. It stops while nothing happens.
@@ -553,29 +619,36 @@ impl Turn {
         outcome
     }
 
+    /// Carries out an action for the model, and tells it what came of it and whether it failed.
     async fn perform(&mut self, action: Action) -> (String, bool) {
+        match self.carry_out(action).await {
+            None => ("the desktop disconnected".into(), true),
+            Some(ActionStatus::Denied { message, .. }) => (format!("not allowed: {message}"), true),
+            Some(ActionStatus::Cancelled) => ("the user stopped it".into(), true),
+            Some(ActionStatus::Failed { message }) => (message, true),
+            Some(_) => ("done".into(), false),
+        }
+    }
+
+    /// Asks the desktop to carry out an action and returns its final status, or `None` if the
+    /// desktop is gone. Whether it happens is up to the safety gate there.
+    async fn carry_out(&mut self, action: Action) -> Option<ActionStatus> {
         self.next_action += 1;
         let id = ActionId(self.next_action);
         let generation = self.generation.max(*self.renewed.borrow());
         let mut results = self.results.lock().await;
-        if self.messages.send(AgentMessage::Act { id, action, generation }).await.is_err() {
-            return ("the desktop disconnected".into(), true);
-        }
+        self.messages.send(AgentMessage::Act { id, action, generation }).await.ok()?;
         // Results of an interrupted turn may still be in the queue.
         while let Some((of, status)) = results.recv().await {
             if of != id {
                 debug!(%of, "ignored a late result");
                 continue;
             }
-            return match status {
-                ActionStatus::Done => ("done".into(), false),
-                ActionStatus::Denied { message } => (format!("not allowed: {message}"), true),
-                ActionStatus::Cancelled => ("the user stopped it".into(), true),
-                ActionStatus::Failed { message } => (message, true),
-                ActionStatus::AwaitingApproval { .. } | ActionStatus::Running => continue,
-            };
+            if !matches!(status, ActionStatus::AwaitingApproval { .. } | ActionStatus::Running) {
+                return Some(status);
+            }
         }
-        ("the desktop disconnected".into(), true)
+        None
     }
 
     /// Waits until the screen has reacted to an action and come to rest, or clearly will not
@@ -628,7 +701,8 @@ fn millis(from: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use dex_core::action::Key;
+    use dex_core::action::{Key, Loudness};
+    use dex_core::settings::{ModelChoice, Pace, Provider};
     use dex_transport::DesktopEnd;
 
     use super::*;
@@ -868,6 +942,107 @@ mod tests {
         assert_eq!(asked(&messages), [""; 0]);
     }
 
+    /// An agent whose model is behind a server that counts what it is asked.
+    async fn start_with_model() -> (DesktopEnd, wiremock::MockServer) {
+        let server = wiremock::MockServer::start().await;
+        let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"Sure.\"}}]}\n\ndata: [DONE]\n\n";
+        let answer = wiremock::ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream");
+        wiremock::Mock::given(wiremock::matchers::any()).respond_with(answer).mount(&server).await;
+        let choice = ModelChoice {
+            provider: Provider::Compatible,
+            model: "test-model".into(),
+            base_url: Some(server.uri()),
+            pace: Pace::Quick,
+        };
+        let (desktop, agent) = dex_transport::local();
+        let model = Model::new(&choice, None).unwrap();
+        tokio::spawn(Agent { model, ears: None, mouth: None }.run(agent));
+        let names = ["Safari", "Notes", "Spotify", "Secret Project"].map(str::to_owned).to_vec();
+        desktop.uplink.send(Uplink::Message(ClientMessage::Apps { names })).await.unwrap();
+        (desktop, server)
+    }
+
+    fn acted(messages: &[AgentMessage]) -> Vec<Action> {
+        let act = |message: &AgentMessage| match message {
+            AgentMessage::Act { action, .. } => Some(action.clone()),
+            _ => None,
+        };
+        messages.iter().filter_map(act).collect()
+    }
+
+    fn open(name: &str) -> Action {
+        Action::OpenApp { name: name.into() }
+    }
+
+    #[tokio::test]
+    async fn clear_requests_use_no_tokens() {
+        let (mut desktop, server) = start_with_model().await;
+        for (request, count) in [
+            ("Hey Dex, open Safari, Notes and Spotify", 3),
+            ("quit Spotify", 1),
+            ("open YouTube", 1),
+            ("volume up", 1),
+            ("mute", 1),
+            ("pause the music", 1),
+            ("scroll down", 1),
+            ("stop", 0),
+        ] {
+            ask(&desktop, request).await;
+            let messages = until(&mut desktop, is_idle).await;
+            assert_eq!(acted(&messages).len(), count, "{request}: {messages:?}");
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.is_empty(), "{} requests reached the model", requests.len());
+    }
+
+    #[tokio::test]
+    async fn one_unclear_part_hands_the_whole_request_to_the_model() {
+        let (mut desktop, server) = start_with_model().await;
+        ask(&desktop, "open Notes and write a poem").await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert_eq!(acted(&messages), [], "nothing happened before the model was asked");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body = String::from_utf8(requests[0].body.clone()).unwrap();
+        assert!(body.contains("open Notes and write a poem"), "{body}");
+        assert!(!body.contains("Secret Project"), "what is installed is nobody's business");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_fails_is_told_and_what_depends_on_it_is_left_out() {
+        let mut desktop = start();
+        let names = ["Safari", "Notes"].map(str::to_owned).to_vec();
+        desktop.uplink.send(Uplink::Message(ClientMessage::Apps { names })).await.unwrap();
+        ask(&desktop, "open Notes, scroll down, volume up and open Safari").await;
+        let mut messages = Vec::new();
+        loop {
+            let message = desktop.messages.recv().await.unwrap();
+            if let AgentMessage::Act { id, action, .. } = &message {
+                let failed = ActionStatus::Failed { message: "it is broken".into() };
+                let status = if *action == open("Notes") { failed } else { ActionStatus::Done };
+                let result = ClientMessage::ActionResult { id: *id, status };
+                desktop.uplink.send(Uplink::Message(result)).await.unwrap();
+            }
+            let is_last = is_idle(&message);
+            messages.push(message);
+            if is_last {
+                break;
+            }
+        }
+        let volume = Action::Volume { to: Loudness::Up };
+        assert_eq!(acted(&messages), [open("Notes"), volume, open("Safari")]);
+        let problem = AgentMessage::Problem { message: "Open Notes: it is broken".into() };
+        assert!(messages.contains(&problem), "{messages:?}");
+    }
+
+    #[tokio::test]
+    async fn a_spoken_stop_needs_no_model() {
+        let (mut desktop, _server) = start_with_ears("Stop.").await;
+        say(&desktop, Attention::Everything).await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert_eq!((asked(&messages), acted(&messages)), (vec!["Stop."], vec![]));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn waits_longer_for_what_it_has_opened() {
         let (mut turn, screen, _context, _desktop) = turn();
@@ -963,6 +1138,7 @@ mod tests {
             next_action: 0,
             generation: Generation::default(),
             renewed: watch::channel(Generation::default()).1,
+            apps: Arc::default(),
         };
         (turn, screen_tx, context_tx, desktop)
     }

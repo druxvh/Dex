@@ -12,7 +12,11 @@ reason: Reason, } | { "type": "running" } | { "type": "done" } | { "type": "deni
 /**
  * Explanation for the user and the model.
  */
-message: string, } | { "type": "cancelled" } | { "type": "failed", 
+message: string, 
+/**
+ * Whether Dex asked the user, who then knows about it.
+ */
+asked: boolean, } | { "type": "cancelled" } | { "type": "failed", 
 /**
  * Explanation for the user and the model.
  */
