@@ -12,14 +12,14 @@ export const HEIGHT = 288;
 type Colour = readonly [number, number, number];
 const BLACK: Colour = [5, 7, 9];
 /** From dark to light. Both begin with the same, so that shadows have no colour. */
-const MINT: readonly Colour[] = [
+export const MINT: readonly Colour[] = [
   BLACK,
   [11, 29, 32],
   [24, 70, 71],
   [70, 158, 149],
   [166, 247, 234],
 ];
-const BLUE: readonly Colour[] = [
+export const BLUE: readonly Colour[] = [
   BLACK,
   [15, 18, 38],
   [36, 42, 86],

@@ -11,6 +11,8 @@
     "app:build": "scripts/build-app.sh",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "site": "vite site",
+    "site:build": "vite build site",
     "check": "biome check . && tsc --noEmit",
     "fix": "biome check --write .",
     "test": "vitest run"
