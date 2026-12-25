@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dex_core::action::{Action, ActionId};
+use dex_core::apps;
 use dex_core::attention::{self, Order};
 use dex_core::event::{
     ActionStatus, AgentMessage, AgentState, Attention, Caption, ClientMessage, DesktopContext,
@@ -33,6 +34,10 @@ const MAX_HISTORY: usize = 12;
 const MAX_RECORDING: usize = MIC_SAMPLE_RATE as usize * 120;
 /// Tasks that can wait. Whoever asks for more has probably been misheard.
 const MAX_WAITING: usize = 9;
+/// Open applications the model hears about.
+const MAX_RUNNING: usize = 8;
+/// Installed applications the model hears about, if the request may be about them.
+const MAX_SIMILAR: usize = 4;
 /// How long to wait for the screen to react to an action.
 const REACTION: Duration = Duration::from_millis(700);
 /// How long the screen has to stay the same to count as settled: two looks at a busy screen.
@@ -298,6 +303,7 @@ impl Desk {
             generation,
             renewed: self.renewed.subscribe(),
             apps: Arc::clone(&self.apps),
+            is_about_window: false,
         };
         self.running = Some(Running { work: Box::pin(turn.run(request)), progress });
     }
@@ -374,8 +380,10 @@ struct Turn {
     next_action: u64,
     generation: Generation,
     renewed: watch::Receiver<Generation>,
-    /// Never shown to the model.
+    /// Never shown to the model, except for those that the request may be about.
     apps: Arc<[String]>,
+    /// The request needs the title of the window.
+    is_about_window: bool,
 }
 
 impl Turn {
@@ -420,7 +428,9 @@ impl Turn {
         }
 
         self.look_up().await;
-        let mut conversation = self.agent.model.begin(&self.history, &user, &self.observe());
+        self.is_about_window = attention::is_about_window(&user);
+        let seen = self.introduce(&user);
+        let mut conversation = self.agent.model.begin(&self.history, &user, &seen);
         for _ in 0..MAX_STEPS {
             let from = Instant::now();
             let (reports, reported) = mpsc::channel(64);
@@ -519,8 +529,37 @@ impl Turn {
         let _ = timeout(WAKING, async { tokio::join!(picture, description) }).await;
     }
 
+    /// Returns what the model gets to see at first: also what is open, and what is installed if
+    /// the request may be about it.
+    fn introduce(&self, request: &str) -> Observation {
+        let mut seen = self.observe();
+        let context = self.context.borrow();
+        seen.context.browser.clone_from(&context.browser);
+        let running = &context.running;
+        // What the request is about first, and then the newest.
+        let newest = running.iter().rev().map(String::as_str);
+        for name in apps::mentioned(request, newest.clone()).chain(newest) {
+            if seen.context.running.len() < MAX_RUNNING
+                && !seen.context.running.iter().any(|known| known == name)
+            {
+                seen.context.running.push(name.to_owned());
+            }
+        }
+        let installed = apps::mentioned(request, self.apps.iter().map(String::as_str));
+        let is_new = |name: &&str| {
+            context.app.as_deref() != Some(name) && !running.iter().any(|known| known == name)
+        };
+        seen.similar = installed.filter(is_new).take(MAX_SIMILAR).map(str::to_owned).collect();
+        seen
+    }
+
+    /// Returns what the model gets to see after each step.
     fn observe(&self) -> Observation {
-        Observation { screen: self.screen.borrow().clone(), context: self.context.borrow().clone() }
+        let DesktopContext { app, window, controls, .. } = self.context.borrow().clone();
+        // Titles name documents, people and websites.
+        let window = window.filter(|_| self.is_about_window);
+        let context = DesktopContext { app, window, controls, ..DesktopContext::default() };
+        Observation { screen: self.screen.borrow().clone(), context, similar: Vec::new() }
     }
 
     /// Captions text as it arrives and voices it sentence by sentence.
@@ -1043,6 +1082,42 @@ mod tests {
         assert_eq!((asked(&messages), acted(&messages)), (vec!["Stop."], vec![]));
     }
 
+    #[test]
+    fn the_model_hears_only_of_applications_that_matter() {
+        let (mut turn, _screen, context, _desktop) = turn();
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
+        turn.apps = names(&["Mail", "Photo Booth", "Secret Project", "Photo Studio"]).into();
+        let mut running = names(&["Mail", "Photo Booth"]);
+        running.extend((0..20).map(|index| format!("App {index}")));
+        context.send_replace(DesktopContext {
+            app: Some("Notes".into()),
+            window: Some("Letter to the bank".into()),
+            running,
+            browser: Some("Safari".into()),
+            ..DesktopContext::default()
+        });
+
+        let first = turn.introduce("send the photo with mail");
+        assert_eq!(first.context.app.as_deref(), Some("Notes"));
+        assert_eq!(first.context.browser.as_deref(), Some("Safari"));
+        assert_eq!(first.context.running.len(), MAX_RUNNING);
+        assert_eq!(first.context.running[..3], ["Photo Booth", "Mail", "App 19"]);
+        assert_eq!(first.similar, ["Photo Studio"], "and nothing about the secret");
+        // It is told once, not after every step.
+        assert_eq!(turn.observe().context.running, [""; 0]);
+    }
+
+    #[test]
+    fn a_window_title_stays_private_unless_the_request_is_about_it() {
+        let (mut turn, _screen, context, _desktop) = turn();
+        let window = Some("Letter to the bank".to_owned());
+        context
+            .send_replace(DesktopContext { window: window.clone(), ..DesktopContext::default() });
+        assert_eq!(turn.introduce("make it louder").context.window, None);
+        turn.is_about_window = true;
+        assert_eq!(turn.introduce("close this window").context.window, window);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn waits_longer_for_what_it_has_opened() {
         let (mut turn, screen, _context, _desktop) = turn();
@@ -1139,6 +1214,7 @@ mod tests {
             generation: Generation::default(),
             renewed: watch::channel(Generation::default()).1,
             apps: Arc::default(),
+            is_about_window: false,
         };
         (turn, screen_tx, context_tx, desktop)
     }

@@ -134,6 +134,13 @@ little to guess:
 Chromium and Electron only list what is on a page once somebody asks. Dex does so once for each
 application that comes to the front.
 
+**What it is told.** With the first screenshot of a request comes one line of context: the application
+in front, the default browser, up to eight open applications, and up to four installed ones, but only
+if the request has a word of their name in it. Nothing else about what is installed leaves the Mac. The
+title of the window is left out unless the request is about a window, tab, page, file or document. A
+screenshot can still show it, and so can the names of tabs in the list of controls.
+After later steps only the application in front is named again.
+
 ## Hands
 
 The pointer glides to its target in 140 to 380 ms, along a path that starts and ends gently

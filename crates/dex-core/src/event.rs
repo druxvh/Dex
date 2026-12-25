@@ -171,7 +171,9 @@ pub enum Event {
     },
 }
 
-/// The active application, so the agent knows what it is looking at.
+/// What is open on the desktop, so the agent knows what it is looking at.
+///
+/// The agent decides how much of it a model gets to know.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DesktopContext {
     /// Name of the frontmost application.
@@ -180,6 +182,13 @@ pub struct DesktopContext {
     pub window: Option<String>,
     /// Controls the user can see, with their positions.
     pub controls: Vec<Control>,
+    /// Applications with an icon in the Dock that are open, the newest last. Neither the one in
+    /// front nor Dex.
+    #[serde(default)]
+    pub running: Vec<String>,
+    /// The application that opens websites.
+    #[serde(default)]
+    pub browser: Option<String>,
 }
 
 /// One on-screen control from the accessibility tree.

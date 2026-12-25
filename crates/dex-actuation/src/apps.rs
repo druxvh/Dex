@@ -18,6 +18,8 @@ const WINDOW_PATIENCE: Duration = Duration::from_millis(1_500);
 const POLL: Duration = Duration::from_millis(25);
 /// How long an application may take to quit. Then it is most likely asking about something.
 const QUIT_PATIENCE: Duration = Duration::from_secs(3);
+/// How long to remember the default browser. People change it about once a year.
+const BROWSER_LASTS: Duration = Duration::from_secs(60);
 /// Some applications come in a folder of their own.
 const MAX_DEPTH: usize = 2;
 
@@ -47,6 +49,8 @@ pub(crate) struct Catalog {
     apps: Vec<App>,
     /// Every folder that was read, and when something was last added to it or removed.
     folders: Vec<(PathBuf, Option<SystemTime>)>,
+    /// The default browser, and when Dex asked for it.
+    browser: Option<(Option<String>, Instant)>,
 }
 
 impl Catalog {
@@ -59,7 +63,8 @@ impl Catalog {
         let is_current = !self.folders.is_empty()
             && self.folders.iter().all(|(folder, changed)| last_change(folder) == *changed);
         if !is_current {
-            *self = Self::default();
+            self.apps.clear();
+            self.folders.clear();
             for root in roots {
                 self.collect(root.clone(), MAX_DEPTH);
             }
@@ -86,6 +91,15 @@ impl Catalog {
 
     pub(crate) fn names(&mut self) -> Vec<String> {
         self.apps().iter().map(|app| app.name.clone()).collect()
+    }
+
+    /// Returns the name of the application that opens websites.
+    pub(crate) fn default_browser(&mut self) -> Option<String> {
+        let is_known = self.browser.as_ref().is_some_and(|(_, at)| at.elapsed() < BROWSER_LASTS);
+        if !is_known {
+            self.browser = Some((browser().map(|browser| browser.name), Instant::now()));
+        }
+        self.browser.as_ref()?.0.clone()
     }
 
     /// Finds the application that `request` names among those the user has installed.

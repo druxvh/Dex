@@ -22,6 +22,9 @@ const MAKERS: [&str; 4] = ["adobe", "apple", "google", "microsoft"];
 /// Applications suggested if there is none by the name.
 const SUGGESTIONS: usize = 5;
 
+/// Shortest word that can hint at an application.
+const SHORTEST_HINT: usize = 4;
+
 /// No application goes by a name, or more than one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoneSuch {
@@ -93,6 +96,23 @@ pub fn clear(request: &str, names: &[&str]) -> Option<usize> {
         let (index, _) = fitting.next()?;
         fitting.next().is_none().then_some(index)
     })
+}
+
+/// Returns the applications that `text` may be about, because it has a word of their name in it.
+///
+/// This is what a model needs to know about what is installed. The rest is private.
+pub fn mentioned<'names>(
+    text: &str,
+    names: impl IntoIterator<Item = &'names str>,
+) -> impl Iterator<Item = &'names str> {
+    let text = words(text);
+    let is_hint = move |word: &String| {
+        word.chars().count() >= SHORTEST_HINT
+            && !FILLERS.contains(&word.as_str())
+            && !MAKERS.contains(&word.as_str())
+            && text.contains(word)
+    };
+    names.into_iter().filter(move |name| words(name).iter().any(&is_hint))
 }
 
 /// Finds the full name, however it is spelled, or a nickname.
@@ -184,6 +204,17 @@ mod tests {
             assert!(likely(request, &INSTALLED).is_err(), "{request}");
             assert_eq!(clear(request, &INSTALLED), None, "{request}");
         }
+    }
+
+    #[test]
+    fn only_what_a_request_mentions_is_relevant() {
+        let found = |text| mentioned(text, INSTALLED).collect::<Vec<_>>();
+        assert_eq!(
+            found("make a new image in Photoshop"),
+            ["Adobe Photoshop 2026", "Image Capture"]
+        );
+        assert_eq!(found("what is new on google?"), [""; 0], "a maker is not an application");
+        assert_eq!(found("open the browser app"), [""; 0]);
     }
 
     #[test]

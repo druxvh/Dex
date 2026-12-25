@@ -155,9 +155,14 @@ impl Desktop {
         self.run(|hands| hands.apps().names()).await.unwrap_or_default()
     }
 
-    /// Describes the frontmost application and its visible controls.
+    /// Describes the frontmost application and its visible controls, and what else is open.
     pub async fn context(&self) -> DesktopContext {
-        self.run(|hands| accessibility::context(hands.display())).await.unwrap_or_default()
+        self.run(|hands| DesktopContext {
+            browser: hands.apps().default_browser(),
+            ..accessibility::context(hands.display())
+        })
+        .await
+        .unwrap_or_default()
     }
 
     async fn run<T: Send + 'static>(

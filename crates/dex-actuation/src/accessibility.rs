@@ -29,7 +29,9 @@ mod macos {
     use dex_core::geometry::Point;
     use dex_core::safety::{Place, Target};
     use dispatch2::run_on_main;
-    use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWorkspace};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSScreen, NSWindow, NSWorkspace,
+    };
     use objc2_application_services::{
         AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
         AXUIElement, AXValue, AXValueType, kAXTrustedCheckOptionPrompt,
@@ -256,10 +258,23 @@ mod macos {
         ask_for_web_pages(&element);
         let window: Option<CFRetained<AXUIElement>> = attribute(&element, "AXFocusedWindow");
         DesktopContext {
+            running: running(app.processIdentifier()),
+            browser: None,
             app: app.localizedName().map(|name| name.to_string()),
             window: window.as_deref().and_then(|window| text(window, "AXTitle")),
             controls: window.map_or_default(|window| controls(window, display)),
         }
+    }
+
+    /// Returns the names of the other applications in the Dock that are open. What runs in the
+    /// background is nothing the user could mean.
+    fn running(front: i32) -> Vec<String> {
+        let apps = NSWorkspace::sharedWorkspace().runningApplications();
+        let others = apps.iter().filter(|app| {
+            app.activationPolicy() == NSApplicationActivationPolicy::Regular
+                && ![front, own_process()].contains(&app.processIdentifier())
+        });
+        others.filter_map(|app| Some(app.localizedName()?.to_string())).collect()
     }
 
     /// Browsers and applications made with web technology say what is on a page only once
