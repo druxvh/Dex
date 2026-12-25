@@ -75,6 +75,9 @@ actions, in the order they were said, without a request to anyone and so without
 
 - open, switch to or quit an application; open a well-known website; change the volume, mute, play
   or pause; scroll. "Stop" never needed a model.
+- search Google, YouTube, Wikipedia, Amazon, GitHub, Reddit or Google Maps, if the request says where;
+  and press a few shortcuts that mean the same everywhere, such as "new tab" or "undo".
+- sums, such as "what is 47 times 19?", which `dex_core::sums` works out and Dex just says.
 - **All or nothing.** Every word has to be understood. "Open Notes and write a poem" goes to the
   model as a whole, and so does "open the messages", which may be about something on the screen.
 - **Names are strict here.** An application counts by its full name, a nickname or without its
@@ -103,6 +106,23 @@ Most of the time between a request and the first click is the model's. What Dex 
 - **Waiting for the screen, not the clock.** After an action the agent looks as soon as the screen
   has reacted and been calm for 180 ms, and goes on after 0.7 s if nothing happened.
 - **Open connections** are kept between turns.
+
+What a request costs in tokens is mostly what is sent again with each step, and the number of steps:
+
+- **Only the newest screen is sent.** The one before it is taken out of the conversation. The model has
+  a tool, `note`, for what it needs from it later. Claude is the exception: it rejects a conversation
+  that was changed, and what it has read before costs a tenth.
+- **Short lists.** A control is its number and its name. The kind and the position are only there where
+  the name does not tell it apart. A test keeps the instructions and the tools short.
+- **No screen without a need.** A request that is clearly not about the screen, such as "open the page
+  about Mount Everest", starts without it (`dex_core::attention::needs_screen`). If that was wrong,
+  the model calls `look`.
+- **No step just to say "done".** If the last action is sure to work, the model calls `finish` in the
+  same reply. It does not count if something failed, or if nobody has read what a command printed.
+- **Several clicks in one call.** `click_controls` takes names, looks all of them up before the first
+  click, and each click passes the gate on its own.
+- **Going round in circles ends early**: after the same step in vain three times in a row, or 25 steps.
+- **A short memory.** Four past requests, 400 characters of each.
 - **The Mac's voice is started ahead** and waits for a text, and Dex plays what it says while the
   rest is still being rendered. So the first word comes about half a second after its sentence
   instead of two. When Dex hears its name, it also makes macOS load the voice again.

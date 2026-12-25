@@ -18,6 +18,7 @@ use dex_core::instant;
 use dex_core::kill::Generation;
 use dex_core::media::{AudioChunk, Frame, MIC_SAMPLE_RATE};
 use dex_core::sentences::Sentences;
+use dex_core::sums;
 use dex_transport::{AgentEnd, Uplink};
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, watch};
@@ -473,6 +474,9 @@ impl Turn {
             self.do_at_once(actions).await;
             return Ok(());
         }
+        if let Some(answer) = sums::answer(&told) {
+            return self.say(answer).await;
+        }
 
         self.look_up().await;
         self.is_about_window = attention::is_about_window(&user);
@@ -531,6 +535,15 @@ impl Turn {
             conversation.answer(results, seen.as_ref());
         }
         Err(ServiceError::Stopped(format!("no result after {MAX_STEPS} steps")))
+    }
+
+    /// Says something that needs no model.
+    async fn say(&self, text: String) -> Result<(), ServiceError> {
+        let (report, reported) = mpsc::channel(1);
+        // There is room for one, so this does not wait.
+        let _ = report.send(Report::Text(text)).await;
+        drop(report);
+        self.speak(reported).await
     }
 
     /// Ends a request without another word from the model.
@@ -1222,12 +1235,21 @@ mod tests {
             ("mute", 1),
             ("pause the music", 1),
             ("scroll down", 1),
+            ("search YouTube for lofi", 1),
+            ("new tab", 1),
             ("stop", 0),
         ] {
             ask(&desktop, request).await;
             let messages = until(&mut desktop, is_idle).await;
             assert_eq!(acted(&messages).len(), count, "{request}: {messages:?}");
         }
+        ask(&desktop, "What is 47 times 19?").await;
+        let messages = until(&mut desktop, is_idle).await;
+        let is_answer = |message: &AgentMessage| match message {
+            AgentMessage::Caption(caption) => caption.delta == "That is 893.",
+            _ => false,
+        };
+        assert!(messages.iter().any(is_answer), "{messages:?}");
         let requests = server.received_requests().await.unwrap();
         assert!(requests.is_empty(), "{} requests reached the model", requests.len());
     }

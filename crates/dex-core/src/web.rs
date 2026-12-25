@@ -47,6 +47,16 @@ impl WebAddress {
             .ok_or(NotAWebsite)
     }
 
+    /// Returns the address of a search. `page` is everything before the words to look for.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotAWebsite`] if the result is too long.
+    pub fn search(page: &str, words: &str) -> Result<Self, NotAWebsite> {
+        let words: String = url::form_urlencoded::byte_serialize(words.as_bytes()).collect();
+        Self::parse(&format!("{page}{words}"))
+    }
+
     /// Returns the whole address.
     #[must_use]
     pub fn as_str(&self) -> &str {
