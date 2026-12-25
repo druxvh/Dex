@@ -70,7 +70,7 @@ impl Claude {
         if self.pace == Pace::Quick && !self.plain.load(Ordering::Relaxed) {
             params = params.output_config(OutputConfig::new().effort(EffortLevel::Low));
         }
-        for tool in tools::definitions() {
+        for tool in tools::definitions(seen.commands) {
             let schema = ToolInputSchema::try_from(tool.schema)
                 .expect("every tool schema describes an object");
             params = params.add_tool(Tool::new(tool.name, schema).description(tool.description));

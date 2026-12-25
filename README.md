@@ -52,6 +52,12 @@ If you'd rather have it react to every word, choose **Always** in **Settings →
 "scroll down": Dex understands these on your Mac, without asking a model. They cost no tokens and work
 without a key. If any part is unclear, the model gets the whole request.
 
+### Commands, if you want them
+
+"How full is my disk?", "find the invoice from March", "is there anything to commit?" Switch on **Run
+commands** in **Settings → General**, and Dex can answer with a command in the background. A few that only
+look run at once. It shows you any other one exactly as it is and asks, even with full control.
+
 ## Bring your own model
 
 Choose Anthropic, OpenAI, Google, or any server that speaks OpenAI's Chat Completions protocol,
@@ -73,7 +79,8 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
-  **Ask always** asks before every action. **Full control** does everything without asking.
+  **Ask always** asks before every action. **Full control** does everything without asking, except
+  run commands that can change something.
 - In **Guarded** it also asks before it opens a website, and shows you the whole address: the site
   learns everything in it.
 - You see what it does: the pointer glides with a ring around it, and the notch says what is next.

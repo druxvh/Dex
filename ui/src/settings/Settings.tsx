@@ -6,7 +6,7 @@ import { AppearanceSection } from "./AppearanceSection";
 import { HistorySection } from "./HistorySection";
 import { Icon, type IconName } from "./Icon";
 import { ModelSection } from "./ModelSection";
-import { Card, Choices, Field, KeyField, Problem, Row, Section, useKept } from "./parts";
+import { Card, Choices, Field, KeyField, Problem, Row, Section, Toggle, useKept } from "./parts";
 import { VoiceSection } from "./VoiceSection";
 import { Welcome } from "./Welcome";
 
@@ -253,6 +253,14 @@ function General({ view, draft, onChange }: GeneralProps) {
         hint="Press Esc twice to stop Dex at once. Moving the mouse while it acts does the same."
       >
         <ControlChoices value={draft.control} onChange={(control) => onChange({ control })} />
+        <Card>
+          <Toggle
+            title="Run commands"
+            hint="For files, disk space, the battery or git. A few that only look run at once. Dex shows you every other one first and asks, even with full control. The AI model gets to read what they print."
+            value={draft.commands}
+            onChange={(commands) => onChange({ commands })}
+          />
+        </Card>
       </Section>
       <Section
         title="Connection"

@@ -152,6 +152,8 @@ impl Hands {
                 self.press(modifiers, *key, generation)
             }
             Action::Volume { to } => sound::set_volume(*to),
+            // It needs no hands, so `Desktop::perform` never sends one here.
+            Action::RunCommand { .. } => Err(ActuationError::Closed),
             // The key works for whatever played last, like the one on the keyboard.
             Action::Playback { .. } => {
                 self.enigo.key(enigo::Key::MediaPlayPause, Direction::Click).map_err(refused)

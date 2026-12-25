@@ -14,6 +14,9 @@ const WHY: Record<Reason, string> = {
   long_text: "This is a lot of text",
   unlisted_hotkey: "This shortcut can change or close things",
   opens_website: "This tells the website everything in the address",
+  commands_off: "Commands are off",
+  runs_command: "This command can change something",
+  after_output: "Dex has read what a command printed, which may have misled it",
 };
 
 /** Asks the user to approve one action, showing exactly what would happen. */
@@ -24,6 +27,14 @@ export function Question({ record }: { record: ActionRecord }) {
       <p className="question-what">{describe(record) ?? summary}?</p>
       {action.type === "type" && <pre className="typed">{visible(action.text)}</pre>}
       {action.type === "open_website" && <pre className="typed">{visible(action.address)}</pre>}
+      {action.type === "run_command" && (
+        <>
+          <pre className="typed">{visible(action.command.line)}</pre>
+          {action.command.folder !== "~" && (
+            <p className="mt-0.5 text-white/70">in {visible(action.command.folder)}</p>
+          )}
+        </>
+      )}
       {status.type === "awaiting_approval" && (
         <p className="mt-0.5 text-amber-200/80">{WHY[status.reason]}</p>
       )}

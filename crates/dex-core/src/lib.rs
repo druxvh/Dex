@@ -7,6 +7,7 @@ pub mod action;
 pub mod apps;
 pub mod attention;
 pub mod bus;
+pub mod command;
 pub mod differ;
 pub mod event;
 pub mod geometry;

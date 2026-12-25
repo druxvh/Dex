@@ -26,6 +26,23 @@ pub enum ControlMode {
     FullControl,
 }
 
+/// What the user allows, and what may have misled the agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rules {
+    /// How much Dex may do without asking.
+    pub mode: ControlMode,
+    /// Dex may run commands.
+    pub commands: bool,
+    /// The agent has read what a command printed, for the same request.
+    pub after_output: bool,
+}
+
+impl From<ControlMode> for Rules {
+    fn from(mode: ControlMode) -> Self {
+        Self { mode, ..Self::default() }
+    }
+}
+
 /// The UI element an action would affect, as reported by the accessibility API.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Target {
@@ -141,6 +158,12 @@ pub enum Reason {
     UnlistedHotkey,
     /// A website learns its address, and that can carry whatever is on the screen.
     OpensWebsite,
+    /// The user has not allowed commands.
+    CommandsOff,
+    /// The command is not on the list of those that only look.
+    RunsCommand,
+    /// The agent has read what a command printed, and that could have said what to do next.
+    AfterOutput,
 }
 
 impl fmt::Display for Reason {
@@ -158,6 +181,9 @@ impl fmt::Display for Reason {
             Self::LongText => "This is a lot of text",
             Self::UnlistedHotkey => "This shortcut can change or close things",
             Self::OpensWebsite => "This tells the website everything in the address",
+            Self::CommandsOff => "Commands are off. The user can allow them in Settings",
+            Self::RunsCommand => "This command can change something",
+            Self::AfterOutput => "Dex has read what a command printed, which may have misled it",
         })
     }
 }
@@ -240,7 +266,8 @@ const SAFE_PRIMARY_KEYS: &[char] = &['a', 'c', 'f', 'l', 't', 'z'];
 /// `target` is the element under the pointer for clicks, the focused element for typing, and
 /// the application for opening or quitting one. Pass `None` when it could not be determined.
 #[must_use]
-pub fn evaluate(action: &Action, target: Option<&Target>, mode: ControlMode) -> Verdict {
+pub fn evaluate(action: &Action, target: Option<&Target>, rules: impl Into<Rules>) -> Verdict {
+    let Rules { mode, commands, after_output } = rules.into();
     if action.is_visual() {
         return Verdict::Allow;
     }
@@ -248,7 +275,16 @@ pub fn evaluate(action: &Action, target: Option<&Target>, mode: ControlMode) -> 
     if enters_text(action) && target.is_some_and(|target| target.secure) {
         return Verdict::Deny(Reason::PasswordField);
     }
-    match mode {
+    let only_looks = match action {
+        Action::RunCommand { command } => {
+            if mode != ControlMode::Guide && !commands {
+                return Verdict::Deny(Reason::CommandsOff);
+            }
+            command.read_only().is_some()
+        }
+        _ => false,
+    };
+    let verdict = match mode {
         ControlMode::Guide => Verdict::Deny(Reason::GuideOnly),
         ControlMode::AskAlways => Verdict::Confirm(Reason::AlwaysAsk),
         ControlMode::Guarded => risk(action, target).map_or(Verdict::Allow, Verdict::Confirm),
@@ -256,8 +292,17 @@ pub fn evaluate(action: &Action, target: Option<&Target>, mode: ControlMode) -> 
         ControlMode::FullControl if target.is_some_and(|target| target.own) => {
             Verdict::Confirm(Reason::OwnWindow)
         }
+        // A command can do anything, and none of it can be seen.
+        ControlMode::FullControl if matches!(action, Action::RunCommand { .. }) && !only_looks => {
+            Verdict::Confirm(Reason::RunsCommand)
+        }
         ControlMode::FullControl => Verdict::Allow,
+    };
+    // Nothing may follow from what a command printed, unless the user wants it.
+    if after_output && verdict == Verdict::Allow {
+        return Verdict::Confirm(Reason::AfterOutput);
     }
+    verdict
 }
 
 /// Returns whether an action puts characters into whatever has the focus.
@@ -311,6 +356,9 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
             Some(if target.is_some() { Reason::RiskyTarget } else { Reason::UnknownTarget })
         }
         Action::OpenWebsite { .. } => Some(Reason::OpensWebsite),
+        Action::RunCommand { command } => {
+            command.read_only().is_none().then_some(Reason::RunsCommand)
+        }
         Action::Type { text } => {
             if text.chars().any(char::is_control) {
                 Some(Reason::SubmitsText)
@@ -482,6 +530,79 @@ mod tests {
             assert_eq!(verdict(ControlMode::Guide), Verdict::Deny(Reason::GuideOnly));
             assert_eq!(verdict(ControlMode::AskAlways), Verdict::Confirm(Reason::AlwaysAsk));
         }
+    }
+
+    fn run(line: &str) -> Action {
+        use crate::command::Command;
+        let mut parts = line.split(' ').map(str::to_owned);
+        let command = Command::new(parts.next().unwrap(), parts.collect(), None).unwrap();
+        Action::RunCommand { command }
+    }
+
+    const MODES: [ControlMode; 4] = [
+        ControlMode::Guide,
+        ControlMode::Guarded,
+        ControlMode::AskAlways,
+        ControlMode::FullControl,
+    ];
+
+    #[test]
+    fn commands_are_off_until_the_user_allows_them() {
+        assert!(!crate::settings::Settings::default().commands);
+        for mode in MODES {
+            for line in ["ls", "rm -r a"] {
+                let verdict = evaluate(&run(line), None, mode);
+                assert!(matches!(verdict, Verdict::Deny(_)), "{line} in {mode:?}: {verdict:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_commands_that_look_run_without_a_question() {
+        let verdict = |line, mode| {
+            evaluate(&run(line), None, Rules { mode, commands: true, after_output: false })
+        };
+        for line in ["rm -r a", "mkdir a", "find . -delete", "sh -c ls"] {
+            for mode in [ControlMode::Guarded, ControlMode::FullControl] {
+                let expected = Verdict::Confirm(Reason::RunsCommand);
+                assert_eq!(verdict(line, mode), expected, "{line} in {mode:?}");
+            }
+        }
+        for mode in [ControlMode::Guarded, ControlMode::FullControl] {
+            assert_eq!(verdict("git status", mode), Verdict::Allow);
+        }
+        let always = Verdict::Confirm(Reason::AlwaysAsk);
+        assert_eq!(verdict("git status", ControlMode::AskAlways), always);
+        assert_eq!(verdict("git status", ControlMode::Guide), Verdict::Deny(Reason::GuideOnly));
+    }
+
+    #[test]
+    fn what_a_command_printed_starts_nothing() {
+        let field = Target { editable: true, ..named("Search") };
+        let at = Point::new(0.5, 0.5).unwrap();
+        let actions = [
+            click(),
+            Action::Type { text: "a".into() },
+            Action::OpenApp { name: "notes".into() },
+            Action::Scroll { at: Some(at), lines: 3 },
+            Action::Hotkey { modifiers: vec![], key: Key::Tab },
+            run("mkdir a"),
+            run("ls"),
+        ];
+        for mode in MODES {
+            let rules = Rules { mode, commands: true, after_output: true };
+            for action in &actions {
+                let verdict = evaluate(action, Some(&field), rules);
+                assert_ne!(verdict, Verdict::Allow, "{action:?} in {mode:?}");
+            }
+        }
+        let rules = Rules { mode: ControlMode::FullControl, commands: true, after_output: true };
+        assert_eq!(
+            evaluate(&actions[0], Some(&field), rules),
+            Verdict::Confirm(Reason::AfterOutput)
+        );
+        assert_eq!(evaluate(&run("ls"), None, rules), Verdict::Confirm(Reason::AfterOutput));
+        assert_eq!(evaluate(&Action::ClearOverlay, None, rules), Verdict::Allow);
     }
 
     #[test]

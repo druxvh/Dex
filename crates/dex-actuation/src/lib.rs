@@ -6,6 +6,7 @@
 
 mod accessibility;
 mod apps;
+mod commands;
 mod glide;
 mod input;
 #[cfg(target_os = "macos")]
@@ -17,6 +18,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
 use dex_core::action::Action;
+use dex_core::command::Output;
 use dex_core::event::{Cue, DesktopContext};
 use dex_core::kill::{Generation, KillSwitch};
 use dex_core::safety::Target;
@@ -64,6 +66,13 @@ pub enum ActuationError {
     /// An application was asked to quit and has not done so.
     #[error("it has not quit yet. Something in it may not be saved, so have a look at it")]
     StillOpen,
+    /// There is no such program.
+    // It does not say which, because this ends up in the history.
+    #[error("there is no such program. Name it without its arguments, or give its full path")]
+    NoProgram,
+    /// The folder for a command does not exist.
+    #[error("the folder to run it in does not exist")]
+    NoFolder,
     /// The operating system reported an error.
     #[error("the system refused the input: {0}")]
     Input(String),
@@ -80,6 +89,7 @@ type Job = Box<dyn FnOnce(&mut input::Hands) + Send>;
 #[derive(Debug, Clone)]
 pub struct Desktop {
     jobs: Sender<Job>,
+    kill: KillSwitch,
 }
 
 impl Desktop {
@@ -97,7 +107,7 @@ impl Desktop {
             return Err(ActuationError::Denied);
         }
         accessibility::limit_waits();
-        let mut hands = input::Hands::new(kill, Box::new(on_cue))?;
+        let mut hands = input::Hands::new(kill.clone(), Box::new(on_cue))?;
         let (jobs, queue) = channel::<Job>();
         thread::Builder::new()
             .name("dex-input".into())
@@ -107,11 +117,12 @@ impl Desktop {
                 }
             })
             .map_err(|error| ActuationError::Input(error.to_string()))?;
-        Ok(Self { jobs })
+        Ok(Self { jobs, kill })
     }
 
     /// Carries out an action on `target`, which is what [`Self::target_of`] returned when the
-    /// action was approved, unless `generation` has been cancelled.
+    /// action was approved, unless `generation` has been cancelled. A command returns what it
+    /// printed; it runs beside everything else, and never touches the mouse or the keyboard.
     ///
     /// # Errors
     ///
@@ -124,16 +135,20 @@ impl Desktop {
         action: Action,
         target: Option<Target>,
         generation: Generation,
-    ) -> Result<(), ActuationError> {
-        self.run(move |hands| hands.perform(&action, target.as_ref(), generation)).await?
+    ) -> Result<Option<Output>, ActuationError> {
+        if let Action::RunCommand { command } = action {
+            return commands::run(command, &self.kill, generation).await.map(Some);
+        }
+        self.run(move |hands| hands.perform(&action, target.as_ref(), generation)).await??;
+        Ok(None)
     }
 
     /// Returns the UI element or application `action` would affect, or `None` if that is unclear.
     ///
     /// # Errors
     ///
-    /// Returns [`ActuationError::NoApp`] if there is no such application, and
-    /// [`ActuationError::Closed`] if the worker is gone.
+    /// Returns [`ActuationError::NoApp`] or [`ActuationError::NoProgram`] if there is nothing of
+    /// that name, and [`ActuationError::Closed`] if the worker is gone.
     pub async fn target_of(&self, action: &Action) -> Result<Option<Target>, ActuationError> {
         let action = action.clone();
         self.run(move |hands| match action {
@@ -144,6 +159,7 @@ impl Desktop {
             Action::Type { .. } | Action::Hotkey { .. } => Ok(accessibility::focused()),
             Action::OpenApp { name } => Ok(Some(hands.apps().find(&name)?.target())),
             Action::QuitApp { name } => Ok(Some(hands.apps().find_running(&name)?.target())),
+            Action::RunCommand { command } => commands::check(&command).map(|()| None),
             _ => Ok(None),
         })
         .await?

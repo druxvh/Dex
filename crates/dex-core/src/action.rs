@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::command::Command;
 use crate::geometry::{Point, Rect};
 use crate::web::WebAddress;
 
@@ -180,6 +181,12 @@ pub enum Action {
         /// Which of the two.
         to: Playback,
     },
+    /// Run a program in the background, without a terminal.
+    RunCommand {
+        /// The program and its arguments.
+        #[schemars(with = "String")]
+        command: Command,
+    },
 }
 
 impl Action {
@@ -227,6 +234,8 @@ impl fmt::Display for Action {
                 Loudness::Unmute => f.write_str("Unmute the sound"),
                 Loudness::Percent(percent) => write!(f, "Set the volume to {percent} percent"),
             },
+            // The arguments can say what the user is working on, and this ends up in the history.
+            Self::RunCommand { command } => write!(f, "Run \u{201c}{}\u{201d}", command.name()),
             Self::Playback { to } => f.write_str(match to {
                 Playback::Play => "Play",
                 Playback::Pause => "Pause",

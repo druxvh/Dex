@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::action::{Action, ActionId};
+use crate::command::Output;
 use crate::geometry::{Point, Rect};
 use crate::kill::Generation;
 use crate::safety::Reason;
@@ -239,11 +240,15 @@ pub enum ClientMessage {
     SpeechEnded,
     /// The desktop changed.
     Context(DesktopContext),
-    /// The applications that are installed, now and whenever one is added or removed. The agent
-    /// needs them to understand simple requests without its model, which never gets this list.
-    Apps {
-        /// What they are called.
-        names: Vec<String>,
+    /// What can be done on this desktop. Sent at the start and whenever it changes.
+    Abilities {
+        /// The names of the installed applications. The agent needs them to understand simple
+        /// requests without its model, which never gets this list.
+        apps: Vec<String>,
+        /// Whether the user lets Dex run commands. The desktop refuses them otherwise, so this
+        /// only keeps the model from trying.
+        #[serde(default)]
+        commands: bool,
     },
     /// An action reached a final status.
     ActionResult {
@@ -251,6 +256,9 @@ pub enum ClientMessage {
         id: ActionId,
         /// What became of it.
         status: ActionStatus,
+        /// What a command printed. Nobody but the model gets it.
+        #[serde(default)]
+        output: Option<Output>,
     },
     /// The desktop has stopped, as [`AgentMessage::Stop`] asked. What the user said after that may
     /// have the old stamp, and needs this one.
@@ -281,6 +289,10 @@ pub enum AgentMessage {
         id: ActionId,
         /// What to do.
         action: Action,
+        /// The model had read what a command printed before it chose this. That text can say
+        /// anything, so the desktop asks the user first, whatever the action is.
+        #[serde(default)]
+        after_output: bool,
         /// The stamp of the request behind it. The desktop drops the action if that
         /// request has been cancelled.
         generation: Generation,

@@ -26,7 +26,7 @@ use dex_core::event::{AgentState, Attention, ClientMessage, Cue, DesktopContext,
 use dex_core::geometry::Rect;
 use dex_core::kill::{Generation, KillSwitch};
 use dex_core::media::Frame;
-use dex_core::safety::ControlMode;
+use dex_core::safety::{ControlMode, Rules};
 use dex_core::settings::{
     Connection, InvalidSettings, KeySlot, Listening, Settings, Transcriber, Voice as VoiceSetting,
 };
@@ -355,14 +355,16 @@ impl Engine {
         // has to know what does not work.
         let desktop = self.open_desktop(settings.control, sees.then_some(&problems));
         if let Some(desktop) = &desktop {
-            loops.spawn(announce(desktop.clone(), uplink.clone()));
+            let commands = settings.commands && settings.control != ControlMode::Guide;
+            loops.spawn(announce(desktop.clone(), commands, uplink.clone()));
             if sees {
                 loops.spawn(describe(desktop.clone(), uplink.clone(), screen.subscribe(), awake));
             }
         }
         let (acts, acts_rx) = mpsc::channel(16);
-        let mode = settings.control;
-        loops.spawn(actuate(Arc::clone(shared), mode, desktop, acts_rx, uplink.clone()));
+        let rules =
+            Rules { mode: settings.control, commands: settings.commands, after_output: false };
+        loops.spawn(actuate(Arc::clone(shared), rules, desktop, acts_rx, uplink.clone()));
 
         let voice = match (&settings.voice, &speaker) {
             (VoiceSetting::System, Some(speaker)) => {
@@ -610,13 +612,13 @@ async fn others_play() -> bool {
 }
 
 /// Tells the agent what is installed, and what comes and goes.
-async fn announce(desktop: Desktop, uplink: mpsc::Sender<Uplink>) {
-    let mut known = Vec::new();
+async fn announce(desktop: Desktop, commands: bool, uplink: mpsc::Sender<Uplink>) {
+    let mut known = None;
     loop {
-        let names = within(MAX_APPS_BYTES, desktop.apps().await);
-        if names != known {
-            known.clone_from(&names);
-            let message = ClientMessage::Apps { names };
+        let apps = within(MAX_APPS_BYTES, desktop.apps().await);
+        if known.as_ref() != Some(&apps) {
+            known = Some(apps.clone());
+            let message = ClientMessage::Abilities { apps, commands };
             if uplink.send(Uplink::Message(message)).await.is_err() {
                 return;
             }

@@ -15,7 +15,7 @@ device_query.workspace = true
 dex-core.workspace = true
 enigo.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -26,3 +26,4 @@ objc2-app-kit = "0.3"
 objc2-application-services = "0.3"
 objc2-core-foundation = "0.3"
 objc2-foundation = "0.3"
+rustix = { version = "1", features = ["process"] }

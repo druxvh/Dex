@@ -81,6 +81,8 @@ pub struct Observation {
     pub context: DesktopContext,
     /// Installed applications that the request may be about.
     pub similar: Vec<String>,
+    /// The user lets Dex run commands.
+    pub commands: bool,
 }
 
 /// What a model measures positions on a screenshot in.
@@ -316,6 +318,7 @@ mod tests {
                 browser: Some("Safari".into()),
             },
             similar: vec!["Photoshop".into()],
+            commands: false,
         };
         let text = seen.describe(Units::Pixels);
         assert!(text.contains("101x51") && text.contains("Application: Notes"), "{text}");

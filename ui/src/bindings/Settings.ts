@@ -33,6 +33,10 @@ voice: Voice,
  */
 control: ControlMode, 
 /**
+ * Whether Dex may run commands at all. Which of them it asks about is not up to a setting.
+ */
+commands: boolean, 
+/**
  * How the desktop reaches the agent.
  */
 connection: Connection, 

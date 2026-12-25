@@ -113,7 +113,8 @@ impl Chat {
         let mut content = show(seen, self.units);
         content.push(json!({"type": "text", "text": user}));
         messages.push(json!({"role": "user", "content": content}));
-        Turn { chat: self.clone(), messages, view: seen.view(self.units) }
+        let view = seen.view(self.units);
+        Turn { chat: self.clone(), messages, commands: seen.commands, view }
     }
 
     /// Asks for a reply. Waits when the server wants a pause, because otherwise a free plan
@@ -172,6 +173,8 @@ impl Chat {
 pub struct Turn {
     chat: Chat,
     messages: Vec<Value>,
+    /// The user lets Dex run commands.
+    commands: bool,
     /// What the model saw last.
     view: View,
 }
@@ -182,7 +185,7 @@ impl Turn {
         reports: &mpsc::Sender<Report>,
     ) -> Result<Vec<ToolCall>, ServiceError> {
         let service = self.chat.service;
-        let tools: Vec<Value> = tools::definitions()
+        let tools: Vec<Value> = tools::definitions(self.commands)
             .into_iter()
             .map(|tool| {
                 json!({"type": "function", "function": {
