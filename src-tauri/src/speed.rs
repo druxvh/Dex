@@ -4,7 +4,8 @@
 //! always, with the same settings and the same safety gate, so whoever starts it sees it work. Only
 //! the microphone is off.
 //! With `--speed-test=3` it only does the first three.
-//! The tasks change nothing of the user's.
+//! The tasks change nothing of the user's, and open nothing that is likely to show something private:
+//! the model sees the screen.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -26,7 +27,7 @@ const FILE: &str = "speed-test.txt";
 
 const TASKS: [&str; 12] = [
     "Open Safari",
-    "Open Safari, Notes and Calculator",
+    "Open Safari, Clock and Calculator",
     "Work out 47 times 19 with the Calculator",
     "What does the Calculator show now?",
     "Open TextEdit and make a new document",
