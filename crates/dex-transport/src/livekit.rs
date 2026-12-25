@@ -372,6 +372,7 @@ async fn receive_from_desktop(
             }
             // Speech that is not known to be for Dex may be anyone's.
             ClientMessage::SpeechStarted { .. }
+            | ClientMessage::Stopped { .. }
             | ClientMessage::Context(_)
             | ClientMessage::ActionResult { .. } => {}
         }

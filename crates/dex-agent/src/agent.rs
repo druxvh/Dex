@@ -38,9 +38,10 @@ const REACTION: Duration = Duration::from_millis(700);
 const CALM: Duration = Duration::from_millis(180);
 /// How long to let an animation finish once the screen has reacted.
 const SETTLE: Duration = Duration::from_millis(500);
-/// The same for something that has just been opened: it is empty for a while before it is
-/// complete.
-const OPENING: (Duration, Duration) = (Duration::from_millis(600), Duration::from_millis(3_000));
+/// The same three for something that has just been opened: it takes longer to appear, and is
+/// empty for a while before it is complete.
+const OPENING: (Duration, Duration, Duration) =
+    (Duration::from_millis(1_500), Duration::from_millis(600), Duration::from_millis(3_000));
 /// Pause between the parts of one step, such as the click on a field and the text for it.
 const WITHIN: Duration = Duration::from_millis(80);
 /// How long to wait for the first picture after a rest.
@@ -96,6 +97,7 @@ impl Agent {
             messages,
             speech,
             history: Vec::new(),
+            renewed: watch::Sender::default(),
             next_action: 0,
             recording: None,
             running: None,
@@ -152,6 +154,9 @@ struct Desk {
     messages: mpsc::Sender<AgentMessage>,
     speech: mpsc::Sender<AudioChunk>,
     history: Vec<Exchange>,
+    /// The stamp since Dex was last told to stop. Whatever began before that is gone, so what is
+    /// still here began later, even if its own stamp is older.
+    renewed: watch::Sender<Generation>,
     next_action: u64,
     /// What someone is saying, if all of it is meant for Dex.
     recording: Option<(Generation, Vec<i16>)>,
@@ -183,7 +188,15 @@ impl Desk {
                     listener.clear();
                 }
                 self.drop_everything().await;
+                // The desktop may be another one from now on, with stamps of its own.
+                self.renewed.send_replace(Generation::default());
                 self.show(AgentState::Idle).await;
+            }
+            Uplink::Message(ClientMessage::Stopped { generation, then }) => {
+                self.renewed.send_replace(generation);
+                if let Some(text) = then {
+                    self.read(&text, generation).await;
+                }
             }
             Uplink::Message(ClientMessage::SpeechStarted { generation, attention }) => {
                 if attention == Attention::Everything {
@@ -205,13 +218,17 @@ impl Desk {
                 }
             }
             Uplink::Message(ClientMessage::Text { text, generation }) => {
-                // The name is not needed here, but people type it all the same.
-                let text = attention::addressed(&text, true).unwrap_or(&text);
-                match attention::order(text) {
-                    Some(order) => self.obey(order, generation).await,
-                    None => self.show(self.state()).await,
-                }
+                self.read(&text, generation).await;
             }
+        }
+    }
+
+    /// Does what a text says, all of which is meant for Dex.
+    async fn read(&mut self, text: &str, generation: Generation) {
+        // The name is not needed here, but people type it all the same.
+        match attention::order(attention::without_name(text)) {
+            Some(order) => self.obey(order, generation).await,
+            None => self.show(self.state()).await,
         }
     }
 
@@ -251,7 +268,8 @@ impl Desk {
             }
             Order::Stop { then } => {
                 self.drop_everything().await;
-                self.send(AgentMessage::Stop { then }).await;
+                let generation = generation.max(*self.renewed.borrow());
+                self.send(AgentMessage::Stop { then, generation }).await;
                 self.show(AgentState::Idle).await;
             }
         }
@@ -273,6 +291,7 @@ impl Desk {
             progress: Arc::clone(&progress),
             next_action: self.next_action,
             generation,
+            renewed: self.renewed.subscribe(),
         };
         self.running = Some(Running { work: Box::pin(turn.run(request)), progress });
     }
@@ -348,6 +367,7 @@ struct Turn {
     progress: Arc<Mutex<Progress>>,
     next_action: u64,
     generation: Generation,
+    renewed: watch::Receiver<Generation>,
 }
 
 impl Turn {
@@ -536,13 +556,9 @@ impl Turn {
     async fn perform(&mut self, action: Action) -> (String, bool) {
         self.next_action += 1;
         let id = ActionId(self.next_action);
+        let generation = self.generation.max(*self.renewed.borrow());
         let mut results = self.results.lock().await;
-        if self
-            .messages
-            .send(AgentMessage::Act { id, action, generation: self.generation })
-            .await
-            .is_err()
-        {
+        if self.messages.send(AgentMessage::Act { id, action, generation }).await.is_err() {
             return ("the desktop disconnected".into(), true);
         }
         // Results of an interrupted turn may still be in the queue.
@@ -565,13 +581,13 @@ impl Turn {
     /// Waits until the screen has reacted to an action and come to rest, or clearly will not
     /// react.
     async fn settle(&mut self, effect: Effect) {
-        let (calm, limit) = match effect {
-            Effect::Changes => (CALM, SETTLE),
+        let (reaction, calm, limit) = match effect {
+            Effect::Changes => (REACTION, CALM, SETTLE),
             Effect::Opens => OPENING,
         };
         self.screen.mark_unchanged();
         self.context.mark_unchanged();
-        if !matches!(timeout(REACTION, self.screen.changed()).await, Ok(Ok(()))) {
+        if !matches!(timeout(reaction, self.screen.changed()).await, Ok(Ok(()))) {
             return;
         }
         let deadline = Instant::now() + limit;
@@ -727,7 +743,9 @@ mod tests {
             ask(&desktop, task).await;
         }
         let messages = until(&mut desktop, is_idle).await;
-        assert!(messages.contains(&AgentMessage::Stop { then: None }), "{messages:?}");
+        let generation = Generation::default();
+        let stop = |then| AgentMessage::Stop { then, generation };
+        assert!(messages.contains(&stop(None)), "{messages:?}");
         assert!(messages.contains(&AgentMessage::Queue { tasks: Vec::new() }));
         assert!(!asked(&messages).contains(&"two"));
 
@@ -736,12 +754,42 @@ mod tests {
         let messages = until(&mut desktop, is_idle).await;
         // The desktop sends it again with a stamp that is not cancelled.
         let then = Some("open Mail".into());
-        assert!(messages.contains(&AgentMessage::Stop { then }), "{messages:?}");
+        assert!(messages.contains(&stop(then)), "{messages:?}");
         assert!(!asked(&messages).contains(&"open Mail"));
 
         // Nothing has to be stopped here.
         ask(&desktop, "No, the other one").await;
         assert_eq!(asked(&until(&mut desktop, is_idle).await), ["the other one"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_is_said_right_after_a_stop_is_not_cancelled_with_it() {
+        const fn is_act(message: &AgentMessage) -> bool {
+            matches!(message, AgentMessage::Act { .. })
+        }
+        let kill = dex_core::kill::KillSwitch::default();
+        let old = kill.generation();
+        let ask = async |desktop: &DesktopEnd, text: &str, generation| {
+            let message = ClientMessage::Text { text: text.into(), generation };
+            desktop.uplink.send(Uplink::Message(message)).await.unwrap();
+        };
+        let mut desktop = start();
+        // It was spoken before the desktop knew about the stop.
+        ask(&desktop, "stop", old).await;
+        ask(&desktop, "one", old).await;
+        let messages = until(&mut desktop, is_stop).await;
+        assert!(messages.contains(&AgentMessage::Stop { then: None, generation: old }));
+        let new = kill.renew(old).unwrap();
+        let stopped = ClientMessage::Stopped { generation: new, then: None };
+        desktop.uplink.send(Uplink::Message(stopped)).await.unwrap();
+        let messages = until(&mut desktop, is_act).await;
+        let Some(AgentMessage::Act { generation, .. }) = messages.last() else { panic!() };
+        assert!(!kill.is_stale(*generation));
+
+        // The kill switch is final.
+        kill.trigger();
+        assert_eq!(kill.renew(new), None);
+        assert!(kill.is_stale(*generation));
     }
 
     #[tokio::test(start_paused = true)]
@@ -821,6 +869,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn waits_longer_for_what_it_has_opened() {
+        let (mut turn, screen, _context, _desktop) = turn();
+        let from = Instant::now();
+        let ((), took) = tokio::join!(
+            async {
+                // The window appears late, and its content later still.
+                for pause in [1_200, 500] {
+                    tokio::time::sleep(Duration::from_millis(pause)).await;
+                    screen.send_replace(None);
+                }
+            },
+            async {
+                turn.settle(Effect::of(&Action::OpenApp { name: "Notes".into() })).await;
+                from.elapsed()
+            }
+        );
+        assert!(took >= Duration::from_millis(2_300), "looked after {took:?}");
+        assert!(took < Duration::from_millis(3_000), "and not much later: {took:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_parts_of_a_step_run_in_order_until_one_fails() {
         let (mut turn, _screen, _context, mut desktop) = turn();
         let (results, results_rx) = mpsc::channel(1);
@@ -893,6 +962,7 @@ mod tests {
             progress: Arc::default(),
             next_action: 0,
             generation: Generation::default(),
+            renewed: watch::channel(Generation::default()).1,
         };
         (turn, screen_tx, context_tx, desktop)
     }

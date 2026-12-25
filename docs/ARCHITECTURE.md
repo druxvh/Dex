@@ -61,6 +61,7 @@ rests until someone says its name, and nothing before that reaches the model.
 - **Tasks queue.** What is asked while Dex works is done afterwards, in order, up to nine of them.
   "Dex, stop" ends the current one and forgets the others. "Dex, stop, open Mail" also starts
   the next: the agent hands it back to the desktop, which stamps it with the new generation.
+  The desktop also tells the agent that generation, for what was said before it had stopped.
 - **Rest.** After twelve idle seconds the screen is no longer captured and the list of controls no
   longer read. A request wakes both, and waits up to a second for the first picture. A remote agent
   always gets the picture, since it could not tell a rest from a bad connection.
@@ -100,9 +101,11 @@ little to guess:
   measured on a picture. Such a click carries the control's name, and Dex does not click if
   something else has moved there. It never makes anything allowed: the gate looks for itself.
 - **Several parts in one step.** `type_text` can click the field, replace what is in it and press
-  enter. Each part is an action of its own and passes the gate on its own.
+  enter. Each part is an action of its own and passes the gate on its own. The click only counts once
+  the cursor is in that field, so the rest cannot land in another one.
 - **Look when it is ready.** After opening something the agent waits until it is in front, and has
   been calm for 600 ms, because pages and windows are empty at first.
+  If something else is still in front after five seconds, the rest of the step is skipped.
 
 Chromium and Electron only list what is on a page once somebody asks. Dex does so once for each
 application that comes to the front.

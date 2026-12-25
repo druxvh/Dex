@@ -97,6 +97,10 @@ pub enum Action {
         /// agent, so it says nothing about what is allowed.
         #[serde(default)]
         name: Option<String>,
+        /// It is a field to type into. The click only counts once the cursor is in it, because
+        /// otherwise the text would go where the cursor was before.
+        #[serde(default)]
+        into: bool,
     },
     /// Start an application, or bring it to the front.
     OpenApp {

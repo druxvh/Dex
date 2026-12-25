@@ -56,8 +56,8 @@ mod macos {
         &["AXApplication", "AXScrollArea", "AXSplitGroup", "AXUnknown", "AXWebArea", "AXWindow"];
     /// Roles that take text.
     const EDITABLE_ROLES: &[&str] = &["AXComboBox", "AXTextArea", "AXTextField"];
-    /// How far up to look for the button around an icon or a word.
-    const MAX_ANCESTORS: usize = 4;
+    /// How far up to look for the button around an icon or a word. Web pages nest deeply.
+    const MAX_ANCESTORS: usize = 8;
     const INTERACTIVE_ROLES: &[&str] = &[
         "AXButton",
         "AXCheckBox",
@@ -257,15 +257,24 @@ mod macos {
     fn ask_for_web_pages(app: &AXUIElement) {
         static LAST: AtomicI32 = AtomicI32::new(0);
         let process = process(app);
-        if process == own_process() || LAST.swap(process, Ordering::Relaxed) == process {
+        if process == own_process() || LAST.load(Ordering::Relaxed) == process {
             return;
         }
         // Chromium notices the question.
-        let _ = text(app, "AXRole");
+        let role = query_text(app, "AXRole");
         // Electron documents this switch for tools like Dex.
         let switch = CFString::from_static_str("AXManualAccessibility");
         // SAFETY: both arguments are valid objects, and the value is a boolean as documented.
-        let _ = unsafe { app.set_attribute_value(&switch, CFBoolean::new(true)) };
+        let status = unsafe { app.set_attribute_value(&switch, CFBoolean::new(true)) };
+        if role.is_ok() && is_answer(status) {
+            LAST.store(process, Ordering::Relaxed);
+        }
+    }
+
+    /// Returns whether an application has heard a request, even if it means nothing to it. One
+    /// that is still starting has not, and has to be asked again.
+    fn is_answer(status: AXError) -> bool {
+        !matches!(status, AXError::CannotComplete | AXError::InvalidUIElement)
     }
 
     /// What a walk through a window asks each element, in one go: every question takes a trip
@@ -511,6 +520,12 @@ mod macos {
         fn dex_never_asks_about_its_own_windows() {
             let role = query::<CFString>(&own_element(), "AXRole");
             assert_eq!(role.err(), Some(AXError::CannotComplete), "the system was asked");
+        }
+
+        #[test]
+        fn an_application_that_did_not_hear_is_asked_again() {
+            assert!(is_answer(AXError::Success) && is_answer(AXError::AttributeUnsupported));
+            assert!(!is_answer(AXError::CannotComplete), "it is still starting");
         }
 
         #[test]

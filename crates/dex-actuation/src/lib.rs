@@ -41,6 +41,12 @@ pub enum ActuationError {
     /// The pointer or the focus is on something else than what was approved.
     #[error("something else was there by then, so Dex did not go on. Look again")]
     Changed,
+    /// What was opened has not come to the front.
+    #[error("it is opening, but something else is still in front. Look again before you go on")]
+    Behind,
+    /// A click did not put the cursor into a field.
+    #[error("the cursor is not in that field. Look again, or click it and then type")]
+    NoFocus,
     /// No application goes by the name.
     #[error("no installed application is clearly called that{}", if similar.is_empty() {
         String::new()

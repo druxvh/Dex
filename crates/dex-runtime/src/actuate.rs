@@ -303,8 +303,11 @@ mod tests {
         async fn click_on(&self, id: u64, name: Option<&str>) {
             let at = Point::new(0.5, 0.5).unwrap();
             let name = name.map(str::to_owned);
-            self.act(id, Action::Click { at, button: MouseButton::Left, double: false, name })
-                .await;
+            self.act(
+                id,
+                Action::Click { at, button: MouseButton::Left, double: false, name, into: false },
+            )
+            .await;
         }
 
         async fn act(&self, id: u64, action: Action) {

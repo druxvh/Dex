@@ -78,6 +78,21 @@ pub fn addressed(text: &str, from_start: bool) -> Option<&str> {
     })
 }
 
+/// Returns `text` without Dex's name at its beginning.
+///
+/// For what is meant for Dex anyway, such as everything that is typed. Anywhere else the name is
+/// part of what is said.
+#[must_use]
+pub fn without_name(text: &str) -> &str {
+    let words = words(text);
+    let is_greeted = words.first().is_some_and(|word| GREETINGS.contains(&word.text.as_str()));
+    let end = words.get(usize::from(is_greeted)).map_or(0, |word| word.at.end);
+    match addressed(&text[..end], true) {
+        Some("") => addressed(text, true).unwrap_or(text),
+        _ => text,
+    }
+}
+
 /// Returns what `text` asks for, or `None` if it asks for nothing.
 #[must_use]
 pub fn order(text: &str) -> Option<Order> {
@@ -219,6 +234,22 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn only_a_name_at_the_beginning_is_left_out_of_a_text() {
+        for (text, rest) in [
+            ("Hey Dex, open Notes", "open Notes"),
+            ("dex stop", "stop"),
+            ("Dex", ""),
+            ("Open Notes. Dex rocks, write that down", "Open Notes. Dex rocks, write that down"),
+            ("Write that it begins with Hey Dex team", "Write that it begins with Hey Dex team"),
+            ("Dex is what I want to look up", "Dex is what I want to look up"),
+            ("Hey, what is this?", "Hey, what is this?"),
+            ("", ""),
+        ] {
+            assert_eq!(without_name(text), rest);
+        }
+    }
 
     #[test]
     fn the_name_wakes_dex_wherever_it_is_a_call() {

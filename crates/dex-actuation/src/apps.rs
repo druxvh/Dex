@@ -1,6 +1,6 @@
 //! Finds the application the user means, and opens it or a website.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,6 +12,8 @@ use crate::ActuationError;
 
 /// How long an application may take until it is in front.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long an application in front may take to show a window. Some have none.
+const WINDOW_PATIENCE: Duration = Duration::from_millis(1_500);
 const POLL: Duration = Duration::from_millis(25);
 /// Applications suggested if there is none by the name the agent used.
 const SUGGESTIONS: usize = 5;
@@ -85,12 +87,13 @@ fn pick<'a>(request: &str, installed: &'a [App]) -> Result<&'a App, ActuationErr
 
 /// Finds the application that `request` names among those the user has installed.
 pub(crate) fn find(request: &str) -> Result<App, ActuationError> {
-    let installed = installed();
-    let found = pick(request, &installed).cloned();
-    if found.is_err() && words(request).iter().any(|word| word == "browser") {
-        return browser().ok_or(ActuationError::NoApp { similar: String::new() });
+    let asked = words(request);
+    let is_any_browser = asked.iter().any(|word| word == "browser")
+        && asked.iter().all(|word| FILLERS.contains(&word.as_str()));
+    if is_any_browser && let Some(browser) = browser() {
+        return Ok(browser);
     }
-    found
+    pick(request, &installed()).cloned()
 }
 
 /// Opens an application and returns once it is in front, or takes too long.
@@ -99,7 +102,7 @@ pub(crate) fn open(
     check: impl Fn() -> Result<(), ActuationError>,
 ) -> Result<(), ActuationError> {
     launch(app.path.as_os_str(), &check)?;
-    wait_for(&app.path, &check)
+    wait_for(|| progress(&app.path), &check, PATIENCE)
 }
 
 /// Opens a website in the user's browser.
@@ -109,7 +112,7 @@ pub(crate) fn visit(
 ) -> Result<(), ActuationError> {
     launch(address.as_str().as_ref(), &check)?;
     match browser() {
-        Some(browser) => wait_for(&browser.path, &check),
+        Some(browser) => wait_for(|| progress(&browser.path), &check, PATIENCE),
         None => Ok(()),
     }
 }
@@ -142,21 +145,45 @@ fn launch(
     }
 }
 
-/// Waits until the application at `path` is in front, so that what follows reaches it.
+/// Waits until an application is in front. Fails if it is not after `patience`, because what
+/// follows would reach another one.
 fn wait_for(
-    path: &Path,
+    progress: impl Fn() -> Progress,
     check: &impl Fn() -> Result<(), ActuationError>,
+    patience: Duration,
 ) -> Result<(), ActuationError> {
-    let deadline = Instant::now() + PATIENCE;
-    while !is_ready(path) && Instant::now() < deadline {
+    let mut deadline = Instant::now() + patience;
+    let mut is_in_front = false;
+    loop {
         check()?;
+        let progress = progress();
+        if progress != Progress::Behind && !is_in_front {
+            is_in_front = true;
+            deadline = Instant::now() + WINDOW_PATIENCE;
+        }
+        if progress == Progress::Ready {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return if is_in_front { Ok(()) } else { Err(ActuationError::Behind) };
+        }
         thread::sleep(POLL);
     }
-    check()
+}
+
+/// How far an application is that was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "nothing can tell"))]
+enum Progress {
+    /// Something else is in front.
+    Behind,
+    /// It is in front, without a window.
+    InFront,
+    Ready,
 }
 
 #[cfg(target_os = "macos")]
-use macos::{browser, installed, is_own, is_ready};
+use macos::{browser, installed, is_own, progress};
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -165,7 +192,7 @@ mod macos {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{NSBundle, NSFileManager, NSString, NSURL};
 
-    use super::App;
+    use super::{App, Progress};
     use crate::accessibility;
 
     /// Where applications are installed. Nothing in Downloads counts, for example.
@@ -223,16 +250,22 @@ mod macos {
             .is_some_and(|identifier| identifier.to_string().starts_with(OWN))
     }
 
-    /// Returns whether the application is in front and shows a window.
-    pub(super) fn is_ready(path: &Path) -> bool {
+    pub(super) fn progress(path: &Path) -> Progress {
         let Some(front) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
-            return false;
+            return Progress::Behind;
         };
-        let Some(bundle) = front.bundleURL().and_then(|url| url.path()) else { return false };
+        let Some(bundle) = front.bundleURL().and_then(|url| url.path()) else {
+            return Progress::Behind;
+        };
         let bundle = PathBuf::from(bundle.to_string());
         // Safari has two places.
-        let is_it = bundle == path || bundle.file_name() == path.file_name();
-        is_it && accessibility::has_window(front.processIdentifier())
+        if bundle != path && bundle.file_name() != path.file_name() {
+            Progress::Behind
+        } else if accessibility::has_window(front.processIdentifier()) {
+            Progress::Ready
+        } else {
+            Progress::InFront
+        }
     }
 }
 
@@ -247,18 +280,29 @@ fn browser() -> Option<App> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn is_own(_path: &Path) -> bool {
+fn is_own(_path: &std::path::Path) -> bool {
     false
 }
 
 #[cfg(not(target_os = "macos"))]
-fn is_ready(_path: &Path) -> bool {
-    true
+fn progress(_path: &std::path::Path) -> Progress {
+    Progress::Ready
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_application_that_stays_behind_is_not_open() {
+        let fine = || Ok(());
+        let wait = |progress| wait_for(|| progress, &fine, Duration::from_millis(30));
+        assert!(matches!(wait(Progress::Behind), Err(ActuationError::Behind)));
+        assert!(wait(Progress::Ready).is_ok());
+        let stopped = || Err(ActuationError::Cancelled);
+        let outcome = wait_for(|| Progress::Behind, &stopped, PATIENCE);
+        assert!(matches!(outcome, Err(ActuationError::Cancelled)));
+    }
 
     fn apps(names: &[&str]) -> Vec<App> {
         let app = |name: &&str| App { name: (*name).to_owned(), path: format!("/{name}").into() };
@@ -312,6 +356,7 @@ mod tests {
             assert!(app.path.is_absolute() && app.path.exists(), "{app:?}");
             assert!(!app.target().own);
         }
-        assert!(find("browser").is_ok());
+        assert!(find("my browser").is_ok());
+        assert!(find("Nonsense browser").is_err(), "not just any");
     }
 }

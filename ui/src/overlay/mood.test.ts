@@ -7,7 +7,14 @@ const play = (changes: Change[], from: Overlay = initial) => changes.reduce(redu
 const asking: Change = {
   type: "action",
   id: 1,
-  action: { type: "click", at: { x: 0.9, y: 0.4 }, button: "left", double: false, name: null },
+  action: {
+    type: "click",
+    at: { x: 0.9, y: 0.4 },
+    button: "left",
+    double: false,
+    name: null,
+    into: false,
+  },
   summary: "Click “Delete”",
   status: { type: "awaiting_approval", reason: "risky_target" },
 };

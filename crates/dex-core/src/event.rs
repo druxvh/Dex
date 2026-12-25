@@ -234,6 +234,14 @@ pub enum ClientMessage {
         /// What became of it.
         status: ActionStatus,
     },
+    /// The desktop has stopped, as [`AgentMessage::Stop`] asked. What the user said after that may
+    /// have the old stamp, and needs this one.
+    Stopped {
+        /// Stamp for everything after the stop.
+        generation: Generation,
+        /// What to do instead.
+        then: Option<String>,
+    },
     /// The user hit the kill switch. Abandon the current turn.
     Cancel,
 }
@@ -271,8 +279,10 @@ pub enum AgentMessage {
     },
     /// The user said to stop. The agent has dropped everything, and so must the desktop.
     Stop {
-        /// What they want instead. Comes back as [`ClientMessage::Text`], with a new stamp.
+        /// What they want instead. Comes back with a new stamp, in [`ClientMessage::Stopped`].
         then: Option<String>,
+        /// Stamp of the request to stop.
+        generation: Generation,
     },
     /// The model's server asked for a pause, and the agent goes on after it.
     Waiting {

@@ -196,9 +196,19 @@ pub(crate) fn to_actions(name: &str, input: Value, view: &View) -> Result<Vec<Ac
             serde_json::from_value(input).map_err(|error| invalid(&error))?;
         let click =
             control.map(|number| click_on(number, MouseButton::Left, false, view)).transpose()?;
+        let click = click.map(|click| match click {
+            Action::Click { at, button, double, name, .. } => {
+                Action::Click { at, button, double, name, into: true }
+            }
+            other => other,
+        });
         let select = replace
             .then_some(Action::Hotkey { modifiers: vec![Modifier::Primary], key: Key::Char('a') });
-        let text = (!text.is_empty()).then_some(Action::Type { text });
+        let text = if text.is_empty() {
+            replace.then_some(Action::Hotkey { modifiers: Vec::new(), key: Key::Backspace })
+        } else {
+            Some(Action::Type { text })
+        };
         let enter = enter.then_some(Action::Hotkey { modifiers: Vec::new(), key: Key::Enter });
         return Ok([click, select, text, enter].into_iter().flatten().collect());
     }
@@ -221,7 +231,7 @@ fn click_on(number: u32, button: MouseButton, double: bool, view: &View) -> Resu
         });
     };
     let name = Some(control.label.clone()).filter(|name| !name.is_empty());
-    Ok(Action::Click { at: control.center, button, double, name })
+    Ok(Action::Click { at: control.center, button, double, name, into: false })
 }
 
 fn to_action(name: &str, input: Value, view: &View) -> Result<Action, String> {
@@ -256,7 +266,7 @@ fn to_action(name: &str, input: Value, view: &View) -> Result<Action, String> {
         "clear_highlights" => Ok(Action::ClearOverlay),
         "click" => {
             let Click { x, y, button, double } = parse(input)?;
-            Ok(Action::Click { at: point(x, y)?, button, double, name: None })
+            Ok(Action::Click { at: point(x, y)?, button, double, name: None, into: false })
         }
         "click_control" => {
             let ClickControl { control, button, double } = parse(input)?;
@@ -305,7 +315,7 @@ mod tests {
         let at = Point::new(0.25, 0.5).unwrap();
         assert_eq!(
             action,
-            Action::Click { at, button: MouseButton::Left, double: false, name: None }
+            Action::Click { at, button: MouseButton::Left, double: false, name: None, into: false }
         );
     }
 
@@ -314,7 +324,8 @@ mod tests {
         let click = |number| to_action("click_control", json!({"control": number}), &view());
         let at = Point::new(0.25, 0.5).unwrap();
         let name = Some("Save".to_owned());
-        let expected = Action::Click { at, button: MouseButton::Left, double: false, name };
+        let expected =
+            Action::Click { at, button: MouseButton::Left, double: false, name, into: false };
         assert_eq!(click(1), Ok(expected));
         assert!(matches!(click(2), Ok(Action::Click { name: None, .. })), "nothing to check");
         for number in [0, 3] {
@@ -332,7 +343,7 @@ mod tests {
         assert!(matches!(
             &actions[..],
             [
-                Action::Click { .. },
+                Action::Click { into: true, .. },
                 Action::Hotkey { key: Key::Char('a'), .. },
                 Action::Type { text },
                 Action::Hotkey { key: Key::Enter, .. },
@@ -340,6 +351,15 @@ mod tests {
         ));
         let plain = to_actions("type_text", json!({"text": "a"}), &view()).unwrap();
         assert_eq!(plain, [Action::Type { text: "a".into() }]);
+        // Nothing to type means that the field is to be empty.
+        let clear = to_actions("type_text", json!({"text": "", "replace": true}), &view()).unwrap();
+        assert!(matches!(
+            clear[..],
+            [
+                Action::Hotkey { key: Key::Char('a'), .. },
+                Action::Hotkey { key: Key::Backspace, .. }
+            ]
+        ));
         let lost = to_actions("type_text", json!({"text": "a", "control": 9}), &view());
         assert!(lost.is_err(), "it must not land somewhere else");
     }

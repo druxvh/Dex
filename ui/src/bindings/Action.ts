@@ -34,7 +34,12 @@ double: boolean,
  * Name of what should be there. Dex does not click on anything else. It comes from the
  * agent, so it says nothing about what is allowed.
  */
-name: string | null, } | { "type": "open_app", 
+name: string | null, 
+/**
+ * It is a field to type into. The click only counts once the cursor is in it, because
+ * otherwise the text would go where the cursor was before.
+ */
+into: boolean, } | { "type": "open_app", 
 /**
  * What the user calls it.
  */

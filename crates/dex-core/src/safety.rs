@@ -374,6 +374,7 @@ mod tests {
             button: MouseButton::Left,
             double: false,
             name: None,
+            into: false,
         }
     }
 
@@ -475,7 +476,8 @@ mod tests {
     #[test]
     fn double_clicks_ask_unless_they_select_a_word() {
         let at = Point::new(0.5, 0.5).unwrap();
-        let twice = Action::Click { at, button: MouseButton::Left, double: true, name: None };
+        let twice =
+            Action::Click { at, button: MouseButton::Left, double: true, name: None, into: false };
         assert_eq!(
             guarded(&twice, Some(&named("setup.command"))),
             Verdict::Confirm(Reason::DoubleClick)
@@ -559,7 +561,8 @@ mod tests {
             evaluate(action, target, ControlMode::FullControl)
         };
         let at = Point::new(0.5, 0.5).unwrap();
-        let twice = Action::Click { at, button: MouseButton::Left, double: true, name: None };
+        let twice =
+            Action::Click { at, button: MouseButton::Left, double: true, name: None, into: false };
         let search = Action::Hotkey { modifiers: vec![Modifier::Primary], key: Key::Space };
         let enter = Action::Hotkey { modifiers: vec![], key: Key::Enter };
         for action in [click(), twice, typing("ls\n"), search, enter] {

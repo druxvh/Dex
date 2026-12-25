@@ -130,20 +130,24 @@ impl Shared {
     /// The kill switch: callable from any thread, never waits.
     fn stop_now(&self) {
         // Even if the message never arrives, the agent's actions are already stale.
-        self.stop_and_tell(|_| Some(ClientMessage::Cancel));
+        self.kill.trigger();
+        self.fall_silent(ClientMessage::Cancel);
     }
 
     /// Stops because the user said so. The agent knows, and gets back what to do instead.
-    fn stop_for(&self, then: Option<String>) {
-        self.stop_and_tell(|generation| then.map(|text| ClientMessage::Text { text, generation }));
+    ///
+    /// Does nothing if everything since `asked` was stopped already, because then nothing may
+    /// start again either.
+    fn stop_for(&self, then: Option<String>, asked: Generation) {
+        if let Some(generation) = self.kill.renew(asked) {
+            self.fall_silent(ClientMessage::Stopped { generation, then });
+        }
     }
 
-    fn stop_and_tell(&self, message: impl FnOnce(Generation) -> Option<ClientMessage>) {
-        let generation = self.kill.trigger();
+    fn fall_silent(&self, message: ClientMessage) {
         self.hush();
         let Some(session) = self.session() else { return };
         self.bus.publish(Event::Killed);
-        let Some(message) = message(generation) else { return };
         session.runtime.spawn(async move {
             let _ = session.uplink.send(Uplink::Message(message)).await;
         });

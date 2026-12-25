@@ -123,7 +123,14 @@ const scenes: Record<string, () => void | Promise<void>> = {
     send({
       type: "action",
       id: 2,
-      action: { type: "click", at: { x: 0.7, y: 0.6 }, button: "left", double: false, name: null },
+      action: {
+        type: "click",
+        at: { x: 0.7, y: 0.6 },
+        button: "left",
+        double: false,
+        name: null,
+        into: false,
+      },
       summary: "Click “Move to Trash”",
       status: { type: "awaiting_approval", reason: "risky_target" },
     }),
