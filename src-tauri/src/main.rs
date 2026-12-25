@@ -145,10 +145,10 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
             warn!(%error, keys, "could not register a shortcut");
         }
     }
-    if speed::is_wanted() {
+    if let Some(count) = speed::wanted() {
         let app = app.clone();
         spawn(async move {
-            if let Err(error) = speed::run(app).await {
+            if let Err(error) = speed::run(app, count).await {
                 error!(%error, "the speed test failed");
             }
         });

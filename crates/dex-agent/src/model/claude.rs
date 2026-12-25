@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anthropic::types::messages::{
     Base64ImageSourceMediaType, CacheControl, ContentBlock, ContentBlockParam, EffortLevel,
     ImageBlockParam, MessageCreateParams, MessageParam, OutputConfig, StopReason, Tool,
-    ToolInputSchema, ToolResultBlockParam,
+    ToolInputSchema, ToolResultBlockParam, Usage,
 };
 use anthropic::types::models::ModelListParams;
 use anthropic::{ApiErrorKind, CallError, Client};
@@ -119,6 +119,7 @@ impl Turn {
             }
         }
         let mut reply = stream.final_message().await.map_err(interrupted)?;
+        let _ = reports.send(Report::Used(total(&reply.usage))).await;
 
         match &reply.stop_reason {
             Some(StopReason::ToolUse | StopReason::EndTurn) => {}
@@ -179,6 +180,13 @@ fn show(seen: &Observation) -> Vec<ContentBlockParam> {
     }
     content.push(ContentBlockParam::text(seen.describe(Units::Pixels)));
     content
+}
+
+/// Returns all tokens of a step. What came from the cache is listed on its own.
+fn total(usage: &Usage) -> Option<u32> {
+    let cached = [usage.cache_creation_input_tokens, usage.cache_read_input_tokens];
+    let cached: i64 = cached.into_iter().flatten().sum();
+    u32::try_from(usage.input_tokens + usage.output_tokens + cached).ok()
 }
 
 /// Returns whether the server did not accept something in the request.
@@ -277,6 +285,7 @@ mod tests {
             let calls = claude.begin(&[], "hi", &Observation::default()).step(&say).await;
             assert_eq!(calls.unwrap(), []);
             assert_eq!(said.recv().await, Some(Report::Text("Hi.".into())));
+            assert_eq!(said.recv().await, Some(Report::Used(Some(3))), "one in, two out");
         }
     }
 }

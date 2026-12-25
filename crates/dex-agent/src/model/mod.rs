@@ -185,6 +185,8 @@ pub enum Report {
         /// Length of the pause.
         pause: Duration,
     },
+    /// The tokens of this step, there and back, or `None` if the server does not say.
+    Used(Option<u32>),
 }
 
 /// Something the model wants to do.

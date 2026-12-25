@@ -106,7 +106,9 @@ Most of the time between a request and the first click is the model's. What Dex 
 - **The Mac's voice is started ahead** and waits for a text, and Dex plays what it says while the
   rest is still being rendered. So the first word comes about half a second after its sentence
   instead of two. When Dex hears its name, it also makes macOS load the voice again.
-- `open -a Dex --args --speed-test` gives Dex ten everyday tasks and opens a table with the times.
+- `open -a Dex --args --speed-test` gives Dex twelve everyday tasks and opens a table with the times
+  and the tokens. With `--speed-test=3` it stops after the third. A request that Dex does itself says
+  0 tokens, and `?` means that the model's server does not count them.
 - When a provider makes Dex wait, for example on a free plan, the notch says so.
 
 The log has the milliseconds of each step. [LIVE.md](LIVE.md) is the plan for what is left.

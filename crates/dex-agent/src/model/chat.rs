@@ -125,9 +125,13 @@ impl Chat {
         reports: &mpsc::Sender<Report>,
     ) -> Result<reqwest::Response, ServiceError> {
         let mut left = MAX_WAIT;
-        let mut effort = self.effort.filter(|_| !self.plain.load(Ordering::Relaxed));
-        if let Some(effort) = effort {
-            request["reasoning_effort"] = effort.into();
+        // Not every server knows these. It is asked again without them if it refuses.
+        let mut has_extras = !self.plain.load(Ordering::Relaxed);
+        if has_extras {
+            request["stream_options"] = json!({"include_usage": true});
+            if let Some(effort) = self.effort {
+                request["reasoning_effort"] = effort.into();
+            }
         }
         loop {
             let post = self.http.post(format!("{}/chat/completions", self.base_url)).json(&request);
@@ -144,14 +148,15 @@ impl Chat {
                     tokio::time::sleep(wait).await;
                 }
                 // Not every model can be told how much to think, and no list of them stays right.
-                Err(ServiceError::Invalid { .. }) if effort.is_some() => {
-                    effort = None;
+                Err(ServiceError::Invalid { .. }) if has_extras => {
+                    has_extras = false;
                     if let Some(request) = request.as_object_mut() {
                         request.remove("reasoning_effort");
+                        request.remove("stream_options");
                     }
                 }
                 result => {
-                    if result.is_ok() && effort.is_none() {
+                    if result.is_ok() && !has_extras {
                         self.plain.store(true, Ordering::Relaxed);
                     }
                     return result;
@@ -229,6 +234,7 @@ impl Turn {
                 return Err(ServiceError::Unreachable { service, detail });
             }
         }
+        let _ = reports.send(Report::Used(reply.tokens)).await;
         match reply.finish_reason.as_deref() {
             Some("stop" | "tool_calls" | "function_call") => {}
             Some("length") => {
@@ -309,6 +315,8 @@ struct Reply {
     text: String,
     calls: Vec<PartialCall>,
     finish_reason: Option<String>,
+    /// What the server counted so far. The last number is for the whole step.
+    tokens: Option<u32>,
 }
 
 #[derive(Default)]
@@ -323,6 +331,10 @@ struct PartialCall {
 impl Reply {
     /// Adds an event and returns the text it contained.
     fn push(&mut self, event: &Value) -> Option<String> {
+        // The last event has only this and no choices.
+        if let Some(tokens) = event.pointer("/usage/total_tokens").and_then(Value::as_u64) {
+            self.tokens = u32::try_from(tokens).ok();
+        }
         let choice = event.pointer("/choices/0")?;
         if let Some(reason) = choice["finish_reason"].as_str() {
             self.finish_reason = Some(reason.to_owned());
@@ -499,6 +511,24 @@ mod tests {
             panic!("{calls:?}")
         };
         assert_eq!(*at, dex_core::geometry::Point::new(0.5, 0.25).unwrap());
+    }
+
+    #[tokio::test]
+    async fn says_what_a_step_cost_or_that_it_does_not_know() {
+        let hi = json!({"choices": [{"delta": {"content": "Hi."}, "finish_reason": "stop"}]});
+        let usage = json!({"choices": [], "usage": {"prompt_tokens": 900, "total_tokens": 925}});
+        for (events, cost) in [(vec![hi.clone(), usage], Some(925)), (vec![hi], None)] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(body_partial_json(json!({"stream_options": {"include_usage": true}})))
+                .respond_with(stream(&events))
+                .mount(&server)
+                .await;
+            let (say, mut said) = mpsc::channel(8);
+            model(&server).begin(&[], "hi", &seen()).step(&say).await.unwrap();
+            assert_eq!(said.recv().await, Some(Report::Text("Hi.".into())));
+            assert_eq!(said.recv().await, Some(Report::Used(cost)));
+        }
     }
 
     #[tokio::test]

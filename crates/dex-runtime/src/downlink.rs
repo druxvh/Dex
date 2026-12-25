@@ -99,6 +99,9 @@ impl Downlink {
                         Some(AgentMessage::Stop { then, generation }) => {
                             self.shared.stop_for(then, generation);
                         }
+                        Some(AgentMessage::Used { tokens }) => {
+                            self.shared.bus.publish(Event::Used { tokens });
+                        }
                         Some(AgentMessage::Waiting { service, seconds }) => {
                             self.shared.bus.publish(Event::Waiting { service, seconds });
                         }

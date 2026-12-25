@@ -644,6 +644,11 @@ impl Turn {
                         let _ = self.messages.send(waiting).await;
                         continue;
                     }
+                    Report::Used(tokens) => {
+                        info!(tokens, "the model counted");
+                        let _ = self.messages.send(AgentMessage::Used { tokens }).await;
+                        continue;
+                    }
                 };
                 if !started {
                     show(&self.messages, AgentState::Speaking).await;

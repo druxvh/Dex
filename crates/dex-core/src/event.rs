@@ -149,6 +149,11 @@ pub enum Event {
         /// Length of the pause.
         seconds: u32,
     },
+    /// The model has answered once.
+    Used {
+        /// What that cost, there and back, or `None` if its server does not say.
+        tokens: Option<u32>,
+    },
     /// What the user has said so far. The next one replaces it.
     Hearing {
         /// The words up to now.
@@ -332,6 +337,11 @@ pub enum AgentMessage {
         service: String,
         /// Length of the pause.
         seconds: u32,
+    },
+    /// The model has answered once.
+    Used {
+        /// See [`Event::Used`].
+        tokens: Option<u32>,
     },
     /// The agent could not continue.
     Problem {

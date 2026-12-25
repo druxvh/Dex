@@ -133,6 +133,7 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
       );
     case "appearance":
     case "display":
+    case "used":
       return overlay; // not something that happened to Dex
     case "problem":
       return { ...overlay, problem: change.message, doing: null };

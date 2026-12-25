@@ -1,7 +1,8 @@
 //! Measures how long Dex takes for everyday tasks, on this computer and with the chosen model.
 //!
-//! `open -a Dex --args --speed-test` works on ten of them, one after the other. It is Dex as
+//! `open -a Dex --args --speed-test` works on a dozen of them, one after the other. It is Dex as
 //! always, with the same settings and the same safety gate, so whoever starts it sees it work.
+//! With `--speed-test=3` it only does the first three.
 //! The tasks change nothing of the user's.
 
 use std::fmt::Write as _;
@@ -21,8 +22,9 @@ use crate::Dex;
 const FLAG: &str = "--speed-test";
 const FILE: &str = "speed-test.txt";
 
-const TASKS: [&str; 10] = [
-    "Open the Calculator",
+const TASKS: [&str; 12] = [
+    "Open Safari",
+    "Open Safari, Notes and Calculator",
     "Work out 47 times 19 with the Calculator",
     "What does the Calculator show now?",
     "Open TextEdit and make a new document",
@@ -32,6 +34,7 @@ const TASKS: [&str; 10] = [
     "Search YouTube for lofi music",
     "Open System Settings and show the Displays page",
     "Open the Calculator, and then go back to System Settings",
+    "Open the Calculator",
 ];
 
 /// Time for the first picture of the screen.
@@ -41,13 +44,20 @@ const PAUSE: Duration = Duration::from_secs(6);
 /// Longest time for a task.
 const LIMIT: Duration = Duration::from_secs(120);
 
-/// Returns whether Dex was started for this.
-pub(crate) fn is_wanted() -> bool {
-    std::env::args().any(|argument| argument == FLAG)
+/// Returns with how many tasks Dex was started for this, if it was.
+pub(crate) fn wanted() -> Option<usize> {
+    std::env::args().find_map(|argument| count(&argument))
 }
 
-/// Works on every task, writes down the times and shows them.
-pub(crate) async fn run(app: AppHandle) -> anyhow::Result<()> {
+fn count(argument: &str) -> Option<usize> {
+    match argument.strip_prefix(FLAG)? {
+        "" => Some(TASKS.len()),
+        number => number.strip_prefix('=')?.parse().ok(),
+    }
+}
+
+/// Works on the first `count` tasks, writes down the times and shows them.
+pub(crate) async fn run(app: AppHandle, count: usize) -> anyhow::Result<()> {
     crate::start(&app).await;
     let engine = &app.state::<Dex>().engine;
     if !engine.is_wanted() {
@@ -56,7 +66,7 @@ pub(crate) async fn run(app: AppHandle) -> anyhow::Result<()> {
     sleep(WARM_UP).await;
     let mut events = engine.bus().subscribe();
     let mut results = Vec::new();
-    for task in TASKS {
+    for task in TASKS.into_iter().take(count) {
         results.push((task, measure(engine, task, &mut events).await));
         sleep(PAUSE).await;
     }
@@ -108,6 +118,8 @@ struct Stopwatch {
     last: Duration,
     actions: usize,
     failed: usize,
+    /// What the model cost, or `None` if its server does not say. Nothing if it was not asked.
+    tokens: Option<u32>,
     has_begun: bool,
     is_done: bool,
     /// It was stopped, or something went wrong.
@@ -123,6 +135,7 @@ impl Stopwatch {
             last: Duration::ZERO,
             actions: 0,
             failed: 0,
+            tokens: Some(0),
             has_begun: false,
             is_done: false,
             is_broken: false,
@@ -143,6 +156,11 @@ impl Stopwatch {
             }
             Event::Waiting { seconds, .. } => {
                 self.waited += Duration::from_secs(u64::from(*seconds));
+                false
+            }
+            Event::Used { tokens } => {
+                let sum = |before: u32| tokens.map(|tokens| before.saturating_add(tokens));
+                self.tokens = self.tokens.and_then(sum);
                 false
             }
             Event::Problem { .. } | Event::Killed => {
@@ -174,14 +192,15 @@ impl Stopwatch {
 
 /// Writes a table for people.
 fn report(title: &str, results: &[(&str, Stopwatch)]) -> String {
-    let mut text = format!("{title}\n\nReacts     Done  Actions  Failed  Task\n");
+    let mut text = format!("{title}\n\nReacts     Done  Actions  Failed  Tokens  Task\n");
     let seconds = |time: Duration| format!("{:.1} s", time.as_secs_f32());
     for (task, watch) in results {
         let first = watch.first.map_or_else(|| "-".to_owned(), seconds);
         let done = if watch.is_good() { seconds(watch.last) } else { "stopped".to_owned() };
         let (actions, failed) = (watch.actions, watch.failed);
+        let tokens = watch.tokens.map_or_else(|| "?".to_owned(), |tokens| tokens.to_string());
         // Writing to a string cannot fail.
-        let _ = writeln!(text, "{first:>6} {done:>8} {actions:>8} {failed:>7}  {task}");
+        let _ = writeln!(text, "{first:>6} {done:>8} {actions:>8} {failed:>7} {tokens:>7}  {task}");
     }
     let good = || results.iter().map(|(_, watch)| watch).filter(|watch| watch.is_good());
     let total: Duration = good().map(|watch| watch.last).sum();
@@ -236,6 +255,15 @@ mod tests {
     }
 
     #[test]
+    fn can_be_asked_for_the_first_tasks_only() {
+        assert_eq!(count("--speed-test"), Some(TASKS.len()));
+        assert_eq!(count("--speed-test=3"), Some(3));
+        for other in ["--speed-test=all", "--speed-tests", "speed-test"] {
+            assert_eq!(count(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn a_task_lasts_from_the_request_to_the_last_thing_dex_does() {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
@@ -245,6 +273,9 @@ mod tests {
         assert!(!watch.see(&state(AgentState::Thinking), at(0)));
         let waiting = Event::Waiting { service: "Gemini".into(), seconds: 10 };
         assert!(!watch.see(&waiting, at(1)));
+        for tokens in [Some(900), Some(100)] {
+            assert!(!watch.see(&Event::Used { tokens }, at(11)), "a cost is no reaction");
+        }
         assert!(!watch.see(&action(ActionStatus::Running), at(12)));
         assert!(!watch.see(&action(ActionStatus::Done), at(13)));
         let failed = ActionStatus::Failed { message: "gone".into() };
@@ -258,9 +289,11 @@ mod tests {
 
         let mut stopped = watch.clone();
         stopped.see(&Event::Killed, at(16));
+        stopped.see(&Event::Used { tokens: None }, at(16));
+        stopped.see(&Event::Used { tokens: Some(5) }, at(16));
         let text = report("Dex", &[("one", watch), ("two", stopped)]);
-        assert!(text.contains("\n 2.0 s    5.0 s        1       1  one\n"), "{text}");
-        assert!(text.contains("\n 2.0 s  stopped        1       1  two\n"), "{text}");
+        assert!(text.contains("\n 2.0 s    5.0 s        1       1    1000  one\n"), "{text}");
+        assert!(text.contains("\n 2.0 s  stopped        1       1       ?  two\n"), "{text}");
         assert!(text.contains("1 of 2 tasks") && text.contains("20.0 s in which"), "{text}");
     }
 }
