@@ -38,6 +38,11 @@ const REACTION: Duration = Duration::from_millis(700);
 const CALM: Duration = Duration::from_millis(180);
 /// How long to let an animation finish once the screen has reacted.
 const SETTLE: Duration = Duration::from_millis(500);
+/// The same for something that has just been opened: it is empty for a while before it is
+/// complete.
+const OPENING: (Duration, Duration) = (Duration::from_millis(600), Duration::from_millis(3_000));
+/// Pause between the parts of one step, such as the click on a field and the text for it.
+const WITHIN: Duration = Duration::from_millis(80);
 /// How long to wait for the first picture after a rest.
 const WAKING: Duration = Duration::from_millis(1_000);
 /// How long to wait for the list of controls that belongs to a new screen.
@@ -396,10 +401,10 @@ impl Turn {
             }
             show(&self.messages, AgentState::Thinking).await;
             let from = Instant::now();
-            let (results, touched) = self.act(calls).await;
+            let (results, last) = self.act(calls).await;
             // Pointing changes nothing the model needs to look at again.
-            let seen = if touched {
-                self.settle().await;
+            let seen = if let Some(last) = last {
+                self.settle(last).await;
                 Some(self.observe())
             } else {
                 None
@@ -479,31 +484,53 @@ impl Turn {
         tokio::join!(captions, voice).1
     }
 
-    /// Runs tool calls one after another. Also returns whether any of them may have
-    /// changed what is on the screen.
-    async fn act(&mut self, calls: Vec<ToolCall>) -> (Vec<ToolResult>, bool) {
+    /// Runs tool calls one after another. Also returns what the last of them did to the screen,
+    /// if any may have changed it.
+    async fn act(&mut self, calls: Vec<ToolCall>) -> (Vec<ToolResult>, Option<Effect>) {
         let mut outcomes = Vec::with_capacity(calls.len());
-        let mut touched = false;
+        let mut last = None;
         let mut stopped = false;
-        for ToolCall { id, action } in calls {
-            let (text, failed) = match action {
+        for ToolCall { id, actions } in calls {
+            let (text, failed) = match actions {
                 // Later steps assume the earlier ones worked.
                 _ if stopped => ("skipped because an earlier action did not happen".into(), true),
                 Err(problem) => (problem, true),
-                Ok(action) => {
-                    let is_input = !action.is_visual();
-                    if is_input && touched {
+                Ok(actions) => {
+                    if let Some(effect) = last
+                        && actions.iter().any(|action| !action.is_visual())
+                    {
                         // What the last one opened has to be there before this one uses it.
-                        self.settle().await;
+                        self.settle(effect).await;
                     }
-                    touched |= is_input;
-                    self.perform(action).await
+                    self.perform_all(actions, &mut last).await
                 }
             };
             stopped |= failed;
             outcomes.push(ToolResult { id, text, failed });
         }
-        (outcomes, touched)
+        (outcomes, last)
+    }
+
+    /// Carries out the parts of one tool call, until one of them fails.
+    async fn perform_all(
+        &mut self,
+        actions: Vec<Action>,
+        last: &mut Option<Effect>,
+    ) -> (String, bool) {
+        let mut outcome = ("nothing to do".to_owned(), false);
+        for (index, action) in actions.into_iter().enumerate() {
+            if index > 0 {
+                tokio::time::sleep(WITHIN).await;
+            }
+            if !action.is_visual() {
+                *last = Some(Effect::of(&action));
+            }
+            outcome = self.perform(action).await;
+            if outcome.1 {
+                break;
+            }
+        }
+        outcome
     }
 
     async fn perform(&mut self, action: Action) -> (String, bool) {
@@ -537,22 +564,44 @@ impl Turn {
 
     /// Waits until the screen has reacted to an action and come to rest, or clearly will not
     /// react.
-    async fn settle(&mut self) {
+    async fn settle(&mut self, effect: Effect) {
+        let (calm, limit) = match effect {
+            Effect::Changes => (CALM, SETTLE),
+            Effect::Opens => OPENING,
+        };
         self.screen.mark_unchanged();
         self.context.mark_unchanged();
         if !matches!(timeout(REACTION, self.screen.changed()).await, Ok(Ok(()))) {
             return;
         }
-        let deadline = Instant::now() + SETTLE;
+        let deadline = Instant::now() + limit;
         // A description from before the last change is of no use.
         self.context.mark_unchanged();
         while let Ok(Ok(())) =
-            timeout_at(deadline.min(Instant::now() + CALM), self.screen.changed()).await
+            timeout_at(deadline.min(Instant::now() + calm), self.screen.changed()).await
         {
             self.context.mark_unchanged();
         }
         // The old list would send clicks to where things were before.
         let _ = timeout(CONTEXT_LAG, self.context.changed()).await;
+    }
+}
+
+/// What an action does to the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// It may change something.
+    Changes,
+    /// It opens something that has to load first.
+    Opens,
+}
+
+impl Effect {
+    const fn of(action: &Action) -> Self {
+        match action {
+            Action::OpenApp { .. } | Action::OpenWebsite { .. } => Self::Opens,
+            _ => Self::Changes,
+        }
     }
 }
 
@@ -563,6 +612,7 @@ fn millis(from: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use dex_core::action::Key;
     use dex_transport::DesktopEnd;
 
     use super::*;
@@ -771,6 +821,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_parts_of_a_step_run_in_order_until_one_fails() {
+        let (mut turn, _screen, _context, mut desktop) = turn();
+        let (results, results_rx) = mpsc::channel(1);
+        turn.results = Arc::new(tokio::sync::Mutex::new(results_rx));
+        let key = |key| Action::Hotkey { modifiers: Vec::new(), key };
+        let call = |id: &str, actions| ToolCall { id: id.into(), actions: Ok(actions) };
+        let calls = vec![
+            call("a", vec![key(Key::Tab), key(Key::Home), key(Key::End)]),
+            call("b", vec![key(Key::Enter)]),
+        ];
+        let uplink = async {
+            let mut done = Vec::new();
+            while let Some(message) = desktop.messages.recv().await {
+                let AgentMessage::Act { id, action, .. } = message else { continue };
+                let Action::Hotkey { key, .. } = action else { panic!("{action:?}") };
+                let failed = ActionStatus::Failed { message: "no such key".into() };
+                let status = if key == Key::Home { failed } else { ActionStatus::Done };
+                done.push(key);
+                results.send((id, status)).await.unwrap();
+                if done.len() == 2 {
+                    break;
+                }
+            }
+            done
+        };
+        let ((outcomes, last), done) = tokio::join!(turn.act(calls), uplink);
+        assert_eq!(done, [Key::Tab, Key::Home], "neither the rest of the step nor the next one");
+        assert_eq!(outcomes[0].text, "no such key");
+        assert!(outcomes[1].text.starts_with("skipped") && outcomes.iter().all(|one| one.failed));
+        assert_eq!(last, Some(Effect::Changes));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn waits_for_a_picture_only_after_a_rest() {
         let (mut turn, screen, context, _desktop) = turn();
         let from = Instant::now();
@@ -829,7 +912,7 @@ mod tests {
                 context.send_replace(DesktopContext { app, ..DesktopContext::default() });
             },
             async {
-                turn.settle().await;
+                turn.settle(Effect::Changes).await;
                 from.elapsed()
             }
         );
@@ -841,7 +924,7 @@ mod tests {
     async fn does_not_wait_for_a_screen_that_never_rests_or_never_reacts() {
         let (mut turn, screen, _context, _desktop) = turn();
         let from = Instant::now();
-        turn.settle().await;
+        turn.settle(Effect::Changes).await;
         assert_eq!(from.elapsed(), REACTION);
 
         let film = tokio::spawn(async move {
@@ -851,7 +934,7 @@ mod tests {
             }
         });
         let from = Instant::now();
-        turn.settle().await;
+        turn.settle(Effect::Changes).await;
         film.abort();
         assert!(from.elapsed() <= Duration::from_millis(50) + SETTLE + CONTEXT_LAG);
     }

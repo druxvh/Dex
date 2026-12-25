@@ -123,7 +123,7 @@ const scenes: Record<string, () => void | Promise<void>> = {
     send({
       type: "action",
       id: 2,
-      action: { type: "click", at: { x: 0.7, y: 0.6 }, button: "left", double: false },
+      action: { type: "click", at: { x: 0.7, y: 0.6 }, button: "left", double: false, name: null },
       summary: "Click “Move to Trash”",
       status: { type: "awaiting_approval", reason: "risky_target" },
     }),
@@ -167,6 +167,14 @@ const scenes: Record<string, () => void | Promise<void>> = {
       action: { type: "type", text: "git push --force origin main\n" },
       summary: "Type 29 characters into “Terminal”",
       status: { type: "awaiting_approval", reason: "submits_text" },
+    }),
+  website: () =>
+    send({
+      type: "action",
+      id: 4,
+      action: { type: "open_website", address: "https://www.google.com/search?q=lofi%20beats" },
+      summary: "Open google.com",
+      status: { type: "awaiting_approval", reason: "opens_website" },
     }),
   problem: () =>
     send({ type: "problem", message: "OpenAI rejected the API key. Check it in Settings" }),

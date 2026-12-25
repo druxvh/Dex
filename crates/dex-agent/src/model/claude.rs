@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use super::{
     Exchange, INSTRUCTIONS, MAX_OUTPUT_TOKENS, Observation, Report, ToolCall, ToolResult, Units,
 };
+use crate::tools::View;
 use crate::{ServiceError, tools};
 
 const SERVICE: &str = "Anthropic";
@@ -78,7 +79,7 @@ impl Claude {
             client: self.client.clone(),
             params,
             plain: Arc::clone(&self.plain),
-            frame: seen.size(Units::Pixels),
+            view: seen.view(Units::Pixels),
         }
     }
 }
@@ -90,8 +91,8 @@ pub struct Turn {
     params: MessageCreateParams,
     /// See [`Claude::plain`].
     plain: Arc<AtomicBool>,
-    /// Size of the latest screenshot, which tool coordinates refer to.
-    frame: (u32, u32),
+    /// What the model saw last.
+    view: View,
 }
 
 impl Turn {
@@ -134,10 +135,10 @@ impl Turn {
             .tool_uses()
             .map(|call| ToolCall {
                 id: call.id.clone(),
-                action: call
+                actions: call
                     .parse_input::<serde_json::Value>()
                     .map_err(|error| error.to_string())
-                    .and_then(|input| tools::to_action(&call.name, input, self.frame)),
+                    .and_then(|input| tools::to_actions(&call.name, input, &self.view)),
             })
             .collect();
         // The API rejects empty text in a request.
@@ -160,7 +161,7 @@ impl Turn {
             })
             .collect();
         if let Some(seen) = seen {
-            self.frame = seen.size(Units::Pixels);
+            self.view = seen.view(Units::Pixels);
             content.extend(show(seen));
         }
         self.append(MessageParam::user(content));

@@ -14,7 +14,7 @@ const say = (speaker: "user" | "agent", delta: string, done = false): Change => 
 const click = (status: ActionRecord["status"]): Change => ({
   type: "action",
   id: 7,
-  action: { type: "click", at: { x: 0.5, y: 0.5 }, button: "left", double: false },
+  action: { type: "click", at: { x: 0.5, y: 0.5 }, button: "left", double: false, name: null },
   summary: "Click “Delete”",
   status,
 });

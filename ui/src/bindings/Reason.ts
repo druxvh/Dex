@@ -3,4 +3,4 @@
 /**
  * Why the gate stopped an action.
  */
-export type Reason = "guide_only" | "always_ask" | "password_field" | "own_window" | "risky_target" | "unknown_target" | "double_click" | "no_text_field" | "submits_text" | "long_text" | "unlisted_hotkey";
+export type Reason = "guide_only" | "always_ask" | "password_field" | "own_window" | "risky_target" | "unknown_target" | "double_click" | "no_text_field" | "submits_text" | "long_text" | "unlisted_hotkey" | "opens_website";

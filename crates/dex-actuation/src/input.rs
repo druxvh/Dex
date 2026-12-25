@@ -12,7 +12,7 @@ use dex_core::safety::{Target, is_unchanged};
 use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse, Settings};
 
 use crate::glide::{self, glide};
-use crate::{ActuationError, accessibility};
+use crate::{ActuationError, accessibility, apps};
 
 /// Time for an application to notice the pointer before the button goes down.
 const SETTLE: Duration = Duration::from_millis(40);
@@ -96,7 +96,7 @@ impl Hands {
         match action {
             // The overlay draws these.
             Action::Annotate { .. } | Action::ClearOverlay => Ok(()),
-            Action::Click { at, button, double } => {
+            Action::Click { at, button, double, .. } => {
                 let expected = self.move_to(*at, generation)?;
                 if let Some(last) = self.last_click {
                     thread::sleep(self.double_click.saturating_sub(last.elapsed()));
@@ -120,6 +120,14 @@ impl Hands {
                 }
                 Ok(())
             }
+            Action::OpenApp { name } => {
+                let app = apps::find(name)?;
+                if !is_unchanged(approved, Some(&app.target())) {
+                    return Err(ActuationError::Changed);
+                }
+                apps::open(&app, || self.check(generation))
+            }
+            Action::OpenWebsite { address } => apps::visit(address, || self.check(generation)),
             Action::Type { text } => self.type_text(text, approved, generation),
             Action::Hotkey { modifiers, key } => {
                 if !is_unchanged(approved, accessibility::focused().as_ref()) {

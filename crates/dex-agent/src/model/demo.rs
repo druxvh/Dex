@@ -31,12 +31,12 @@ impl Turn {
                 let area = Rect { x: from.x, y: from.y, width: size.x, height: size.y };
                 vec![ToolCall {
                     id: "demo".into(),
-                    action: Ok(Action::Annotate { area, label: Some("Right here".into()) }),
+                    actions: Ok(vec![Action::Annotate { area, label: Some("Right here".into()) }]),
                 }]
             }
             2 => {
                 speak(CLOSING, reports).await;
-                vec![ToolCall { id: "clear".into(), action: Ok(Action::ClearOverlay) }]
+                vec![ToolCall { id: "clear".into(), actions: Ok(vec![Action::ClearOverlay]) }]
             }
             _ => Vec::new(),
         }

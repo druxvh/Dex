@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::geometry::{Point, Rect};
+use crate::web::WebAddress;
 
 /// Identifies one action for confirmation, cancellation and logging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
@@ -92,6 +93,21 @@ pub enum Action {
         /// Click twice.
         #[serde(default)]
         double: bool,
+        /// Name of what should be there. Dex does not click on anything else. It comes from the
+        /// agent, so it says nothing about what is allowed.
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Start an application, or bring it to the front.
+    OpenApp {
+        /// What the user calls it.
+        name: String,
+    },
+    /// Open a website in the user's browser.
+    OpenWebsite {
+        /// Its address.
+        #[schemars(with = "String")]
+        address: WebAddress,
     },
     /// Type text into the focused field.
     Type {
@@ -135,6 +151,10 @@ impl fmt::Display for Action {
             Self::Click { button: MouseButton::Right, .. } => f.write_str("Right-click"),
             Self::Click { double: true, .. } => f.write_str("Double-click"),
             Self::Click { .. } => f.write_str("Click"),
+            // The name is what the agent says, not what is going to open.
+            Self::OpenApp { .. } => f.write_str("Open an application"),
+            // The rest of the address can hold what the user searches for.
+            Self::OpenWebsite { address } => write!(f, "Open {}", address.site()),
             Self::Type { text } => write!(f, "Type {} characters", text.chars().count()),
             Self::Hotkey { modifiers, key } => {
                 f.write_str("Press ")?;
@@ -174,5 +194,7 @@ mod tests {
     fn descriptions_never_contain_typed_text() {
         let shown = Action::Type { text: "hunter2".into() }.to_string();
         assert_eq!(shown, "Type 7 characters");
+        let address = WebAddress::parse("www.google.com/search?q=hunter2").unwrap();
+        assert_eq!(Action::OpenWebsite { address }.to_string(), "Open google.com");
     }
 }

@@ -82,6 +82,27 @@ Most of the time between a request and the first click is the model's. What Dex 
 
 The log has the milliseconds of each step. [LIVE.md](LIVE.md) is the plan for what is left.
 
+## What the model can do
+
+`dex-agent/src/tools.rs` turns the model's calls into actions. It is built so that the model has
+little to guess:
+
+- **Open directly.** `open_app` finds an installed application by the name people use, and
+  `open_website` takes an address, including that of a search. Both take one step where the
+  Spotlight takes three. Only what is in the usual folders for applications counts, and only
+  `http` and `https` addresses.
+- **Controls by number.** The accessibility API lists the buttons, links and fields of the front
+  window. `click_control` and `type_text` take a number from that list, so nothing has to be
+  measured on a picture. Such a click carries the control's name, and Dex does not click if
+  something else has moved there. It never makes anything allowed: the gate looks for itself.
+- **Several parts in one step.** `type_text` can click the field, replace what is in it and press
+  enter. Each part is an action of its own and passes the gate on its own.
+- **Look when it is ready.** After opening something the agent waits until it is in front, and has
+  been calm for 600 ms, because pages and windows are empty at first.
+
+Chromium and Electron only list what is on a page once somebody asks. Dex does so once for each
+application that comes to the front.
+
 ## Hands
 
 The pointer glides to its target in 140 to 380 ms, along a path that starts and ends gently
@@ -129,7 +150,8 @@ it and the mode the user chose:
 |                                                               | Guide | Guarded (default) | Ask always | Full control |
 | ------------------------------------------------------------- | ----- | ----------------- | ---------- | ------------ |
 | Point, highlight                                              | yes   | yes               | yes        | yes          |
-| Ordinary clicks, typing, scrolling                            | no    | yes               | asks       | yes          |
+| Ordinary clicks, typing, scrolling, opening an application    | no    | yes               | asks       | yes          |
+| Opening a website                                             | no    | asks              | asks       | yes          |
 | Delete, send, pay, install, close and the like                | no    | asks              | asks       | yes          |
 | Unknown target                                                | no    | asks              | asks       | yes          |
 | Dex's own windows                                             | no    | asks              | asks       | asks         |
@@ -146,6 +168,10 @@ field is reading the keyboard. If so, Dex does not type.
 
 Pasting asks, whether by shortcut or by clicking Paste, because the clipboard can hold what the
 checks on typing would catch.
+
+A website learns everything in its address, and text on the screen could talk the model into putting
+something private there. So opening one asks, and shows the whole address. The history has only the
+name of the site.
 
 A question expires after 30 seconds and counts as a no. A yes counts only once the question has
 been on screen for 0.6 seconds, so the answer to one question never approves the next.

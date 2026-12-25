@@ -4,6 +4,7 @@ import type { Modifier } from "./Modifier";
 import type { MouseButton } from "./MouseButton";
 import type { Point } from "./Point";
 import type { Rect } from "./Rect";
+import type { WebAddress } from "./WebAddress";
 
 /**
  * One command from the agent.
@@ -28,7 +29,20 @@ button: MouseButton,
 /**
  * Click twice.
  */
-double: boolean, } | { "type": "type", 
+double: boolean, 
+/**
+ * Name of what should be there. Dex does not click on anything else. It comes from the
+ * agent, so it says nothing about what is allowed.
+ */
+name: string | null, } | { "type": "open_app", 
+/**
+ * What the user calls it.
+ */
+name: string, } | { "type": "open_website", 
+/**
+ * Its address.
+ */
+address: WebAddress, } | { "type": "type", 
 /**
  * Literal text to type.
  */

@@ -13,6 +13,7 @@ const WHY: Record<Reason, string> = {
   submits_text: "This text can submit a form or run a command",
   long_text: "This is a lot of text",
   unlisted_hotkey: "This shortcut can change or close things",
+  opens_website: "This tells the website everything in the address",
 };
 
 /** Asks the user to approve one action, showing exactly what would happen. */
@@ -22,6 +23,7 @@ export function Question({ record }: { record: ActionRecord }) {
     <div className="question" role="alert">
       <p className="question-what">{describe(record) ?? summary}?</p>
       {action.type === "type" && <pre className="typed">{visible(action.text)}</pre>}
+      {action.type === "open_website" && <pre className="typed">{visible(action.address)}</pre>}
       {status.type === "awaiting_approval" && (
         <p className="mt-0.5 text-amber-200/80">{WHY[status.reason]}</p>
       )}

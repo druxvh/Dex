@@ -5,6 +5,7 @@
 //! that question through the accessibility API.
 
 mod accessibility;
+mod apps;
 mod glide;
 mod input;
 #[cfg(target_os = "macos")]
@@ -40,6 +41,16 @@ pub enum ActuationError {
     /// The pointer or the focus is on something else than what was approved.
     #[error("something else was there by then, so Dex did not go on. Look again")]
     Changed,
+    /// No application goes by the name.
+    #[error("no installed application is clearly called that{}", if similar.is_empty() {
+        String::new()
+    } else {
+        format!(". There is: {similar}")
+    })]
+    NoApp {
+        /// Names that come close.
+        similar: String,
+    },
     /// The operating system reported an error.
     #[error("the system refused the input: {0}")]
     Input(String),
@@ -104,20 +115,24 @@ impl Desktop {
         self.run(move |hands| hands.perform(&action, target.as_ref(), generation)).await?
     }
 
-    /// Returns the UI element `action` would affect, or `None` if that is unclear.
-    pub async fn target_of(&self, action: &Action) -> Option<Target> {
+    /// Returns the UI element or application `action` would affect, or `None` if that is unclear.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ActuationError::NoApp`] if there is no such application, and
+    /// [`ActuationError::Closed`] if the worker is gone.
+    pub async fn target_of(&self, action: &Action) -> Result<Option<Target>, ActuationError> {
         let action = action.clone();
         self.run(move |hands| match action {
             Action::Click { at, .. } => {
                 let (x, y) = hands.locate(at);
-                accessibility::element_at(x, y)
+                Ok(accessibility::element_at(x, y))
             }
-            Action::Type { .. } | Action::Hotkey { .. } => accessibility::focused(),
-            _ => None,
+            Action::Type { .. } | Action::Hotkey { .. } => Ok(accessibility::focused()),
+            Action::OpenApp { name } => Ok(Some(apps::find(&name)?.target())),
+            _ => Ok(None),
         })
-        .await
-        .ok()
-        .flatten()
+        .await?
     }
 
     /// Describes the frontmost application and its visible controls.

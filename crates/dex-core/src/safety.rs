@@ -64,6 +64,27 @@ impl Target {
         self.names.first().map(String::as_str)
     }
 
+    /// Returns whether it can be what the agent was told is there. Numbers may differ, because a
+    /// counter is part of many names. Something without a name can be anything.
+    #[must_use]
+    pub fn answers_to(&self, name: &str) -> bool {
+        fn words(name: &str) -> Vec<String> {
+            let parts = name.split(|c: char| !c.is_alphabetic()).filter(|part| !part.is_empty());
+            parts.map(str::to_lowercase).collect()
+        }
+        let expected = words(name);
+        let Some((last, others)) = expected.split_last() else {
+            // Only a number, like the keys of a calculator.
+            return self.names.is_empty() || self.names.iter().any(|own| own.trim() == name.trim());
+        };
+        self.names.is_empty()
+            || self.names.iter().map(|own| words(own)).any(|own| {
+                // The agent only gets the beginning of a long name, up to the middle of a word.
+                own.starts_with(others)
+                    && own.get(others.len()).is_some_and(|word| word.starts_with(last))
+            })
+    }
+
     fn is_still(&self, now: &Self) -> bool {
         let stayed = match (self.place.edges, now.place.edges) {
             (Some(before), Some(now)) => {
@@ -118,6 +139,8 @@ pub enum Reason {
     LongText,
     /// The key combination is not on the list of harmless ones.
     UnlistedHotkey,
+    /// A website learns its address, and that can carry whatever is on the screen.
+    OpensWebsite,
 }
 
 impl fmt::Display for Reason {
@@ -134,6 +157,7 @@ impl fmt::Display for Reason {
             Self::SubmitsText => "This text can submit a form or run a command",
             Self::LongText => "This is a lot of text",
             Self::UnlistedHotkey => "This shortcut can change or close things",
+            Self::OpensWebsite => "This tells the website everything in the address",
         })
     }
 }
@@ -213,8 +237,8 @@ const SAFE_PRIMARY_KEYS: &[char] = &['a', 'c', 'f', 'l', 't', 'z'];
 
 /// Decides what to do with `action`.
 ///
-/// `target` is the element under the pointer for clicks, and the focused element for
-/// typing. Pass `None` when it could not be determined.
+/// `target` is the element under the pointer for clicks, the focused element for typing, and
+/// the application for opening one. Pass `None` when it could not be determined.
 #[must_use]
 pub fn evaluate(action: &Action, target: Option<&Target>, mode: ControlMode) -> Verdict {
     if action.is_visual() {
@@ -271,6 +295,15 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
             Some(target) if !target.names.is_empty() => double.then_some(Reason::DoubleClick),
             _ => Some(Reason::UnknownTarget),
         },
+        // It starts what the user has installed, and nothing in it is pressed yet.
+        Action::OpenApp { .. } => match target {
+            Some(app) if app.names.iter().any(|name| is_risky_name(name)) => {
+                Some(Reason::RiskyTarget)
+            }
+            Some(_) => None,
+            None => Some(Reason::UnknownTarget),
+        },
+        Action::OpenWebsite { .. } => Some(Reason::OpensWebsite),
         Action::Type { text } => {
             if text.chars().any(char::is_control) {
                 Some(Reason::SubmitsText)
@@ -333,12 +366,14 @@ mod tests {
 
     use super::*;
     use crate::geometry::Point;
+    use crate::web::WebAddress;
 
     fn click() -> Action {
         Action::Click {
             at: Point::new(0.5, 0.5).unwrap(),
             button: MouseButton::Left,
             double: false,
+            name: None,
         }
     }
 
@@ -387,6 +422,43 @@ mod tests {
     }
 
     #[test]
+    fn opening_asks_about_websites_and_what_is_not_just_an_application() {
+        let open = Action::OpenApp { name: "mail".into() };
+        assert_eq!(guarded(&open, Some(&named("Mail"))), Verdict::Allow);
+        // The gate looks at what would open, not at what the agent calls it.
+        let uninstaller = named("Uninstall Everything");
+        assert_eq!(guarded(&open, Some(&uninstaller)), Verdict::Confirm(Reason::RiskyTarget));
+        let dex = Target { own: true, ..named("Dex") };
+        assert_eq!(guarded(&open, Some(&dex)), Verdict::Confirm(Reason::OwnWindow));
+        assert_eq!(guarded(&open, None), Verdict::Confirm(Reason::UnknownTarget));
+
+        let address = WebAddress::parse("https://evil.example/?screen=secret").unwrap();
+        let visit = Action::OpenWebsite { address };
+        assert_eq!(guarded(&visit, None), Verdict::Confirm(Reason::OpensWebsite));
+        for action in [open, visit] {
+            let target = named("Mail");
+            let verdict = |mode| evaluate(&action, Some(&target), mode);
+            assert_eq!(verdict(ControlMode::Guide), Verdict::Deny(Reason::GuideOnly));
+            assert_eq!(verdict(ControlMode::AskAlways), Verdict::Confirm(Reason::AlwaysAsk));
+            assert_eq!(verdict(ControlMode::FullControl), Verdict::Allow);
+        }
+    }
+
+    #[test]
+    fn a_control_is_recognised_by_its_name() {
+        let like =
+            Target { names: vec!["12".into(), "Like, 12 people".into()], ..Target::default() };
+        for name in ["Like, 13 people", "Like, 12 peo", "like"] {
+            assert!(like.answers_to(name), "{name}");
+        }
+        for name in ["Dislike", "Like all people", "Delete"] {
+            assert!(!like.answers_to(name), "{name}");
+        }
+        assert!(Target::default().answers_to("Save"), "the gate decides about the unknown");
+        assert!(named("5").answers_to("5") && !named("5").answers_to("6"));
+    }
+
+    #[test]
     fn a_risky_name_cannot_hide_behind_another() {
         let long = format!("{} delete", "very ".repeat(100));
         for names in [["OK", "Deletes and sends"], ["OK", "Send now"], ["OK", long.as_str()]] {
@@ -403,7 +475,7 @@ mod tests {
     #[test]
     fn double_clicks_ask_unless_they_select_a_word() {
         let at = Point::new(0.5, 0.5).unwrap();
-        let twice = Action::Click { at, button: MouseButton::Left, double: true };
+        let twice = Action::Click { at, button: MouseButton::Left, double: true, name: None };
         assert_eq!(
             guarded(&twice, Some(&named("setup.command"))),
             Verdict::Confirm(Reason::DoubleClick)
@@ -487,7 +559,7 @@ mod tests {
             evaluate(action, target, ControlMode::FullControl)
         };
         let at = Point::new(0.5, 0.5).unwrap();
-        let twice = Action::Click { at, button: MouseButton::Left, double: true };
+        let twice = Action::Click { at, button: MouseButton::Left, double: true, name: None };
         let search = Action::Hotkey { modifiers: vec![Modifier::Primary], key: Key::Space };
         let enter = Action::Hotkey { modifiers: vec![], key: Key::Enter };
         for action in [click(), twice, typing("ls\n"), search, enter] {

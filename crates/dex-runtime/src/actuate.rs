@@ -20,6 +20,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 /// How often a click that needs no approval looks again after its target changed.
 const LOOKS: usize = 3;
+/// Time for something else to go away, such as a menu that closes.
+const NEXT_LOOK: Duration = Duration::from_millis(120);
 
 /// Longest name shown in a question. Some applications use whole documents as a name.
 const MAX_LABEL_CHARS: usize = 80;
@@ -34,7 +36,11 @@ pub(crate) struct Act {
 
 /// Whatever carries out actions. Tests replace it.
 pub(crate) trait Hands: Send + Sync + 'static {
-    fn target_of(&self, action: &Action) -> impl Future<Output = Option<Target>> + Send;
+    /// Fails if nothing like that exists, so that nobody is asked about it.
+    fn target_of(
+        &self,
+        action: &Action,
+    ) -> impl Future<Output = Result<Option<Target>, ActuationError>> + Send;
     /// Acts only if `target`, as [`Self::target_of`] returned it, is still what would be hit.
     fn perform(
         &self,
@@ -46,8 +52,11 @@ pub(crate) trait Hands: Send + Sync + 'static {
 
 /// `None` stands for a missing permission: Dex can still point at things.
 impl Hands for Option<Desktop> {
-    async fn target_of(&self, action: &Action) -> Option<Target> {
-        self.as_ref()?.target_of(action).await
+    async fn target_of(&self, action: &Action) -> Result<Option<Target>, ActuationError> {
+        match self {
+            Some(desktop) => desktop.target_of(action).await,
+            None => Ok(None),
+        }
     }
 
     async fn perform(
@@ -101,9 +110,21 @@ impl<H: Hands> Gate<H> {
         }
         let mut looks = 1;
         loop {
-            let target = self.hands.target_of(&act.action).await;
+            let target = match self.hands.target_of(&act.action).await {
+                Ok(target) => target,
+                Err(error) => {
+                    let status = ActionStatus::Failed { message: error.to_string() };
+                    return (status, act.action.to_string());
+                }
+            };
             let summary = summarize(&act.action, target.as_ref());
-            match self.run(act, target, &summary).await {
+            let outcome = if is_expected(&act.action, target.as_ref()) {
+                self.run(act, target, &summary).await
+            } else {
+                tokio::time::sleep(NEXT_LOOK).await;
+                None
+            };
+            match outcome {
                 // Pages often change under the pointer, and nothing was pressed yet.
                 None if looks < LOOKS => looks += 1,
                 None => {
@@ -131,7 +152,7 @@ impl<H: Hands> Gate<H> {
                 }
                 // The approval was for what was there when Dex asked.
                 let now = self.hands.target_of(&act.action).await;
-                if !is_unchanged(target.as_ref(), now.as_ref()) {
+                if !now.is_ok_and(|now| is_unchanged(target.as_ref(), now.as_ref())) {
                     let message = "the screen changed while waiting for approval".to_owned();
                     return Some(ActionStatus::Denied { message });
                 }
@@ -178,6 +199,15 @@ impl<H: Hands> Gate<H> {
     }
 }
 
+/// Returns whether a click would hit what the agent means. This keeps it from pressing whatever
+/// has moved there meanwhile. Whether it may press it is up to the gate.
+fn is_expected(action: &Action, target: Option<&Target>) -> bool {
+    match (action, target) {
+        (Action::Click { name: Some(name), .. }, Some(target)) => target.answers_to(name),
+        _ => true,
+    }
+}
+
 /// Adds what the action would hit, so the user knows what they are approving.
 fn summarize(action: &Action, target: Option<&Target>) -> String {
     let label = target.and_then(Target::label).map(|label| {
@@ -186,6 +216,7 @@ fn summarize(action: &Action, target: Option<&Target>) -> String {
     });
     match (action, label) {
         (Action::Click { .. }, Some(label)) => format!("{action} \u{201c}{label}\u{201d}"),
+        (Action::OpenApp { .. }, Some(label)) => format!("Open \u{201c}{label}\u{201d}"),
         (Action::Type { .. }, Some(label)) => format!("{action} into \u{201c}{label}\u{201d}"),
         _ => action.to_string(),
     }
@@ -213,10 +244,13 @@ mod tests {
 
     #[expect(clippy::unused_async_trait_impl, reason = "the fake answers at once")]
     impl Hands for FakeHands {
-        async fn target_of(&self, _: &Action) -> Option<Target> {
+        async fn target_of(&self, action: &Action) -> Result<Option<Target>, ActuationError> {
+            if matches!(action, Action::OpenApp { name } if name == "Nonsense") {
+                return Err(ActuationError::NoApp { similar: "Notes".into() });
+            }
             let mut labels = self.labels.lock().unwrap();
             let label = if labels.len() > 1 { labels.remove(0) } else { labels[0] };
-            Some(Target { names: vec![label.into()], ..Target::default() })
+            Ok(Some(Target { names: vec![label.into()], ..Target::default() }))
         }
 
         async fn perform(
@@ -263,8 +297,17 @@ mod tests {
         }
 
         async fn click(&self, id: u64) {
+            self.click_on(id, None).await;
+        }
+
+        async fn click_on(&self, id: u64, name: Option<&str>) {
             let at = Point::new(0.5, 0.5).unwrap();
-            let action = Action::Click { at, button: MouseButton::Left, double: false };
+            let name = name.map(str::to_owned);
+            self.act(id, Action::Click { at, button: MouseButton::Left, double: false, name })
+                .await;
+        }
+
+        async fn act(&self, id: u64, action: Action) {
             let generation = self.shared.kill.generation();
             self.acts.send(Act { id: ActionId(id), action, generation }).await.unwrap();
         }
@@ -324,6 +367,40 @@ mod tests {
         rig.click(2).await;
         assert!(matches!(rig.result().await, ActionStatus::Failed { .. }), "gives up");
         assert_eq!(rig.performed(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_but_the_expected_control_is_clicked() {
+        let mut rig = Rig::new(&["Cancel", "Bold"]);
+        rig.click_on(1, Some("Bold")).await;
+        assert_eq!(rig.result().await, ActionStatus::Done, "the menu over it was closing");
+        rig.click_on(2, Some("Italic")).await;
+        assert!(matches!(rig.result().await, ActionStatus::Failed { .. }));
+        assert_eq!(rig.performed(), 1);
+        // What the agent expects does not make anything harmless.
+        let mut rig = Rig::new(&["Delete"]);
+        rig.click_on(3, Some("Delete")).await;
+        rig.until_asked().await;
+        assert_eq!(rig.performed(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_is_asked_about_an_application_that_does_not_exist() {
+        let mut rig = Rig::new(&["Notes"]);
+        rig.act(1, Action::OpenApp { name: "Nonsense".into() }).await;
+        let ActionStatus::Failed { message } = rig.result().await else { panic!("it failed") };
+        assert!(message.contains("Notes"), "{message}");
+        rig.act(2, Action::OpenApp { name: "notes".into() }).await;
+        assert_eq!(rig.result().await, ActionStatus::Done);
+        let summaries = std::iter::from_fn(|| rig.events.try_recv().ok());
+        let summaries: Vec<_> = summaries
+            .filter_map(|event| match event {
+                Event::Action(ActionRecord { summary, .. }) => Some(summary),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(summaries[0], "Open an application");
+        assert_eq!(summaries.last().unwrap(), "Open \u{201c}Notes\u{201d}");
     }
 
     #[tokio::test(start_paused = true)]
