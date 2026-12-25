@@ -122,7 +122,7 @@ What a request costs in tokens is mostly what is sent again with each step, and 
   same reply. It does not count if something failed, or if nobody has read what a command printed.
 - **Several clicks in one call.** `click_controls` takes names, looks all of them up before the first
   click, and each click passes the gate on its own.
-- **Going round in circles ends early**: after the same step in vain three times in a row, or 25 steps.
+- **Going round in circles ends early**: after the same step in vain five times in a row, or 25 steps.
 - **A short memory.** Four past requests, 400 characters of each.
 - **The Mac's voice is started ahead** and waits for a text, and Dex plays what it says while the
   rest is still being rendered. So the first word comes about half a second after its sentence

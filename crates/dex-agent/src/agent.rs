@@ -33,7 +33,7 @@ use crate::speech::{Ears, Mouth};
 /// Steps after which a turn is stopped, in case the model goes round in circles.
 const MAX_STEPS: usize = 25;
 /// How often the model may try the same thing in a row if nothing comes of it.
-const MAX_ATTEMPTS: usize = 3;
+const MAX_ATTEMPTS: usize = 5;
 /// Past requests the model is reminded of, and how much of each. They are part of every step.
 const MAX_HISTORY: usize = 4;
 const MAX_REMEMBERED: usize = 400;
@@ -515,6 +515,10 @@ impl Turn {
             let is_complete = self.printed != Printed::Waiting;
             if finishes && is_complete && results.iter().all(|result| !result.failed) {
                 self.close();
+                // Another task may be waiting, and it begins with what the screen shows then.
+                if let Some(effect) = last {
+                    self.settle(effect).await;
+                }
                 return Ok(());
             }
             if self.printed == Printed::Waiting {
@@ -524,11 +528,11 @@ impl Turn {
             if let (false, Some(result)) = (has_changed, results.last_mut())
                 && !result.failed
             {
-                result.text.push_str(", but nothing on the screen has changed");
+                result.text.push_str(", but Dex saw no change on the screen");
             }
             let in_vain = !has_changed || results.iter().all(|result| result.failed);
             if attempts.count(attempt, in_vain) == MAX_ATTEMPTS {
-                let detail = "it tried the same thing three times and nothing happened";
+                let detail = "it tried the same thing again and again and nothing happened";
                 return Err(ServiceError::Stopped(detail.to_owned()));
             }
             info!(ms = millis(from), "acted and looked again");
@@ -563,7 +567,10 @@ impl Turn {
     ) -> (Option<Observation>, bool) {
         let has_changed = match last {
             Some(effect) => {
-                let has_reacted = self.settle(effect).await;
+                let before = self.context.borrow().clone();
+                // The picture only counts once enough of it is new. The names of the controls
+                // can say more.
+                let has_reacted = self.settle(effect).await || *self.context.borrow() != before;
                 // What was open and in front already looks the same after it was opened.
                 has_reacted || effect == Effect::Opens || !self.sees
             }
@@ -586,7 +593,10 @@ impl Turn {
         let mut declined = Vec::new();
         let mut opened = None;
         for action in actions {
-            let needs_opened = matches!(action, Action::Scroll { .. } | Action::Playback { .. });
+            let needs_opened = matches!(
+                action,
+                Action::Scroll { .. } | Action::Playback { .. } | Action::Hotkey { .. }
+            );
             match opened {
                 Some(false) if needs_opened => continue,
                 Some(true) if needs_opened => {
@@ -1196,7 +1206,8 @@ mod tests {
         let server = wiremock::MockServer::start().await;
         let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"Sure.\"}}]}\n\ndata: [DONE]\n\n";
         let answer = wiremock::ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream");
-        wiremock::Mock::given(wiremock::matchers::any()).respond_with(answer).mount(&server).await;
+        let mock = wiremock::Mock::given(wiremock::matchers::any()).respond_with(answer);
+        mock.with_priority(u8::MAX).mount(&server).await;
         let choice = ModelChoice {
             provider: Provider::Compatible,
             model: "test-model".into(),
@@ -1383,7 +1394,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trying_the_same_in_vain_ends_after_three_times() {
+    async fn trying_the_same_in_vain_ends_soon() {
         let (mut desktop, server) = start_with_model().await;
         show_screen(&desktop).await;
         let press = || calling("press_key", r#"{"key": "enter"}"#);
@@ -1392,12 +1403,54 @@ mod tests {
         let messages = until(&mut desktop, is_idle).await;
         assert_eq!(acted(&messages).len(), MAX_ATTEMPTS);
         let is_told = |message: &AgentMessage| match message {
-            AgentMessage::Problem { message } => message.contains("three times"),
+            AgentMessage::Problem { message } => message.contains("again and again"),
             _ => false,
         };
         assert!(messages.iter().any(is_told), "{messages:?}");
         let sent = sent(&server).await;
-        assert!(sent[1].contains("done, but nothing on the screen has changed"), "{}", sent[1]);
+        assert!(sent[1].contains("done, but Dex saw no change on the screen"), "{}", sent[1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_that_is_too_small_for_the_picture_counts() {
+        let (mut turn, _screen, context, _desktop) = turn();
+        turn.sees = true;
+        let ((), (_, has_changed)) = tokio::join!(
+            async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let label = "4 of 9".into();
+                let control = Control { role: "AXButton".into(), label, center: Point::CENTER };
+                let controls = vec![control];
+                context.send_replace(DesktopContext { controls, ..DesktopContext::default() });
+            },
+            turn.look_again(Some(Effect::Changes), false),
+        );
+        assert!(has_changed);
+        assert!(!turn.look_again(Some(Effect::Changes), false).await.1);
+    }
+
+    #[tokio::test]
+    async fn the_next_task_begins_with_what_the_last_one_has_opened() {
+        let (mut desktop, server) = start_with_model().await;
+        show_screen(&desktop).await;
+        let page = r#"{"address": "https://example.com"}"#;
+        reply_with(&server, [calling_all(&[("open_website", page), ("finish", "{}")])]).await;
+        ask(&desktop, "Open the example page").await;
+        ask(&desktop, "click this").await;
+        while !matches!(desktop.messages.recv().await.unwrap(), AgentMessage::Act { id, .. } if {
+            let status = ActionStatus::Done;
+            let result = ClientMessage::ActionResult { id, status, output: None };
+            desktop.uplink.send(Uplink::Message(result)).await.unwrap();
+            true
+        }) {}
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        desktop.screen.send_replace(Some(picture(None)));
+        let app = Some("The new page".into());
+        let context = DesktopContext { app, ..DesktopContext::default() };
+        desktop.uplink.send(Uplink::Message(ClientMessage::Context(context))).await.unwrap();
+        until(&mut desktop, is_idle).await;
+        let last = sent(&server).await.pop().unwrap();
+        assert!(last.contains("click this") && last.contains("The new page"), "{last}");
     }
 
     #[test]
@@ -1486,7 +1539,8 @@ mod tests {
         let apps = ["Safari", "Notes"].map(str::to_owned).to_vec();
         let abilities = ClientMessage::Abilities { apps, commands: false };
         desktop.uplink.send(Uplink::Message(abilities)).await.unwrap();
-        ask(&desktop, "open Notes, scroll down, volume up and open Safari").await;
+        ask(&desktop, "open Notes, scroll down, select all, paste, volume up and open Safari")
+            .await;
         let mut messages = Vec::new();
         loop {
             let message = desktop.messages.recv().await.unwrap();

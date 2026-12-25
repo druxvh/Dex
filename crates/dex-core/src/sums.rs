@@ -94,17 +94,29 @@ fn number(word: &str) -> Option<f64> {
 
 /// Works out numbers and signs in turns. Multiplying comes before adding.
 fn sum(parts: &[Part]) -> Option<f64> {
+    if parts.len() < 3 {
+        return None; // a number alone is no sum
+    }
+    // "50% of 10" is one number, whatever is around it.
+    let mut whole: Vec<Part> = Vec::with_capacity(parts.len());
+    for &part in parts {
+        if let (Part::Number(of), [.., Part::Number(_), Part::PercentOf]) = (part, &whole[..]) {
+            whole.pop();
+            if let Some(Part::Number(percent)) = whole.last_mut() {
+                *percent *= of / 100.0;
+            }
+        } else {
+            whole.push(part);
+        }
+    }
+    let parts = &whole[..];
     let (&Part::Number(first), rest) = parts.split_first()? else { return None };
     let (pairs, []) = rest.as_chunks::<2>() else { return None };
-    if pairs.is_empty() {
-        return None;
-    }
     let (mut total, mut term) = (0.0, first);
     for pair in pairs {
         let [sign, Part::Number(number)] = *pair else { return None };
         match sign {
             Part::Times => term *= number,
-            Part::PercentOf => term *= number / 100.0,
             // The model can explain why this has no answer.
             Part::Over if number == 0.0 => return None,
             Part::Over => term /= number,
@@ -112,7 +124,7 @@ fn sum(parts: &[Part]) -> Option<f64> {
                 total += term;
                 term = if sign == Part::Plus { number } else { -number };
             }
-            Part::Number(_) => return None,
+            Part::PercentOf | Part::Number(_) => return None,
         }
     }
     Some(total + term)
@@ -158,6 +170,8 @@ mod tests {
             ("two plus two", "That is 4."),
             ("what is 15% of 80", "That is 12."),
             ("what is 15 percent of 80?", "That is 12."),
+            ("100 divided by 50% of 10", "That is 20."),
+            ("10% of 20% of 50", "That is 1."),
             ("0.1 + 0.2", "That is 0.3."),
             ("5 minus 12", "That is -7."),
             ("100 divided by 8", "That is 12.5."),

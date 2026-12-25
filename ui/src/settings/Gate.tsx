@@ -1,6 +1,7 @@
 import { motion } from "motion/react";
 import { type FormEvent, useState } from "react";
 import type { AccountView, Profile } from "../lib/ipc";
+import { Problem } from "./parts";
 import { Backdrop, Scene } from "./Scene";
 import { SignIn } from "./SignIn";
 
@@ -20,12 +21,14 @@ const WORDS = {
 
 type Props = {
   account: AccountView;
+  /** Why Dex did not start, for example. */
+  problem: string | null;
   onSignedIn: (profile: Profile) => void;
   onSkip: () => void;
 };
 
 /** The first thing people see: who they are, or a way around that. */
-export function Gate({ account, onSignedIn, onSkip }: Props) {
+export function Gate({ account, problem, onSignedIn, onSkip }: Props) {
   const [mode, setMode] = useState<keyof typeof WORDS>("in");
   const { title, action, ask, other } = WORDS[mode];
   return (
@@ -80,6 +83,11 @@ export function Gate({ account, onSignedIn, onSkip }: Props) {
                   </button>
                 </p>
               </>
+            )}
+            {problem && (
+              <div className="mt-4">
+                <Problem>{problem}</Problem>
+              </div>
             )}
           </motion.div>
           <footer className="gate-foot">

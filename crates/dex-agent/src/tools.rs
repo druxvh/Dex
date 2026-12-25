@@ -303,6 +303,9 @@ fn only(name: &str, view: &View) -> Result<u32, String> {
     if view.size.0 == 0 {
         return Err(unseen());
     }
+    if name.trim().is_empty() {
+        return Err("a control without a name needs click_control".into());
+    }
     let listed = (1..).zip(&view.controls);
     let mut same = listed.filter(|(_, control)| is_called(control, name)).map(|(own, _)| own);
     match (same.next(), same.next()) {
@@ -498,6 +501,7 @@ mod tests {
         // One mistake, and none of them is clicked.
         assert!(click(&["4", "9"]).unwrap_err().contains("no control \u{201c}9"));
         assert!(click(&["4", "Copy"]).unwrap_err().contains("click_control"));
+        assert!(click(&["4", ""]).is_err(), "there is one without a name");
         assert!(click(&[]).is_err() && click(&["4"; MAX_CLICKS + 1]).is_err());
     }
 

@@ -107,7 +107,7 @@ struct Shared {
     kill: KillSwitch,
     /// How often Dex was silenced. What it was about to say then is not said any more.
     hushes: AtomicU64,
-    /// The last thing Dex said was a question.
+    /// Dex has asked something since the user last spoke to it.
     asks: AtomicBool,
     approvals: Approvals,
     session: Mutex<Option<Session>>,
@@ -170,13 +170,12 @@ impl Shared {
         Stay(&self.stays)
     }
 
-    /// Notes whether what is said ends with a question to the user.
+    /// Notes whether Dex asks the user something. More can follow: "Should I? Just say yes."
     fn note_question(&self, caption: &Caption) {
-        let said = caption.delta.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '?');
         if caption.speaker == Who::User {
             self.asks.store(false, Ordering::Relaxed);
-        } else if !said.is_empty() {
-            self.asks.store(said.ends_with('?'), Ordering::Relaxed);
+        } else if caption.delta.contains('?') {
+            self.asks.store(true, Ordering::Relaxed);
         }
     }
 
@@ -966,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_is_one_until_something_else_is_said() {
+    fn a_question_stays_open_until_the_user_speaks() {
         let shared = Shared::default();
         let asks = |speaker, delta: &str| {
             shared.note_question(&Caption { speaker, delta: delta.into(), done: false });
@@ -974,10 +973,9 @@ mod tests {
         };
         assert!(!asks(Who::Agent, "I found two."));
         assert!(asks(Who::Agent, " Which one do you mean?"));
-        assert!(asks(Who::Agent, ""), "the end of a caption is empty");
-        assert!(asks(Who::Agent, " \u{201c}The red one?\u{201d} "));
+        assert!(asks(Who::Agent, " Just say the colour."), "that is still to be answered");
         assert!(!asks(Who::User, "What time is it?"), "that is up to Dex");
-        assert!(!asks(Who::Agent, "What? Done."));
+        assert!(!asks(Who::Agent, "It is noon."));
     }
 
     #[tokio::test(start_paused = true)]

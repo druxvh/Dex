@@ -1,3 +1,4 @@
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -395,6 +396,14 @@ it("signs in with what the project offers", async () => {
   fireEvent.click(github);
   await screen.findByText("Hello, Ada");
   expect(calls).toContainEqual(["sign_in", { way: "github" }]);
+});
+
+it("says on the sign-in page why Dex did not start", async () => {
+  localStorage.clear();
+  render(<Settings />);
+  await screen.findByRole("button", { name: "Skip for now" });
+  await emit("dex", { type: "problem", message: "The key is missing" });
+  await screen.findByText("The key is missing");
 });
 
 it("shows the sign-in again when asked to", async () => {

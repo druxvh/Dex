@@ -115,7 +115,14 @@ export function Settings() {
   const setProfile = (profile: Profile | null) => setAccount({ ...account, profile });
 
   if (isAtGate && !account.profile) {
-    return <Gate account={account} onSignedIn={setProfile} onSkip={() => setAtGate(false)} />;
+    return (
+      <Gate
+        account={account}
+        problem={problem}
+        onSignedIn={setProfile}
+        onSkip={() => setAtGate(false)}
+      />
+    );
   }
   if (!draft.welcomed) {
     const finish = async (start: boolean) => {

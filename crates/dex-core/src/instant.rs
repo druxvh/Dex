@@ -321,13 +321,18 @@ impl Reader<'_> {
             return Some((None, before));
         }
         let action = fixed(text).or_else(|| scroll(text)).or_else(|| shortcut(text));
-        if let Some(action) = action.or_else(|| search(text)) {
-            return Some((Some(action), None));
+        if action.is_some() {
+            return Some((action, None));
         }
         let begun = VERBS.iter().filter_map(|(words, verb)| Some((after(text, words)?, *verb)));
         begun
             .chain(before.map(|verb| (text, verb)))
             .find_map(|(name, verb)| Some((Some(self.on(verb, name)?), Some(verb))))
+            .or_else(|| {
+                // "Google Docs" is a name, and "google cheap flights" is not.
+                let is_name = self.on(Verb::Open, text).is_some();
+                Some((Some(search(text).filter(|_| !is_name)?), None))
+            })
     }
 
     /// Returns what a verb does to what `name` names.
@@ -626,12 +631,19 @@ mod tests {
             ),
             ("open Notes and search YouTube for lofi", vec![open("Notes"), youtube("lofi")]),
             ("search YouTube for lofi and open Notes", vec![youtube("lofi"), open("Notes")]),
+            ("open Notes and Google Chrome", vec![open("Notes"), open("Google Chrome")]),
+            (
+                "open Gmail and Google Docs",
+                vec![visit("mail.google.com"), visit("docs.google.com")],
+            ),
         ]);
         for text in [
             "search for invoices",
             "search",
             "google",
             "google it",
+            "google chrome",
+            "google docs",
             "google maps",
             "search YouTube",
             "search YouTube for",
