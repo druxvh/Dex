@@ -22,7 +22,9 @@ pub struct KillSwitch {
 }
 
 /// The period between two kill-switch triggers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Later ones are greater, as long as they come from the same switch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Generation(u64);
 
 impl Default for KillSwitch {
@@ -44,6 +46,23 @@ impl KillSwitch {
     pub fn trigger(&self) -> Generation {
         self.current.send_modify(|generation| *generation += 1);
         self.generation()
+    }
+
+    /// Does the same, but only if nothing was cancelled since `generation`.
+    ///
+    /// Whoever asks to stop may have been overtaken. What the new generation is used for must not
+    /// outlive a stop that came first.
+    #[must_use]
+    pub fn renew(&self, generation: Generation) -> Option<Generation> {
+        let mut renewed = None;
+        self.current.send_if_modified(|now| {
+            if *now == generation.0 {
+                *now += 1;
+                renewed = Some(Generation(*now));
+            }
+            renewed.is_some()
+        });
+        renewed
     }
 
     /// Returns whether work stamped with `generation` must no longer run.

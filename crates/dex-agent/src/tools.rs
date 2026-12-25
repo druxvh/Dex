@@ -2,14 +2,25 @@
 //!
 //! Models are far more precise with whole units than with fractions, so tools take coordinates
 //! in the units the model was given with the screenshot. Everything after this module works with
-//! [`Point`]s.
+//! [`Point`]s. Where the model can name a control by its number, it does not have to measure.
 
 use dex_core::action::{Action, Key, Modifier, MouseButton};
+use dex_core::event::Control;
 use dex_core::geometry::{Fraction, OutOfBounds, Point, Rect};
+use dex_core::web::WebAddress;
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+
+/// What the model was shown last, which its numbers and positions refer to.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct View {
+    /// Width and height of the screenshot in the model's units.
+    pub(crate) size: (u32, u32),
+    /// The first has the number 1.
+    pub(crate) controls: Vec<Control>,
+}
 
 /// A tool as described to the model.
 pub(crate) struct Definition {
@@ -47,9 +58,44 @@ struct Click {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ClickControl {
+    /// Its number in the latest list of controls
+    control: u32,
+    /// Which button to press. Defaults to the left one
+    #[serde(default)]
+    button: MouseButton,
+    /// Click twice
+    #[serde(default)]
+    double: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct TypeText {
     /// The exact text to type
     text: String,
+    /// Number of the field in the latest list of controls. Dex clicks on it first. Leave it out
+    /// to type where the cursor is
+    control: Option<u32>,
+    /// Replace everything that is in the field
+    #[serde(default)]
+    replace: bool,
+    /// Press enter afterwards
+    #[serde(default)]
+    enter: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpenApp {
+    /// Name of the application, for example "Notes". "browser" is the one the user prefers
+    name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpenWebsite {
+    /// Full address, for example "<https://www.youtube.com/results?search_query=lofi>"
+    #[schemars(description = "Full address. Searches have one too, for example \
+                       https://www.youtube.com/results?search_query=lofi")]
+    address: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -90,22 +136,37 @@ pub(crate) fn definitions() -> Vec<Definition> {
         Definition { name, description, schema }
     }
     vec![
+        define::<OpenApp>(
+            "open_app",
+            "Open an application, or bring it to the front if it is already open.",
+        ),
+        define::<OpenWebsite>("open_website", "Open a website in the user's browser."),
+        define::<ClickControl>(
+            "click_control",
+            "Click a control from the latest list. It always hits, so prefer it over click.",
+        ),
+        define::<Click>(
+            "click",
+            "Click at a position on the screen, for what is not in the list of controls.",
+        ),
+        define::<TypeText>(
+            "type_text",
+            "Type text into a field. It can click the field first and press enter afterwards.",
+        ),
+        define::<PressKey>("press_key", "Press a key or a keyboard shortcut."),
+        define::<Scroll>("scroll", "Scroll at a position on the screen."),
         define::<PointAt>(
             "point_at",
             "Highlight an area on the user's screen. Use this to show the user where something is.",
         ),
         define::<Nothing>("clear_highlights", "Remove all highlights from the screen."),
-        define::<Click>("click", "Click at a position on the screen."),
-        define::<TypeText>("type_text", "Type text into the field that has the focus."),
-        define::<PressKey>("press_key", "Press a key or a keyboard shortcut."),
-        define::<Scroll>("scroll", "Scroll at a position on the screen."),
     ]
 }
 
 /// Rewrites a schema with the few keywords that every provider understands.
 fn simplify(schema: &mut Value) {
     let Some(object) = schema.as_object_mut() else { return };
-    for keyword in ["title", "format", "default"] {
+    for keyword in ["title", "format", "default", "minimum", "maximum"] {
         object.remove(keyword);
     }
     // An optional value may simply be left out.
@@ -127,11 +188,57 @@ fn simplify(schema: &mut Value) {
     }
 }
 
-/// Translates a tool call. The error is written for the model, so that it can correct itself.
-pub(crate) fn to_action(name: &str, input: Value, frame: (u32, u32)) -> Result<Action, String> {
-    fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, String> {
-        serde_json::from_value(input).map_err(|error| format!("invalid input: {error}"))
+/// Translates a tool call into what has to be done for it, in order. The error is written for
+/// the model, so that it can correct itself.
+pub(crate) fn to_actions(name: &str, input: Value, view: &View) -> Result<Vec<Action>, String> {
+    if name == "type_text" {
+        let TypeText { text, control, replace, enter } =
+            serde_json::from_value(input).map_err(|error| invalid(&error))?;
+        let click =
+            control.map(|number| click_on(number, MouseButton::Left, false, view)).transpose()?;
+        let click = click.map(|click| match click {
+            Action::Click { at, button, double, name, .. } => {
+                Action::Click { at, button, double, name, into: true }
+            }
+            other => other,
+        });
+        let select = replace
+            .then_some(Action::Hotkey { modifiers: vec![Modifier::Primary], key: Key::Char('a') });
+        let text = if text.is_empty() {
+            replace.then_some(Action::Hotkey { modifiers: Vec::new(), key: Key::Backspace })
+        } else {
+            Some(Action::Type { text })
+        };
+        let enter = enter.then_some(Action::Hotkey { modifiers: Vec::new(), key: Key::Enter });
+        return Ok([click, select, text, enter].into_iter().flatten().collect());
     }
+    to_action(name, input, view).map(|action| vec![action])
+}
+
+fn invalid(error: &serde_json::Error) -> String {
+    format!("invalid input: {error}")
+}
+
+/// Clicks in the middle of a control, and only if it is still there.
+fn click_on(number: u32, button: MouseButton, double: bool, view: &View) -> Result<Action, String> {
+    let index = usize::try_from(number).ok().and_then(|number| number.checked_sub(1));
+    let Some(control) = index.and_then(|index| view.controls.get(index)) else {
+        return Err(match view.controls.len() {
+            0 => "there is no list of controls right now. Use click".to_owned(),
+            count => {
+                format!("there is no control {number}. The latest list goes from 1 to {count}")
+            }
+        });
+    };
+    let name = Some(control.label.clone()).filter(|name| !name.is_empty());
+    Ok(Action::Click { at: control.center, button, double, name, into: false })
+}
+
+fn to_action(name: &str, input: Value, view: &View) -> Result<Action, String> {
+    fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, String> {
+        serde_json::from_value(input).map_err(|error| invalid(&error))
+    }
+    let frame = view.size;
     let outside = |error: OutOfBounds| {
         let _ = error;
         format!("that position is outside the screenshot, which is {}x{}", frame.0, frame.1)
@@ -159,9 +266,18 @@ pub(crate) fn to_action(name: &str, input: Value, frame: (u32, u32)) -> Result<A
         "clear_highlights" => Ok(Action::ClearOverlay),
         "click" => {
             let Click { x, y, button, double } = parse(input)?;
-            Ok(Action::Click { at: point(x, y)?, button, double })
+            Ok(Action::Click { at: point(x, y)?, button, double, name: None, into: false })
         }
-        "type_text" => Ok(Action::Type { text: parse::<TypeText>(input)?.text }),
+        "click_control" => {
+            let ClickControl { control, button, double } = parse(input)?;
+            click_on(control, button, double, view)
+        }
+        "open_app" => Ok(Action::OpenApp { name: parse::<OpenApp>(input)?.name }),
+        "open_website" => {
+            let OpenWebsite { address } = parse(input)?;
+            let address = WebAddress::parse(&address).map_err(|error| error.to_string())?;
+            Ok(Action::OpenWebsite { address })
+        }
         "press_key" => {
             let PressKey { modifiers, key } = parse(input)?;
             Ok(Action::Hotkey { modifiers, key })
@@ -180,27 +296,93 @@ mod tests {
 
     use super::*;
 
-    const FRAME: (u32, u32) = (1000, 500);
+    fn view() -> View {
+        let control = |label: &str, x| Control {
+            role: "AXButton".into(),
+            label: label.into(),
+            center: Point::new(x, 0.5).unwrap(),
+        };
+        View { size: (1000, 500), controls: vec![control("Save", 0.25), control("", 0.75)] }
+    }
+
+    fn definition(name: &str) -> Definition {
+        definitions().into_iter().find(|tool| tool.name == name).unwrap()
+    }
 
     #[test]
     fn pixels_become_fractions_of_the_frame() {
-        let action = to_action("click", json!({"x": 250, "y": 250}), FRAME).unwrap();
+        let action = to_action("click", json!({"x": 250, "y": 250}), &view()).unwrap();
         let at = Point::new(0.25, 0.5).unwrap();
-        assert_eq!(action, Action::Click { at, button: MouseButton::Left, double: false });
+        assert_eq!(
+            action,
+            Action::Click { at, button: MouseButton::Left, double: false, name: None, into: false }
+        );
+    }
+
+    #[test]
+    fn a_control_goes_by_its_number() {
+        let click = |number| to_action("click_control", json!({"control": number}), &view());
+        let at = Point::new(0.25, 0.5).unwrap();
+        let name = Some("Save".to_owned());
+        let expected =
+            Action::Click { at, button: MouseButton::Left, double: false, name, into: false };
+        assert_eq!(click(1), Ok(expected));
+        assert!(matches!(click(2), Ok(Action::Click { name: None, .. })), "nothing to check");
+        for number in [0, 3] {
+            assert!(click(number).unwrap_err().contains("from 1 to 2"));
+        }
+        let nothing = View { size: (1000, 500), controls: Vec::new() };
+        let error = to_action("click_control", json!({"control": 1}), &nothing).unwrap_err();
+        assert!(error.contains("no list"), "{error}");
+    }
+
+    #[test]
+    fn typing_includes_the_steps_around_it() {
+        let input = json!({"text": "lofi", "control": 2, "replace": true, "enter": true});
+        let actions = to_actions("type_text", input, &view()).unwrap();
+        assert!(matches!(
+            &actions[..],
+            [
+                Action::Click { into: true, .. },
+                Action::Hotkey { key: Key::Char('a'), .. },
+                Action::Type { text },
+                Action::Hotkey { key: Key::Enter, .. },
+            ] if text == "lofi"
+        ));
+        let plain = to_actions("type_text", json!({"text": "a"}), &view()).unwrap();
+        assert_eq!(plain, [Action::Type { text: "a".into() }]);
+        // Nothing to type means that the field is to be empty.
+        let clear = to_actions("type_text", json!({"text": "", "replace": true}), &view()).unwrap();
+        assert!(matches!(
+            clear[..],
+            [
+                Action::Hotkey { key: Key::Char('a'), .. },
+                Action::Hotkey { key: Key::Backspace, .. }
+            ]
+        ));
+        let lost = to_actions("type_text", json!({"text": "a", "control": 9}), &view());
+        assert!(lost.is_err(), "it must not land somewhere else");
+    }
+
+    #[test]
+    fn only_websites_are_opened() {
+        let open = |address| to_action("open_website", json!({"address": address}), &view());
+        assert!(open("youtube.com").is_ok());
+        assert!(open("file:///etc/passwd").unwrap_err().contains("https://"));
     }
 
     #[test]
     fn mistakes_are_explained_to_the_model() {
-        let error = to_action("click", json!({"x": 1200, "y": 10}), FRAME).unwrap_err();
+        let error = to_action("click", json!({"x": 1200, "y": 10}), &view()).unwrap_err();
         assert!(error.contains("1000x500"), "{error}");
-        assert!(to_action("click", json!({"x": 10}), FRAME).unwrap_err().contains('y'));
-        assert!(to_action("format_disk", json!({}), FRAME).unwrap_err().contains("format_disk"));
+        assert!(to_action("click", json!({"x": 10}), &view()).unwrap_err().contains('y'));
+        assert!(to_action("format_disk", json!({}), &view()).unwrap_err().contains("format_disk"));
     }
 
     #[test]
     fn highlights_are_trimmed_to_the_screen() {
         let input = json!({"x": 900, "y": 400, "width": 500, "height": 50});
-        let Ok(Action::Annotate { area, .. }) = to_action("point_at", input, FRAME) else {
+        let Ok(Action::Annotate { area, .. }) = to_action("point_at", input, &view()) else {
             panic!("expected a highlight")
         };
         assert!((area.width.get() - 0.1).abs() < 1e-9);
@@ -223,30 +405,30 @@ mod tests {
             check(&tool.schema);
             assert!(tool.schema["properties"].is_object(), "{}", tool.name);
         }
-        let click = &definitions()[2].schema["properties"];
+        let click = definition("click").schema["properties"].clone();
         assert_eq!(click["button"]["enum"], json!(["left", "right"]));
     }
 
     #[test]
     fn every_key_in_the_description_exists() {
-        let schema = &definitions()[4].schema["properties"]["key"];
+        let schema = definition("press_key").schema["properties"]["key"].clone();
         let description = schema["description"].as_str().unwrap();
         let (keys, _) = description.split_once(", or ").unwrap();
         for key in keys.trim_start_matches("One of ").split([',', ' ', '\n']) {
             if !key.is_empty() {
-                let action = to_action("press_key", json!({"key": key}), FRAME);
+                let action = to_action("press_key", json!({"key": key}), &view());
                 assert!(action.is_ok(), "{key}: {action:?}");
             }
         }
         assert!(
-            to_action("press_key", json!({"key": "s", "modifiers": ["primary"]}), FRAME).is_ok()
+            to_action("press_key", json!({"key": "s", "modifiers": ["primary"]}), &view()).is_ok()
         );
     }
 
     #[test]
     fn every_defined_tool_is_understood() {
         for tool in definitions() {
-            if let Err(error) = to_action(tool.name, json!({}), FRAME) {
+            if let Err(error) = to_actions(tool.name, json!({}), &view()) {
                 assert!(!error.contains("no tool named"), "{}: {error}", tool.name);
             }
             assert_eq!(tool.schema["type"], "object", "{}", tool.name);

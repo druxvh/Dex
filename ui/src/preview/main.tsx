@@ -16,7 +16,8 @@ import { Settings } from "../settings/Settings";
 const settings: SettingsView = {
   settings: {
     model: { provider: "anthropic", model: "", base_url: null, pace: "quick" },
-    transcriber: null,
+    transcriber: { base_url: "http://127.0.0.1:8910/v1", model: "small" },
+    listening: "by_name",
     voice: { type: "system" },
     control: "guarded",
     connection: { type: "local" },
@@ -68,12 +69,31 @@ const speak = async (text: string) => {
 };
 const hear = (text: string) => send({ type: "caption", speaker: "user", delta: text, done: true });
 
+const LONG_REQUEST = "open Safari and play some music";
+
 const scenes: Record<string, () => void | Promise<void>> = {
   idle: () => {
     send({ type: "session", active: true });
     send({ type: "state", state: "idle" });
   },
-  listening: () => send({ type: "state", state: "listening" }),
+  listening: async () => {
+    send({ type: "state", state: "listening" });
+    for (const text of ["", "open", "open Safari", "open Safari and play", LONG_REQUEST]) {
+      send({ type: "hearing", text });
+      await wait(420);
+    }
+    hear(LONG_REQUEST);
+    send({ type: "state", state: "thinking" });
+  },
+  queue: () => {
+    hear("Open Safari");
+    send({ type: "state", state: "thinking" });
+    send({ type: "queue", tasks: ["play some music on YouTube", "open Mail"] });
+  },
+  "follow up": () => {
+    send({ type: "state", state: "idle" });
+    send({ type: "follow_up", open: true });
+  },
   thinking: () => {
     hear("How do I turn on dark mode?");
     send({ type: "state", state: "thinking" });
@@ -103,7 +123,14 @@ const scenes: Record<string, () => void | Promise<void>> = {
     send({
       type: "action",
       id: 2,
-      action: { type: "click", at: { x: 0.7, y: 0.6 }, button: "left", double: false },
+      action: {
+        type: "click",
+        at: { x: 0.7, y: 0.6 },
+        button: "left",
+        double: false,
+        name: null,
+        into: false,
+      },
       summary: "Click “Move to Trash”",
       status: { type: "awaiting_approval", reason: "risky_target" },
     }),
@@ -147,6 +174,14 @@ const scenes: Record<string, () => void | Promise<void>> = {
       action: { type: "type", text: "git push --force origin main\n" },
       summary: "Type 29 characters into “Terminal”",
       status: { type: "awaiting_approval", reason: "submits_text" },
+    }),
+  website: () =>
+    send({
+      type: "action",
+      id: 4,
+      action: { type: "open_website", address: "https://www.google.com/search?q=lofi%20beats" },
+      summary: "Open google.com",
+      status: { type: "awaiting_approval", reason: "opens_website" },
     }),
   problem: () =>
     send({ type: "problem", message: "OpenAI rejected the API key. Check it in Settings" }),

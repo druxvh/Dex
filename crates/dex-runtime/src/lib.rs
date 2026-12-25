@@ -7,9 +7,11 @@ mod actuate;
 mod approvals;
 mod downlink;
 pub mod permissions;
+mod say;
 mod voice;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -20,15 +22,16 @@ use dex_agent::model::Model;
 use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
-use dex_core::event::{AgentState, ClientMessage, Cue, Event};
+use dex_core::event::{AgentState, Attention, ClientMessage, Cue, DesktopContext, Event};
 use dex_core::geometry::Rect;
-use dex_core::kill::KillSwitch;
+use dex_core::kill::{Generation, KillSwitch};
 use dex_core::media::Frame;
 use dex_core::safety::ControlMode;
 use dex_core::settings::{
-    Connection, InvalidSettings, KeySlot, Settings, Transcriber, Voice as VoiceSetting,
+    Connection, InvalidSettings, KeySlot, Listening, Settings, Transcriber, Voice as VoiceSetting,
 };
 use dex_perception::audio::{self, Audio, Heard, Speaker};
+use dex_perception::playback;
 use dex_perception::screen::{Drawings, ScreenCapture};
 use dex_transport::livekit::{JoinError, RoomConfig, join_as_desktop};
 use dex_transport::{DesktopEnd, Uplink};
@@ -48,6 +51,11 @@ use crate::voice::Narrator;
 /// screen changes or the patience runs out.
 const CONTEXT_PAUSE: Duration = Duration::from_millis(120);
 const CONTEXT_PATIENCE: Duration = Duration::from_millis(700);
+
+/// How long the user can go on without Dex's name after it has done something.
+const FOLLOW_UP: Duration = Duration::from_secs(8);
+/// How long Dex keeps looking at the screen once it is idle.
+const REST_AFTER: Duration = Duration::from_secs(12);
 
 /// Room around the pointer, as fractions of the screen, for the marks the overlay draws there.
 const MARK: (f64, f64) = (0.06, 0.08);
@@ -86,6 +94,8 @@ pub enum StartError {
 struct Shared {
     bus: EventBus,
     kill: KillSwitch,
+    /// How often Dex was silenced. What it was about to say then is not said any more.
+    hushes: AtomicU64,
     approvals: Approvals,
     session: Mutex<Option<Session>>,
 }
@@ -105,17 +115,41 @@ impl Shared {
         session.clone().filter(|session| !session.ended.is_cancelled())
     }
 
-    /// The kill switch: callable from any thread, never waits.
-    fn stop_now(&self) {
-        self.kill.trigger();
-        let Some(session) = self.session() else { return };
-        if let Some(speaker) = &session.speaker {
+    fn hushes(&self) -> u64 {
+        self.hushes.load(Ordering::Relaxed)
+    }
+
+    /// Silences Dex, but lets it go on with its work.
+    fn hush(&self) {
+        self.hushes.fetch_add(1, Ordering::Relaxed);
+        if let Some(Session { speaker: Some(speaker), .. }) = self.session() {
             speaker.silence();
         }
+    }
+
+    /// The kill switch: callable from any thread, never waits.
+    fn stop_now(&self) {
+        // Even if the message never arrives, the agent's actions are already stale.
+        self.kill.trigger();
+        self.fall_silent(ClientMessage::Cancel);
+    }
+
+    /// Stops because the user said so. The agent knows, and gets back what to do instead.
+    ///
+    /// Does nothing if everything since `asked` was stopped already, because then nothing may
+    /// start again either.
+    fn stop_for(&self, then: Option<String>, asked: Generation) {
+        if let Some(generation) = self.kill.renew(asked) {
+            self.fall_silent(ClientMessage::Stopped { generation, then });
+        }
+    }
+
+    fn fall_silent(&self, message: ClientMessage) {
+        self.hush();
+        let Some(session) = self.session() else { return };
         self.bus.publish(Event::Killed);
         session.runtime.spawn(async move {
-            // Even if this never arrives, the agent's actions are already stale.
-            let _ = session.uplink.send(Uplink::Message(ClientMessage::Cancel)).await;
+            let _ = session.uplink.send(Uplink::Message(message)).await;
         });
     }
 }
@@ -244,13 +278,12 @@ impl Engine {
         self.shared.stop_now();
     }
 
-    /// Sends a typed request. Returns `false` if no session is running.
+    /// Sends a typed request, which is done after everything asked before it. Returns `false` if
+    /// no session is running.
     pub async fn ask(&self, text: String) -> bool {
         let Some(session) = self.shared.session() else { return false };
-        if let Some(speaker) = &session.speaker {
-            speaker.silence();
-        }
-        let generation = self.shared.kill.trigger();
+        self.shared.hush();
+        let generation = self.shared.kill.generation();
         let message = ClientMessage::Text { text, generation };
         session.uplink.send(Uplink::Message(message)).await.is_ok()
     }
@@ -294,14 +327,27 @@ impl Engine {
         };
         let speaker = audio.as_ref().map(|audio| audio.speaker.clone());
         let (state, shown) = watch::channel(AgentState::Idle);
-        if let Some(speaker) = &speaker {
-            loops.spawn(hear(Arc::clone(shared), voice_rx, uplink.clone(), speaker.clone(), shown));
+        if hears && speaker.is_some() {
+            let listening = settings.listening;
+            loops.spawn(hear(
+                Arc::clone(shared),
+                voice_rx,
+                uplink.clone(),
+                listening,
+                shown.clone(),
+            ));
         }
 
-        let capture = if sees { self.watch_screen(&screen, &problems) } else { None };
+        let (rest, awake) = watch::channel(true);
+        // A remote agent does not notice that there is no picture any more, only that it is late.
+        if !remote {
+            loops.spawn(doze(shown, rest));
+        }
+        let capture =
+            if sees { self.watch_screen(&screen, awake.clone(), &problems) } else { None };
         let desktop = if sees { self.open_desktop(settings.control, &problems) } else { None };
         if let Some(desktop) = &desktop {
-            loops.spawn(describe(desktop.clone(), uplink.clone(), screen.subscribe()));
+            loops.spawn(describe(desktop.clone(), uplink.clone(), screen.subscribe(), awake));
         }
         let (acts, acts_rx) = mpsc::channel(16);
         let mode = settings.control;
@@ -358,11 +404,12 @@ impl Engine {
     fn watch_screen(
         &self,
         sink: &watch::Sender<Option<Frame>>,
+        awake: watch::Receiver<bool>,
         problems: &Problems,
     ) -> Option<ScreenCapture> {
         let later = problems.clone();
         let on_failure = move |error| later.report(&error);
-        ScreenCapture::start(sink.clone(), self.drawings.subscribe(), on_failure)
+        ScreenCapture::start(sink.clone(), self.drawings.subscribe(), awake, on_failure)
             .inspect_err(|error| problems.report(error))
             .ok()
     }
@@ -481,28 +528,131 @@ fn key_for(keys: &Keys, url: &str) -> Result<Option<SecretString>, InvalidSettin
     Ok(keys.get(&KeySlot::for_url(url)?).cloned())
 }
 
-/// Forwards speech to the agent, and stops everything the moment the user speaks up.
+/// Forwards speech to the agent, and tells it which of it is meant for Dex.
 async fn hear(
     shared: Arc<Shared>,
     mut heard: mpsc::Receiver<Heard>,
     uplink: mpsc::Sender<Uplink>,
-    speaker: Speaker,
-    state: watch::Receiver<AgentState>,
+    listening: Listening,
+    mut state: watch::Receiver<AgentState>,
 ) {
-    while let Some(event) = heard.recv().await {
+    let mut follow_up = FollowUp::default();
+    loop {
+        let event = tokio::select! {
+            event = heard.recv() => event,
+            Ok(()) = state.changed(), if listening == Listening::ByName => {
+                let now = *state.borrow_and_update();
+                let was_open = follow_up.is_open();
+                follow_up.follow(now, shared.kill.generation());
+                // Showing that no name is needed would be wrong while a song plays.
+                if follow_up.is_open() && others_play().await {
+                    follow_up.close();
+                }
+                if follow_up.is_open() != was_open {
+                    shared.bus.publish(Event::FollowUp { open: follow_up.is_open() });
+                }
+                continue;
+            }
+            () = follow_up.expired() => {
+                follow_up.close();
+                shared.bus.publish(Event::FollowUp { open: false });
+                continue;
+            }
+        };
         let message = match event {
-            Heard::Started => {
+            None => return,
+            Some(Heard::Started) if listening == Listening::Always => {
                 let generation = shared.kill.trigger();
-                speaker.silence();
+                shared.hush();
                 if *state.borrow() != AgentState::Idle {
                     shared.bus.publish(Event::BargeIn);
                 }
-                Uplink::Message(ClientMessage::SpeechStarted { generation })
+                let attention = Attention::Everything;
+                Uplink::Message(ClientMessage::SpeechStarted { generation, attention })
             }
-            Heard::Speech(chunk) => Uplink::Audio(chunk),
-            Heard::Ended => Uplink::Message(ClientMessage::SpeechEnded),
+            Some(Heard::Started) => {
+                let mut attention = Attention::Name;
+                if follow_up.is_open() {
+                    follow_up.close();
+                    shared.bus.publish(Event::FollowUp { open: false });
+                    if !others_play().await {
+                        attention = Attention::FollowUp;
+                    }
+                }
+                let generation = shared.kill.generation();
+                Uplink::Message(ClientMessage::SpeechStarted { generation, attention })
+            }
+            Some(Heard::Speech(chunk)) => Uplink::Audio(chunk),
+            Some(Heard::Ended) => Uplink::Message(ClientMessage::SpeechEnded),
         };
         if uplink.send(message).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn others_play() -> bool {
+    // If the task fails, a name too many is better than a song that gives orders.
+    tokio::task::spawn_blocking(playback::others_play).await.unwrap_or(true)
+}
+
+/// The moment after Dex has done something, when the user can go on without its name.
+#[derive(Debug, Default)]
+struct FollowUp {
+    /// The generation in which Dex began to work, while it does.
+    working: Option<Generation>,
+    until: Option<tokio::time::Instant>,
+}
+
+impl FollowUp {
+    fn follow(&mut self, state: AgentState, generation: Generation) {
+        match state {
+            AgentState::Thinking | AgentState::Speaking => {
+                self.working.get_or_insert(generation);
+                self.until = None;
+            }
+            AgentState::Listening => self.until = None,
+            // Whoever stopped Dex wants it to be quiet.
+            AgentState::Idle => {
+                if self.working.take() == Some(generation) {
+                    self.until = Some(tokio::time::Instant::now() + FOLLOW_UP);
+                }
+            }
+        }
+    }
+
+    const fn is_open(&self) -> bool {
+        self.until.is_some()
+    }
+
+    const fn close(&mut self) {
+        self.until = None;
+    }
+
+    /// Completes when the moment has passed.
+    async fn expired(&self) {
+        match self.until {
+            Some(until) => tokio::time::sleep_until(until).await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// Lets Dex look at the screen while it is needed, and a little longer. Nothing sees the screen
+/// while Dex is idle.
+async fn doze(mut state: watch::Receiver<AgentState>, awake: watch::Sender<bool>) {
+    loop {
+        if *state.borrow_and_update() != AgentState::Idle {
+            awake.send_replace(true);
+        } else if let Ok(changed) = tokio::time::timeout(REST_AFTER, state.changed()).await {
+            if changed.is_err() {
+                return;
+            }
+            continue;
+        } else {
+            awake.send_replace(false);
+        }
+        if state.changed().await.is_err() {
             return;
         }
     }
@@ -513,10 +663,21 @@ async fn describe(
     desktop: Desktop,
     uplink: mpsc::Sender<Uplink>,
     mut screen: watch::Receiver<Option<Frame>>,
+    mut awake: watch::Receiver<bool>,
 ) {
     let mut last = None;
     let mut moved = false;
     loop {
+        if !*awake.borrow_and_update() {
+            // Everything will be somewhere else by the time anyone wants to know.
+            let nothing = ClientMessage::Context(DesktopContext::default());
+            last = None;
+            if uplink.send(Uplink::Message(nothing)).await.is_err()
+                || awake.wait_for(|awake| *awake).await.is_err()
+            {
+                return;
+            }
+        }
         let now = desktop.context().await;
         // After a change the agent waits for a new description, even if it says the same.
         if moved || last.as_ref() != Some(&now) {
@@ -597,6 +758,99 @@ mod tests {
         };
         assert!(covers_both(start));
         assert!(!covers_both(start + FADE));
+    }
+
+    /// Runs `hear` on its own, and returns what the microphone hears, what the notch shows, and
+    /// what the agent gets.
+    fn listening(
+        listening: Listening,
+    ) -> (Arc<Shared>, mpsc::Sender<Heard>, watch::Sender<AgentState>, mpsc::Receiver<Uplink>) {
+        let shared = Arc::new(Shared::default());
+        let (heard, heard_rx) = mpsc::channel(8);
+        let (state, shown) = watch::channel(AgentState::Idle);
+        let (uplink, agent) = mpsc::channel(8);
+        tokio::spawn(hear(Arc::clone(&shared), heard_rx, uplink, listening, shown));
+        (shared, heard, state, agent)
+    }
+
+    fn attention(message: Option<Uplink>) -> Attention {
+        match message {
+            Some(Uplink::Message(ClientMessage::SpeechStarted { attention, .. })) => attention,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_voice_only_stops_dex_if_all_of_them_are_meant_for_it() {
+        for (choice, expected) in
+            [(Listening::ByName, Attention::Name), (Listening::Always, Attention::Everything)]
+        {
+            let (shared, heard, _state, mut agent) = listening(choice);
+            let (before, hushes) = (shared.kill.generation(), shared.hushes());
+            heard.send(Heard::Started).await.unwrap();
+            assert_eq!(attention(agent.recv().await), expected);
+            let interrupts = choice == Listening::Always;
+            assert_eq!(shared.kill.is_stale(before), interrupts);
+            assert_eq!(shared.hushes() != hushes, interrupts);
+        }
+    }
+
+    #[test]
+    fn a_follow_up_is_only_possible_right_after_work_that_nobody_stopped() {
+        let kill = KillSwitch::default();
+        let mut follow_up = FollowUp::default();
+        follow_up.follow(AgentState::Listening, kill.generation());
+        follow_up.follow(AgentState::Idle, kill.generation());
+        assert!(!follow_up.is_open(), "it did nothing");
+        for state in [AgentState::Thinking, AgentState::Speaking, AgentState::Idle] {
+            assert!(!follow_up.is_open());
+            follow_up.follow(state, kill.generation());
+        }
+        assert!(follow_up.is_open());
+        follow_up.follow(AgentState::Thinking, kill.generation());
+        assert!(!follow_up.is_open());
+        follow_up.follow(AgentState::Idle, kill.trigger());
+        assert!(!follow_up.is_open(), "it was stopped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dex_looks_away_once_it_is_idle() {
+        let (state, shown) = watch::channel(AgentState::Idle);
+        let (rest, awake) = watch::channel(true);
+        tokio::spawn(doze(shown, rest));
+        let look = async |millis| {
+            tokio::time::sleep(Duration::from_millis(millis)).await;
+            *awake.borrow()
+        };
+        assert!(look(1).await);
+        assert!(!look(12_001).await);
+        state.send_replace(AgentState::Listening);
+        assert!(look(1).await, "as soon as it is called");
+        assert!(look(60_000).await, "for as long as it works");
+        state.send_replace(AgentState::Idle);
+        assert!(look(11_000).await);
+        assert!(!look(2_000).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_typed_request_waits_its_turn_and_a_typed_stop_does_not() {
+        let engine = Engine::default();
+        let mut events = engine.bus().subscribe();
+        engine.start(&silent(), &Keys::new()).await.unwrap();
+        let before = engine.shared.kill.generation();
+        assert!(engine.ask("one".into()).await && engine.ask("two".into()).await);
+        assert!(!engine.shared.kill.is_stale(before));
+        assert!(engine.ask("stop, three".into()).await);
+        let mut asked = Vec::new();
+        while asked.last().is_none_or(|last| last != "three") {
+            if let Event::Caption(Caption { speaker: Who::User, delta, .. }) =
+                events.recv().await.unwrap()
+            {
+                asked.push(delta);
+            }
+        }
+        assert!(engine.shared.kill.is_stale(before));
+        assert!(!asked.contains(&"two".to_owned()), "{asked:?}");
     }
 
     #[tokio::test(start_paused = true)]

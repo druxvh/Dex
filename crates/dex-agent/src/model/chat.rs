@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{Exchange, INSTRUCTIONS, Observation, Report, ToolCall, ToolResult, Units};
+use crate::tools::View;
 use crate::{ServiceError, check, http, tools};
 
 /// Longest line accepted from a server, so a broken one cannot exhaust memory.
@@ -112,7 +113,7 @@ impl Chat {
         let mut content = show(seen, self.units);
         content.push(json!({"type": "text", "text": user}));
         messages.push(json!({"role": "user", "content": content}));
-        Turn { chat: self.clone(), messages, frame: seen.size(self.units) }
+        Turn { chat: self.clone(), messages, view: seen.view(self.units) }
     }
 
     /// Asks for a reply. Waits when the server wants a pause, because otherwise a free plan
@@ -171,8 +172,8 @@ impl Chat {
 pub struct Turn {
     chat: Chat,
     messages: Vec<Value>,
-    /// Size of the latest screenshot, which tool coordinates refer to.
-    frame: (u32, u32),
+    /// What the model saw last.
+    view: View,
 }
 
 impl Turn {
@@ -237,7 +238,7 @@ impl Turn {
                 return Err(ServiceError::Unreachable { service, detail });
             }
         }
-        let calls = reply.calls(self.frame);
+        let calls = reply.calls(&self.view);
         self.messages.push(reply.into_message());
         Ok(calls)
     }
@@ -249,7 +250,7 @@ impl Turn {
         }
         // Tool messages cannot carry images, so the new screen follows as the user.
         if let Some(seen) = seen {
-            self.frame = seen.size(self.chat.units);
+            self.view = seen.view(self.chat.units);
             self.messages.push(json!({"role": "user", "content": show(seen, self.chat.units)}));
         }
     }
@@ -362,17 +363,17 @@ impl Reply {
         }
     }
 
-    fn calls(&self, frame: (u32, u32)) -> Vec<ToolCall> {
+    fn calls(&self, view: &View) -> Vec<ToolCall> {
         self.calls
             .iter()
             .map(|call| {
                 // A tool without parameters may come with no arguments at all.
                 let arguments =
                     if call.arguments.trim().is_empty() { "{}" } else { &call.arguments };
-                let action = serde_json::from_str(arguments)
+                let actions = serde_json::from_str(arguments)
                     .map_err(|error| format!("invalid input: {error}"))
-                    .and_then(|input| tools::to_action(&call.name, input, frame));
-                ToolCall { id: call.id.clone(), action }
+                    .and_then(|input| tools::to_actions(&call.name, input, view));
+                ToolCall { id: call.id.clone(), actions }
             })
             .collect()
     }
@@ -465,7 +466,7 @@ mod tests {
             [Report::Text("On ".into()), Report::Text("it.".into())]
         );
         assert_eq!(calls.len(), 1);
-        assert!(matches!(calls[0].action, Ok(Action::Click { .. })), "{calls:?}");
+        assert!(matches!(calls[0].actions.as_deref(), Ok([Action::Click { .. }])), "{calls:?}");
         // Gemini rejects the next step if its signature is not returned.
         let echoed = &turn.messages.last().unwrap()["tool_calls"][0];
         assert_eq!(echoed["extra_content"]["google"]["thought_signature"], "abc");
@@ -491,7 +492,9 @@ mod tests {
         let mut turn = Chat::new(&choice, None).begin(&[], "click it", &seen());
         let (say, _said) = mpsc::channel(8);
         let calls = turn.step(&say).await.unwrap();
-        let Ok(Action::Click { at, .. }) = &calls[0].action else { panic!("{calls:?}") };
+        let Ok([Action::Click { at, .. }]) = calls[0].actions.as_deref() else {
+            panic!("{calls:?}")
+        };
         assert_eq!(*at, dex_core::geometry::Point::new(0.5, 0.25).unwrap());
     }
 

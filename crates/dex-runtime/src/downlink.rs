@@ -48,13 +48,13 @@ impl Downlink {
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut agent = AgentState::Idle;
         let mut sentences = Sentences::default();
-        let mut generation = self.shared.kill.generation();
+        let mut known = self.shared.hushes();
         // After an interruption, words that were already on their way are not spoken.
         let mut hushed = false;
         let mut hush = |hushed: &mut bool, sentences: &mut Sentences| {
-            let now = self.shared.kill.generation();
-            if now != generation {
-                generation = now;
+            let now = self.shared.hushes();
+            if now != known {
+                known = now;
                 *hushed = true;
                 *sentences = Sentences::default();
             }
@@ -68,6 +68,15 @@ impl Downlink {
                         Some(AgentMessage::State { state }) => {
                             agent = state;
                             hushed = false;
+                            if state == AgentState::Listening {
+                                // Nobody can speak to someone who goes on talking.
+                                self.shared.hush();
+                            }
+                            if let (Voice::Narrated(narrator), true) =
+                                (&self.voice, state != AgentState::Idle)
+                            {
+                                narrator.prepare();
+                            }
                         }
                         Some(AgentMessage::Caption(caption)) => {
                             if caption.speaker == Who::Agent && !hushed {
@@ -79,6 +88,15 @@ impl Downlink {
                             if self.acts.send(Act { id, action, generation }).await.is_err() {
                                 return;
                             }
+                        }
+                        Some(AgentMessage::Hearing { text }) => {
+                            self.shared.bus.publish(Event::Hearing { text });
+                        }
+                        Some(AgentMessage::Queue { tasks }) => {
+                            self.shared.bus.publish(Event::Queue { tasks });
+                        }
+                        Some(AgentMessage::Stop { then, generation }) => {
+                            self.shared.stop_for(then, generation);
                         }
                         Some(AgentMessage::Waiting { service, seconds }) => {
                             self.shared.bus.publish(Event::Waiting { service, seconds });
@@ -104,13 +122,13 @@ impl Downlink {
 
     fn narrate(&self, caption: &Caption, sentences: &mut Sentences) {
         let Voice::Narrated(narrator) = &self.voice else { return };
-        let generation = self.shared.kill.generation();
+        let hushes = self.shared.hushes();
         let mut ready = sentences.push(&caption.delta);
         if caption.done {
             ready.extend(sentences.finish());
         }
         for sentence in ready {
-            narrator.say(sentence, generation);
+            narrator.say(sentence, hushes);
         }
     }
 

@@ -6,7 +6,7 @@ import { useGlass } from "../lib/glass";
 import { type Look, SCALE } from "../lib/look";
 import { Beam } from "./Beam";
 import { Eyes } from "./Eyes";
-import type { Overlay } from "./model";
+import { type Overlay, readable } from "./model";
 import { lookedAt, type Mood, useMood } from "./mood";
 import { Question } from "./Question";
 import { Transcript } from "./Transcript";
@@ -96,8 +96,9 @@ export function Notch({ overlay, look, onResize, preview = false, mood: forced }
 }
 
 /** Nothing is going on and nothing is left to read. */
-function isQuiet({ state, asking, problem, lines, highlights }: Overlay): boolean {
-  return state === "idle" && !asking && !problem && lines.length + highlights.length === 0;
+function isQuiet({ state, asking, problem, lines, highlights, followUp }: Overlay): boolean {
+  const shown = lines.length + highlights.length;
+  return state === "idle" && !asking && !problem && !followUp && shown === 0;
 }
 
 /** The direction from the notch to a spot on the screen, from -1 to 1 each way. */
@@ -108,7 +109,8 @@ export function directionTo({ x, y }: Point, position: Position): Point {
 
 /** Shows one thing at a time, the most urgent first. */
 function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
-  const { asking, problem, pause, lines, doing } = overlay;
+  const { asking, problem, pause, doing, tasks } = overlay;
+  const lines = readable(overlay);
   let content: { key: string; body: ReactNode } | null = null;
   if (asking) {
     content = { key: `question-${asking.id}`, body: <Question record={asking} /> };
@@ -121,13 +123,21 @@ function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
     content = { key: "problem", body };
   } else if (pause) {
     content = { key: "pause", body: <p className="notch-pause">{pause}</p> };
-  } else if (captions && (lines.length > 0 || doing)) {
+  } else if (captions && (lines.length > 0 || doing || tasks.length > 0)) {
     const body = (
       <>
         {lines.length > 0 && <Transcript lines={lines} />}
         {doing && (
           <p className="notch-doing">
             <span>{doing}</span>
+          </p>
+        )}
+        {tasks[0] && (
+          <p className="notch-next">
+            <span>
+              <b>Next</b> {tasks[0]}
+            </span>
+            {tasks.length > 1 && <i>+{tasks.length - 1}</i>}
           </p>
         )}
       </>

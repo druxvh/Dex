@@ -28,7 +28,19 @@ service: string,
 /**
  * Length of the pause.
  */
-seconds: number, } | { "type": "barge_in" } | { "type": "killed" } | { "type": "appearance" } & Appearance | { "type": "problem", 
+seconds: number, } | { "type": "hearing", 
+/**
+ * The words up to now.
+ */
+text: string, } | { "type": "follow_up", 
+/**
+ * It does.
+ */
+open: boolean, } | { "type": "queue", 
+/**
+ * What the user asked for, the next one first.
+ */
+tasks: Array<string>, } | { "type": "barge_in" } | { "type": "killed" } | { "type": "appearance" } & Appearance | { "type": "problem", 
 /**
  * What happened and what to do about it.
  */

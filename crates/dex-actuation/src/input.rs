@@ -12,13 +12,15 @@ use dex_core::safety::{Target, is_unchanged};
 use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse, Settings};
 
 use crate::glide::{self, glide};
-use crate::{ActuationError, accessibility};
+use crate::{ActuationError, accessibility, apps};
 
 /// Time for an application to notice the pointer before the button goes down.
 const SETTLE: Duration = Duration::from_millis(40);
 /// How long the user may take to let go of the modifier keys, for example after approving
 /// an action with a shortcut.
 const RELEASE_PATIENCE: Duration = Duration::from_millis(1_500);
+/// How long a field may take to get the cursor after a click.
+const FOCUS_PATIENCE: Duration = Duration::from_millis(1_500);
 /// Characters typed between two looks at the kill switch.
 const TYPING_BURST: usize = 8;
 /// Pause between bursts. Some applications drop characters that arrive faster.
@@ -96,7 +98,7 @@ impl Hands {
         match action {
             // The overlay draws these.
             Action::Annotate { .. } | Action::ClearOverlay => Ok(()),
-            Action::Click { at, button, double } => {
+            Action::Click { at, button, double, into, .. } => {
                 let expected = self.move_to(*at, generation)?;
                 if let Some(last) = self.last_click {
                     thread::sleep(self.double_click.saturating_sub(last.elapsed()));
@@ -118,8 +120,16 @@ impl Hands {
                     self.enigo.button(button, Direction::Click).map_err(refused)?;
                     self.last_click = Some(Instant::now());
                 }
-                Ok(())
+                if *into { self.wait_for_cursor((x, y), generation) } else { Ok(()) }
             }
+            Action::OpenApp { name } => {
+                let app = apps::find(name)?;
+                if !is_unchanged(approved, Some(&app.target())) {
+                    return Err(ActuationError::Changed);
+                }
+                apps::open(&app, || self.check(generation))
+            }
+            Action::OpenWebsite { address } => apps::visit(address, || self.check(generation)),
             Action::Type { text } => self.type_text(text, approved, generation),
             Action::Hotkey { modifiers, key } => {
                 if !is_unchanged(approved, accessibility::focused().as_ref()) {
@@ -155,6 +165,24 @@ impl Hands {
             thread::sleep(POLL);
         }
         Ok(())
+    }
+
+    /// Waits until the field at a point is the one that gets what is typed.
+    fn wait_for_cursor(
+        &self,
+        point: (i32, i32),
+        generation: Generation,
+    ) -> Result<(), ActuationError> {
+        const POLL: Duration = Duration::from_millis(20);
+        let deadline = Instant::now() + FOCUS_PATIENCE;
+        while !accessibility::focused().is_some_and(|field| takes_text_at(&field, point)) {
+            self.check(generation)?;
+            if Instant::now() > deadline {
+                return Err(ActuationError::NoFocus);
+            }
+            thread::sleep(POLL);
+        }
+        self.check(generation)
     }
 
     /// Moves the pointer, then makes sure the user did not grab the mouse meanwhile.
@@ -356,9 +384,33 @@ const fn named_key(key: Key) -> enigo::Key {
     }
 }
 
+/// Returns whether `focused` is a field that covers a point.
+fn takes_text_at(focused: &Target, (x, y): (i32, i32)) -> bool {
+    focused.editable
+        && focused.place.edges.is_some_and(|[left, top, right, bottom]| {
+            (left..=right).contains(&x) && (top..=bottom).contains(&y)
+        })
+}
+
 #[cfg(test)]
 mod tests {
+    use dex_core::safety::Place;
+
     use super::*;
+
+    #[test]
+    fn only_the_field_that_was_clicked_gets_the_text() {
+        let field = |editable, edges| Target {
+            editable,
+            place: Place { edges, ..Place::default() },
+            ..Target::default()
+        };
+        let search = Some([100, 100, 300, 120]);
+        assert!(takes_text_at(&field(true, search), (200, 110)));
+        assert!(!takes_text_at(&field(true, Some([100, 200, 300, 400])), (200, 110)), "another");
+        assert!(!takes_text_at(&field(false, search), (200, 110)), "the page around it");
+        assert!(!takes_text_at(&field(true, None), (200, 110)), "nobody knows");
+    }
 
     #[test]
     fn scrolling_in_steps_covers_exactly_the_distance() {

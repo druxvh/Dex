@@ -6,6 +6,7 @@ mod account;
 mod commands;
 mod glass;
 mod history;
+mod speed;
 mod store;
 mod windows;
 
@@ -144,7 +145,16 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
             warn!(%error, keys, "could not register a shortcut");
         }
     }
-    windows::open_settings(app)?;
+    if speed::is_wanted() {
+        let app = app.clone();
+        spawn(async move {
+            if let Err(error) = speed::run(app).await {
+                error!(%error, "the speed test failed");
+            }
+        });
+    } else {
+        windows::open_settings(app)?;
+    }
     Ok(())
 }
 

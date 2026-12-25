@@ -5,6 +5,12 @@ use std::sync::Arc;
 /// Sample rate of microphone audio, which is what speech models expect.
 pub const MIC_SAMPLE_RATE: u32 = 16_000;
 
+/// Silence, in samples at [`MIC_SAMPLE_RATE`], after which the user counts as done speaking.
+///
+/// Long enough for a pause between words. Every reply waits for it, but whoever transcribes can
+/// use the time: nothing new is said in it.
+pub const SPEECH_PAUSE: usize = 8_192;
+
 /// Limits that keep a frame at the size every supported model sees it at.
 ///
 /// Vision models silently shrink larger images, which would shift every coordinate they

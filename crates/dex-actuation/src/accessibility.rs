@@ -5,7 +5,7 @@
 //! refuses it, and a question that could reach Dex by surprise runs on the main thread.
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{context, element_at, focus, focused, limit_waits};
+pub(crate) use macos::{context, element_at, focus, focused, has_window, limit_waits};
 #[cfg(target_os = "macos")]
 pub use macos::{has_permission, request_permission};
 
@@ -20,6 +20,7 @@ mod macos {
     use std::collections::VecDeque;
     use std::ffi::c_void;
     use std::ptr::{self, NonNull};
+    use std::sync::atomic::{AtomicI32, Ordering};
     use std::time::{Duration, Instant};
 
     use dex_core::event::{Control, DesktopContext};
@@ -28,8 +29,8 @@ mod macos {
     use dispatch2::run_on_main;
     use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWorkspace};
     use objc2_application_services::{
-        AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue,
-        AXValueType, kAXTrustedCheckOptionPrompt,
+        AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
+        AXUIElement, AXValue, AXValueType, kAXTrustedCheckOptionPrompt,
     };
     use objc2_core_foundation::{
         CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGPoint, CGSize,
@@ -40,11 +41,13 @@ mod macos {
     /// A frozen application must not freeze Dex.
     const TIMEOUT_SECONDS: f32 = 0.25;
     /// Elements visited while looking for controls. Large web pages have many thousands.
-    const MAX_VISITED: usize = 600;
+    const MAX_VISITED: usize = 3_000;
     /// Longest time spent on that. Clicks and key presses wait behind it.
-    const MAX_WALK: Duration = Duration::from_millis(700);
+    const MAX_WALK: Duration = Duration::from_millis(500);
     /// Controls reported to the model.
-    const MAX_CONTROLS: usize = 60;
+    const MAX_CONTROLS: usize = 80;
+    /// Those around a web page, such as tabs and bookmarks, if the page has enough of its own.
+    const MAX_AROUND: usize = 25;
     /// Longest name reported. Some applications expose whole documents as a label.
     const MAX_LABEL_CHARS: usize = 80;
 
@@ -53,8 +56,8 @@ mod macos {
         &["AXApplication", "AXScrollArea", "AXSplitGroup", "AXUnknown", "AXWebArea", "AXWindow"];
     /// Roles that take text.
     const EDITABLE_ROLES: &[&str] = &["AXComboBox", "AXTextArea", "AXTextField"];
-    /// How far up to look for the button around an icon or a word.
-    const MAX_ANCESTORS: usize = 4;
+    /// How far up to look for the button around an icon or a word. Web pages nest deeply.
+    const MAX_ANCESTORS: usize = 8;
     const INTERACTIVE_ROLES: &[&str] = &[
         "AXButton",
         "AXCheckBox",
@@ -227,12 +230,20 @@ mod macos {
         std::process::id().cast_signed()
     }
 
+    /// Returns whether an application shows a window.
+    pub(crate) fn has_window(process: i32) -> bool {
+        // SAFETY: any process id is valid; for a dead process every query fails.
+        let app = unsafe { AXUIElement::new_application(process) };
+        attribute::<AXUIElement>(&app, "AXFocusedWindow").is_some()
+    }
+
     pub(crate) fn context(display: (u32, u32)) -> DesktopContext {
         let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
             return DesktopContext::default();
         };
         // SAFETY: any process id is valid; for a dead process every query fails.
         let element = unsafe { AXUIElement::new_application(app.processIdentifier()) };
+        ask_for_web_pages(&element);
         let window: Option<CFRetained<AXUIElement>> = attribute(&element, "AXFocusedWindow");
         DesktopContext {
             app: app.localizedName().map(|name| name.to_string()),
@@ -241,34 +252,124 @@ mod macos {
         }
     }
 
-    /// Collects named, visible, interactive elements breadth-first.
+    /// Browsers and applications made with web technology say what is on a page only once
+    /// someone wants to know. Others ignore this.
+    fn ask_for_web_pages(app: &AXUIElement) {
+        static LAST: AtomicI32 = AtomicI32::new(0);
+        let process = process(app);
+        if process == own_process() || LAST.load(Ordering::Relaxed) == process {
+            return;
+        }
+        // Chromium notices the question.
+        let role = query_text(app, "AXRole");
+        // Electron documents this switch for tools like Dex.
+        let switch = CFString::from_static_str("AXManualAccessibility");
+        // SAFETY: both arguments are valid objects, and the value is a boolean as documented.
+        let status = unsafe { app.set_attribute_value(&switch, CFBoolean::new(true)) };
+        if role.is_ok() && is_answer(status) {
+            LAST.store(process, Ordering::Relaxed);
+        }
+    }
+
+    /// Returns whether an application has heard a request, even if it means nothing to it. One
+    /// that is still starting has not, and has to be asked again.
+    fn is_answer(status: AXError) -> bool {
+        !matches!(status, AXError::CannotComplete | AXError::InvalidUIElement)
+    }
+
+    /// What a walk through a window asks each element, in one go: every question takes a trip
+    /// to the other application.
+    const QUESTIONS: [&str; 9] = [
+        "AXRole",
+        "AXChildren",
+        "AXPosition",
+        "AXSize",
+        "AXEnabled",
+        "AXTitle",
+        "AXDescription",
+        "AXPlaceholderValue",
+        "AXHelp",
+    ];
+
+    /// Collects visible, interactive elements breadth-first.
     fn controls(window: CFRetained<AXUIElement>, display: (u32, u32)) -> Vec<Control> {
-        let mut queue = VecDeque::from([window]);
-        let mut found = Vec::new();
+        let questions = QUESTIONS.map(CFString::from_static_str);
+        let questions = CFArray::from_retained_objects(&questions);
+        let mut queue = VecDeque::from([(window, false)]);
+        // In a web page, and around it.
+        let mut found = [Vec::new(), Vec::new()];
         let start = Instant::now();
         for _ in 0..MAX_VISITED {
-            if start.elapsed() > MAX_WALK {
+            if start.elapsed() > MAX_WALK || found[0].len() >= MAX_CONTROLS {
                 break;
             }
-            let Some(element) = queue.pop_front() else { break };
-            if let Some(role) = text(&element, "AXRole")
-                && INTERACTIVE_ROLES.contains(&role.as_str())
-                && let Some(name) = names(&element, &role).unwrap_or_default().first()
-                && let Some(center) = center(&element, display)
+            let Some((element, mut is_page)) = queue.pop_front() else { break };
+            let Some(answers) = answers(&element, questions.as_opaque()) else { continue };
+            let text = |index: usize| {
+                let answer: CFRetained<CFString> = answers.get(index)?.downcast().ok()?;
+                Some(answer.to_string().trim().to_owned()).filter(|text| !text.is_empty())
+            };
+            let role = text(0).unwrap_or_default();
+            is_page |= role == "AXWebArea";
+            let area = answers.get(2).zip(answers.get(3)).and_then(|(position, size)| {
+                Some((
+                    unpack::<CGPoint>(&*position.downcast().ok()?, AXValueType::CGPoint)?,
+                    unpack::<CGSize>(&*size.downcast().ok()?, AXValueType::CGSize)?,
+                ))
+            });
+            let is_off = answers
+                .get(4)
+                .and_then(|answer| answer.downcast::<CFBoolean>().ok())
+                .is_some_and(|is_on| !is_on.as_bool());
+            if INTERACTIVE_ROLES.contains(&role.as_str())
+                && !is_off
+                && let Some(center) = area.and_then(|area| center(area, display))
             {
-                let label = name.chars().take(MAX_LABEL_CHARS).collect();
-                found.push(Control { role, label, center });
-                if found.len() == MAX_CONTROLS {
-                    break;
+                let name = (5..QUESTIONS.len()).find_map(text).unwrap_or_default();
+                // A field is of use without a name, but an unknown button is not.
+                if !name.is_empty() || EDITABLE_ROLES.contains(&role.as_str()) {
+                    let label = name.chars().take(MAX_LABEL_CHARS).collect();
+                    found[usize::from(!is_page)].push(Control { role, label, center });
                 }
             }
-            if let Some(children) = attribute::<CFArray>(&element, "AXChildren") {
+            if let Some(children) =
+                answers.get(1).and_then(|answer| answer.downcast::<CFArray>().ok())
+            {
                 // SAFETY: arrays that applications return through this API hold CF objects.
                 let children = unsafe { children.cast_unchecked::<CFType>() };
-                queue.extend(children.iter().filter_map(|child| child.downcast().ok()));
+                let children = children.iter().filter_map(|child| child.downcast().ok());
+                queue.extend(children.map(|child| (child, is_page)));
             }
         }
-        found
+        let [mut controls, mut around] = found;
+        around.truncate(MAX_AROUND.max(MAX_CONTROLS - controls.len()));
+        controls.truncate(MAX_CONTROLS - around.len());
+        controls.extend(around);
+        controls
+    }
+
+    /// Returns one answer for each question, or something of another type where there is none.
+    fn answers(element: &AXUIElement, questions: &CFArray) -> Option<CFRetained<CFArray<CFType>>> {
+        if process(element) == own_process() {
+            return None; // see the top of this file
+        }
+        let mut values: *const CFArray = ptr::null();
+        // SAFETY: `questions` holds strings, and `values` is a valid place for one pointer that
+        // outlives the call.
+        let status = unsafe {
+            element.copy_multiple_attribute_values(
+                questions,
+                AXCopyMultipleAttributeOptions::empty(),
+                NonNull::from(&mut values),
+            )
+        };
+        if status != AXError::Success {
+            return None;
+        }
+        let values = NonNull::new(values.cast_mut())?;
+        // SAFETY: on success the API returns a reference that the caller owns, to an array of CF
+        // objects.
+        Some(unsafe { CFRetained::cast_unchecked(CFRetained::from_raw(values)) })
     }
 
     /// Fails if the application does not answer, because then a password field could look
@@ -343,8 +444,7 @@ mod macos {
         Some(rounded([position.x, position.y, right, bottom]))
     }
 
-    fn center(element: &AXUIElement, display: (u32, u32)) -> Option<Point> {
-        let (position, size) = frame(element)?;
+    fn center((position, size): (CGPoint, CGSize), display: (u32, u32)) -> Option<Point> {
         let x = (position.x + size.width / 2.0) / f64::from(display.0);
         let y = (position.y + size.height / 2.0) / f64::from(display.1);
         // Fails for elements scrolled out of view or on another display, as it should.
@@ -353,10 +453,14 @@ mod macos {
 
     /// Reads a `CGPoint` or `CGSize` attribute. `kind` must describe `T`.
     fn geometry<T: Default>(element: &AXUIElement, name: &str, kind: AXValueType) -> Option<T> {
-        let value: CFRetained<AXValue> = attribute(element, name)?;
+        unpack(&*attribute(element, name)?, kind)
+    }
+
+    /// Reads a `CGPoint` or `CGSize`. `kind` must describe `T`.
+    fn unpack<T: Default>(value: &AXValue, kind: AXValueType) -> Option<T> {
         let mut out = T::default();
         // SAFETY: the API checks that the value is of type `kind` and writes only if so.
-        // Both callers pass the kind that matches `T`, so the write fits into `out`.
+        // Every caller passes the kind that matches `T`, so the write fits into `out`.
         let copied = unsafe { value.value(kind, NonNull::from(&mut out).cast::<c_void>()) };
         copied.then_some(out)
     }
@@ -416,6 +520,12 @@ mod macos {
         fn dex_never_asks_about_its_own_windows() {
             let role = query::<CFString>(&own_element(), "AXRole");
             assert_eq!(role.err(), Some(AXError::CannotComplete), "the system was asked");
+        }
+
+        #[test]
+        fn an_application_that_did_not_hear_is_asked_again() {
+            assert!(is_answer(AXError::Success) && is_answer(AXError::AttributeUnsupported));
+            assert!(!is_answer(AXError::CannotComplete), "it is still starting");
         }
 
         #[test]

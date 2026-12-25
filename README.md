@@ -38,6 +38,14 @@ The app is then in `target/release/bundle/macos`.
 | <kbd>Esc</kbd> <kbd>Esc</kbd> | Stop Dex at once                     |
 | <kbd>⌥Y</kbd> / <kbd>⌥N</kbd> | Allow or refuse, while Dex is asking |
 
+## Just say its name
+
+"Hey Dex, open Safari and play some music." Dex rests until it hears its name, and ignores music and
+other people until then. Right after it has done something, you can go on without the name. Ask for
+several things in a row, and it does one after the other. "Dex, stop" stops it.
+
+If you'd rather have it react to every word, choose **Always** in **Settings → Voice**.
+
 ## Bring your own model
 
 Choose Anthropic, OpenAI, Google, or any server that speaks OpenAI's Chat Completions protocol,
@@ -60,13 +68,16 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
   **Ask always** asks before every action. **Full control** does everything without asking.
+- In **Guarded** it also asks before it opens a website, and shows you the whole address: the site
+  learns everything in it.
 - You see what it does: the pointer glides with a ring around it, and the notch says what is next.
 - Moving the mouse while Dex acts stops it, and so does <kbd>Esc</kbd> <kbd>Esc</kbd>.
 - Dex never types into password fields, in any mode.
 - **Settings → History** lists what Dex did. It stays on your Mac, without the text Dex typed, for
   30 days, 7 days or not at all.
-- While a session with a real model runs, screenshots go to the provider you chose. Speech is
-  detected on your Mac, and only what you say is sent to be transcribed.
+- While Dex works on something with a real model, screenshots go to the provider you chose. When it
+  is idle it does not look at the screen. Speech is detected on your Mac, and only speech is sent to
+  the speech server you chose, which can be on your Mac too.
 
 macOS asks for Screen Recording, Accessibility and Microphone access. Dex works without them, with
 less: it can always be typed to.
@@ -88,3 +99,7 @@ Then choose **LiveKit room** in Settings.
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together.
 [CLAUDE.md](CLAUDE.md) has the commands, rules and which skill to use for what. The skills are
 pinned in `.claude/skills.lock`, and `scripts/setup-skills.sh` installs them.
+
+To see how fast Dex is on your Mac and with your model, quit it and run
+`open -a Dex --args --speed-test`. It works on ten harmless tasks while you watch, which takes a few
+minutes, and then opens a table with the times. Moving the mouse stops the task it is working on.

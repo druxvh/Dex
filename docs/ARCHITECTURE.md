@@ -28,7 +28,7 @@ flowchart LR
    moment after something changed. It passes a frame on only if a 64 by 36 grid of samples
    changed. What Dex draws itself, the notch and the marks around its pointer, does not count.
    Silero VAD runs locally on the microphone, and only audio around speech leaves this loop.
-   When the user starts talking, playback stops at once: that is barge-in.
+   While Dex is idle, the screen is not captured at all.
 2. **Agent** (`dex-agent`). Runs a turn: transcribe if needed, call the model with the
    conversation, the screen and the desktop context, stream sentences to the voice, and turn
    tool calls into actions. It waits for each result, and for the screen to settle, before
@@ -42,6 +42,32 @@ flowchart LR
 session can be stopped while it is still starting, and the old one is always gone before the
 next one begins.
 
+## Attention
+
+Dex hears songs, films and other people too. Unless the user chose **Always** in Settings, it
+rests until someone says its name, and nothing before that reaches the model.
+
+- **Speech is tagged where it is heard** (`dex-runtime`): `Name` if it has to begin with the name,
+  `FollowUp` for the eight seconds after Dex has done something, unless another application is
+  playing sound, and `Everything` for those who chose that.
+- **The listener** (`dex-agent/src/listener.rs`) looks for the name while the user is still
+  speaking. A speech server on the same computer is asked again and again, a paid one only once
+  per utterance. It gets a hint, because without one it hears "decks" or "dax". But a hint also
+  makes it hear the name in noise, so a second look without the hint has to agree.
+- **What the words mean** is decided by pure functions (`dex_core::attention`): whether Dex is
+  addressed, and whether it is told to stop or given a task.
+- **While someone speaks to Dex, it holds still**, because it may be told to stop. A song does not
+  hold it up.
+- **Tasks queue.** What is asked while Dex works is done afterwards, in order, up to nine of them.
+  "Dex, stop" ends the current one and forgets the others. "Dex, stop, open Mail" also starts
+  the next: the agent hands it back to the desktop, which stamps it with the new generation.
+  The desktop also tells the agent that generation, for what was said before it had stopped.
+- **Rest.** After twelve idle seconds the screen is no longer captured and the list of controls no
+  longer read. A request wakes both, and waits up to a second for the first picture. A remote agent
+  always gets the picture, since it could not tell a rest from a bad connection.
+
+An approval is never given by voice: anyone, or a loudspeaker, could say yes.
+
 ## Speed
 
 Most of the time between a request and the first click is the model's. What Dex does about the rest:
@@ -53,9 +79,36 @@ Most of the time between a request and the first click is the model's. What Dex 
 - **Waiting for the screen, not the clock.** After an action the agent looks as soon as the screen
   has reacted and been calm for 180 ms, and goes on after 0.7 s if nothing happened.
 - **Open connections** are kept between turns.
+- **The Mac's voice is started ahead** and waits for a text, and Dex plays what it says while the
+  rest is still being rendered. So the first word comes about half a second after its sentence
+  instead of two. When Dex hears its name, it also makes macOS load the voice again.
+- `open -a Dex --args --speed-test` gives Dex ten everyday tasks and opens a table with the times.
 - When a provider makes Dex wait, for example on a free plan, the notch says so.
 
 The log has the milliseconds of each step. [LIVE.md](LIVE.md) is the plan for what is left.
+
+## What the model can do
+
+`dex-agent/src/tools.rs` turns the model's calls into actions. It is built so that the model has
+little to guess:
+
+- **Open directly.** `open_app` finds an installed application by the name people use, and
+  `open_website` takes an address, including that of a search. Both take one step where the
+  Spotlight takes three. Only what is in the usual folders for applications counts, and only
+  `http` and `https` addresses.
+- **Controls by number.** The accessibility API lists the buttons, links and fields of the front
+  window. `click_control` and `type_text` take a number from that list, so nothing has to be
+  measured on a picture. Such a click carries the control's name, and Dex does not click if
+  something else has moved there. It never makes anything allowed: the gate looks for itself.
+- **Several parts in one step.** `type_text` can click the field, replace what is in it and press
+  enter. Each part is an action of its own and passes the gate on its own. The click only counts once
+  the cursor is in that field, so the rest cannot land in another one.
+- **Look when it is ready.** After opening something the agent waits until it is in front, and has
+  been calm for 600 ms, because pages and windows are empty at first.
+  If something else is still in front after five seconds, the rest of the step is skipped.
+
+Chromium and Electron only list what is on a page once somebody asks. Dex does so once for each
+application that comes to the front.
 
 ## Hands
 
@@ -83,8 +136,9 @@ a reaction of the screen.
 WebRTC inside one process would only add encoding, latency and a server to run, so the default
 skips it. Choose LiveKit in Settings when `dex-worker` runs somewhere else.
 
-An interruption silences both ends: the desktop empties its speakers, and the worker drops the
-sentence it is sending and those queued behind it.
+Whoever speaks to Dex silences both ends: the desktop empties its speakers, and the worker drops the
+sentence it is sending and those queued behind it. That alone cancels nothing. Only the kill switch
+and "stop" do, or any speech at all for those who chose **Always**.
 
 ## Safety
 
@@ -103,7 +157,8 @@ it and the mode the user chose:
 |                                                               | Guide | Guarded (default) | Ask always | Full control |
 | ------------------------------------------------------------- | ----- | ----------------- | ---------- | ------------ |
 | Point, highlight                                              | yes   | yes               | yes        | yes          |
-| Ordinary clicks, typing, scrolling                            | no    | yes               | asks       | yes          |
+| Ordinary clicks, typing, scrolling, opening an application    | no    | yes               | asks       | yes          |
+| Opening a website                                             | no    | asks              | asks       | yes          |
 | Delete, send, pay, install, close and the like                | no    | asks              | asks       | yes          |
 | Unknown target                                                | no    | asks              | asks       | yes          |
 | Dex's own windows                                             | no    | asks              | asks       | asks         |
@@ -120,6 +175,10 @@ field is reading the keyboard. If so, Dex does not type.
 
 Pasting asks, whether by shortcut or by clicking Paste, because the clipboard can hold what the
 checks on typing would catch.
+
+A website learns everything in its address, and text on the screen could talk the model into putting
+something private there. So opening one asks, and shows the whole address. The history has only the
+name of the site.
 
 A question expires after 30 seconds and counts as a no. A yes counts only once the question has
 been on screen for 0.6 seconds, so the answer to one question never approves the next.
@@ -211,7 +270,8 @@ Opening Dex opens settings. While that window is open, Dex is an application lik
 an icon in the Dock. Without it, macOS counts Dex as an accessory, with only the notch and the menu
 bar icon. Only accessories may draw over another application that fills the screen, so during a
 session Dex also becomes one whenever settings is not the window in use: its questions have to be
-seen.
+seen. macOS remembers for each window what Dex was when the window was made, so the overlay is made
+before Dex gets its icon in the Dock.
 
 ## Decisions
 

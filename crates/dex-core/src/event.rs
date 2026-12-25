@@ -140,6 +140,21 @@ pub enum Event {
         /// Length of the pause.
         seconds: u32,
     },
+    /// What the user has said so far. The next one replaces it.
+    Hearing {
+        /// The words up to now.
+        text: String,
+    },
+    /// Whether Dex takes the next words for a request even without its name.
+    FollowUp {
+        /// It does.
+        open: bool,
+    },
+    /// Tasks that wait until the current one is done.
+    Queue {
+        /// What the user asked for, the next one first.
+        tasks: Vec<String>,
+    },
     /// The user started speaking over the agent.
     BargeIn,
     /// The kill switch fired.
@@ -175,6 +190,20 @@ pub struct Control {
     pub center: crate::geometry::Point,
 }
 
+/// Which words are meant for Dex.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attention {
+    /// All of them.
+    #[default]
+    Everything,
+    /// Those that follow its name. Until it falls, nothing stops and nothing shows.
+    Name,
+    /// All of them, because Dex just did something and the user may have more to say. Falls back
+    /// to [`Self::Name`] while others are talking as well.
+    FollowUp,
+}
+
 /// A message from the desktop to the agent (`context` data channel).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -186,10 +215,13 @@ pub enum ClientMessage {
         /// Stamp for every action this request leads to.
         generation: Generation,
     },
-    /// The user started speaking. Stop talking immediately.
+    /// Someone started speaking.
     SpeechStarted {
         /// Stamp for every action this request leads to.
         generation: Generation,
+        /// Whether that is meant for Dex. If it is, stop talking immediately.
+        #[serde(default)]
+        attention: Attention,
     },
     /// The user stopped speaking. The audio since [`Self::SpeechStarted`] is one request.
     SpeechEnded,
@@ -201,6 +233,14 @@ pub enum ClientMessage {
         id: ActionId,
         /// What became of it.
         status: ActionStatus,
+    },
+    /// The desktop has stopped, as [`AgentMessage::Stop`] asked. What the user said after that may
+    /// have the old stamp, and needs this one.
+    Stopped {
+        /// Stamp for everything after the stop.
+        generation: Generation,
+        /// What to do instead.
+        then: Option<String>,
     },
     /// The user hit the kill switch. Abandon the current turn.
     Cancel,
@@ -225,6 +265,23 @@ pub enum AgentMessage {
         action: Action,
         /// The stamp of the request behind it. The desktop drops the action if that
         /// request has been cancelled.
+        generation: Generation,
+    },
+    /// What the user has said so far.
+    Hearing {
+        /// The words up to now.
+        text: String,
+    },
+    /// Tasks that wait until the current one is done. Sent whenever that changes.
+    Queue {
+        /// What the user asked for, the next one first.
+        tasks: Vec<String>,
+    },
+    /// The user said to stop. The agent has dropped everything, and so must the desktop.
+    Stop {
+        /// What they want instead. Comes back with a new stamp, in [`ClientMessage::Stopped`].
+        then: Option<String>,
+        /// Stamp of the request to stop.
         generation: Generation,
     },
     /// The model's server asked for a pause, and the agent goes on after it.

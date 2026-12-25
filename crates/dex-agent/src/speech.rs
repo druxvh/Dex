@@ -3,11 +3,13 @@
 //! OpenAI, Groq and local servers such as `whisper.cpp` and Kokoro all speak it.
 
 use dex_core::media::{AudioChunk, MIC_SAMPLE_RATE};
+use dex_core::settings::is_local;
 use reqwest::multipart::{Form, Part};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::listener::Hear;
 use crate::{ServiceError, check, http};
 
 const SERVICE: &str = "The speech server";
@@ -20,6 +22,8 @@ pub const SPEECH_SAMPLE_RATE: u32 = 24_000;
 pub struct Ears {
     http: reqwest::Client,
     base_url: String,
+    /// The server runs on this computer.
+    is_local: bool,
     model: String,
     key: Option<SecretString>,
 }
@@ -31,6 +35,7 @@ impl Ears {
         Self {
             http: http(),
             base_url: base_url.trim_end_matches('/').to_owned(),
+            is_local: is_local(base_url),
             model: model.to_owned(),
             key,
         }
@@ -38,24 +43,63 @@ impl Ears {
 
     /// Transcribes one utterance recorded at [`MIC_SAMPLE_RATE`].
     ///
+    /// `hint` is a text in the same style, with words that would otherwise be misheard. Whatever
+    /// is in it may turn up in the transcript of a silence.
+    ///
     /// # Errors
     ///
     /// Fails if the server cannot be reached or rejects the request.
-    pub async fn transcribe(&self, samples: &[i16]) -> Result<String, ServiceError> {
+    pub async fn transcribe(
+        &self,
+        samples: &[i16],
+        hint: Option<&'static str>,
+    ) -> Result<String, ServiceError> {
         #[derive(Deserialize)]
         struct Transcript {
             text: String,
         }
-        let form = Form::new()
+        let mut form = Form::new()
             .text("model", self.model.clone())
             .part("file", Part::bytes(wav(samples)).file_name("speech.wav"));
+        if let Some(hint) = hint {
+            form = form.text("prompt", hint);
+        }
+        if self.is_local {
+            // `whisper.cpp` works through half a minute of silence otherwise, and starts over if
+            // it is not sure of itself. Other servers ignore what they do not know, but only
+            // those on this computer were tried.
+            form = form
+                .text("audio_ctx", audio_context(samples.len()).to_string())
+                .text("temperature_inc", "0");
+        }
         let request =
             self.http.post(format!("{}/audio/transcriptions", self.base_url)).multipart(form);
         let response = check(SERVICE, authorize(request, self.key.as_ref()).send().await).await?;
         let transcript: Transcript =
             response.json().await.map_err(|error| ServiceError::unreachable(SERVICE, &error))?;
-        Ok(transcript.text.trim().to_owned())
+        // Some servers put long speech on several lines.
+        Ok(transcript.text.split_whitespace().collect::<Vec<_>>().join(" "))
     }
+}
+
+impl Hear for Ears {
+    fn is_local(&self) -> bool {
+        self.is_local
+    }
+
+    fn transcribe(
+        &self,
+        samples: &[i16],
+        hint: Option<&'static str>,
+    ) -> impl Future<Output = Result<String, ServiceError>> + Send {
+        Self::transcribe(self, samples, hint)
+    }
+}
+
+/// Returns how much of its attention Whisper needs for a recording: 50 steps per second, and some
+/// room, without which it loses the last words.
+fn audio_context(samples: usize) -> usize {
+    (samples * 50 / MIC_SAMPLE_RATE as usize + 128).clamp(256, 1_500)
 }
 
 /// Turns text into audio.
@@ -149,6 +193,30 @@ mod tests {
         assert_eq!(u32::from_le_bytes(file[24..28].try_into().unwrap()), MIC_SAMPLE_RATE);
         assert_eq!(u32::from_le_bytes(file[40..44].try_into().unwrap()), 6);
         assert_eq!(i16::from_le_bytes(file[46..48].try_into().unwrap()), -1);
+    }
+
+    #[tokio::test]
+    async fn only_a_server_on_this_computer_is_told_how_to_be_quick() {
+        let server = MockServer::start().await;
+        Mock::given(path("/audio/transcriptions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text": " Hey Dex. "})))
+            .mount(&server)
+            .await;
+        let mut ears = Ears::new(&server.uri(), "small", None);
+        let silence = vec![0; 16_000];
+        assert_eq!(ears.transcribe(&silence, Some("Hey Dex.")).await.unwrap(), "Hey Dex.");
+        ears.is_local = false;
+        ears.transcribe(&silence, None).await.unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        let has = |index: usize, name: &str| {
+            String::from_utf8_lossy(&requests[index].body).contains(&format!("name=\"{name}\""))
+        };
+        assert!(has(0, "prompt") && has(0, "audio_ctx") && has(0, "temperature_inc"));
+        assert!(!has(1, "prompt") && !has(1, "audio_ctx") && !has(1, "temperature_inc"));
+        assert_eq!(audio_context(0), 256);
+        assert_eq!(audio_context(16_000 * 10), 628);
+        assert_eq!(audio_context(16_000 * 60), 1_500);
     }
 
     #[tokio::test]

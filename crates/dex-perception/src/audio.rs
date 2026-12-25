@@ -21,10 +21,8 @@ use tokio::sync::mpsc;
 use tracing::{error, warn};
 use voice_activity_detector::VoiceActivityDetector;
 
-use crate::gate::{Edge, START_AFTER, SpeechGate};
+use crate::gate::{Edge, START_AFTER, SpeechGate, VAD_CHUNK};
 
-/// Samples the Silero model reads at once, fixed at 16 kHz.
-const VAD_CHUNK: usize = 512;
 /// Samples per 10 ms block, the unit WebRTC's audio code works in.
 const BLOCK: usize = MIC_SAMPLE_RATE as usize / 100;
 /// Chunks kept from before speech is detected, so the first syllable is not cut off.

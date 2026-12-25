@@ -4,6 +4,7 @@
 //! decide what Dex may do to a computer can be tested without one.
 
 pub mod action;
+pub mod attention;
 pub mod bus;
 pub mod differ;
 pub mod event;
@@ -13,3 +14,4 @@ pub mod media;
 pub mod safety;
 pub mod sentences;
 pub mod settings;
+pub mod web;

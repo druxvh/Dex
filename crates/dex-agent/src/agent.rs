@@ -1,11 +1,14 @@
 //! The turn loop: listen, think, speak and act until the request is done.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dex_core::action::{Action, ActionId};
+use dex_core::attention::{self, Order};
 use dex_core::event::{
-    ActionStatus, AgentMessage, AgentState, Caption, ClientMessage, DesktopContext, Speaker,
+    ActionStatus, AgentMessage, AgentState, Attention, Caption, ClientMessage, DesktopContext,
+    Speaker,
 };
 use dex_core::kill::Generation;
 use dex_core::media::{AudioChunk, Frame, MIC_SAMPLE_RATE};
@@ -17,6 +20,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, info};
 
 use crate::ServiceError;
+use crate::listener::{Listener, Noticed, SHORTEST};
 use crate::model::{Exchange, Model, Observation, Report, ToolCall, ToolResult};
 use crate::speech::{Ears, Mouth};
 
@@ -26,14 +30,22 @@ const MAX_STEPS: usize = 40;
 const MAX_HISTORY: usize = 12;
 /// Longest utterance that is transcribed.
 const MAX_RECORDING: usize = MIC_SAMPLE_RATE as usize * 120;
-/// Shortest utterance worth transcribing.
-const MIN_RECORDING: usize = MIC_SAMPLE_RATE as usize / 4;
+/// Tasks that can wait. Whoever asks for more has probably been misheard.
+const MAX_WAITING: usize = 9;
 /// How long to wait for the screen to react to an action.
 const REACTION: Duration = Duration::from_millis(700);
 /// How long the screen has to stay the same to count as settled: two looks at a busy screen.
 const CALM: Duration = Duration::from_millis(180);
 /// How long to let an animation finish once the screen has reacted.
 const SETTLE: Duration = Duration::from_millis(500);
+/// The same three for something that has just been opened: it takes longer to appear, and is
+/// empty for a while before it is complete.
+const OPENING: (Duration, Duration, Duration) =
+    (Duration::from_millis(1_500), Duration::from_millis(600), Duration::from_millis(3_000));
+/// Pause between the parts of one step, such as the click on a field and the text for it.
+const WITHIN: Duration = Duration::from_millis(80);
+/// How long to wait for the first picture after a rest.
+const WAKING: Duration = Duration::from_millis(1_000);
 /// How long to wait for the list of controls that belongs to a new screen.
 const CONTEXT_LAG: Duration = Duration::from_millis(300);
 
@@ -50,7 +62,8 @@ pub struct Agent {
 
 /// What a turn is about.
 enum Request {
-    Typed(String),
+    /// Already in words.
+    Said(String),
     Spoken(Vec<i16>),
 }
 
@@ -61,117 +74,257 @@ struct Progress {
     said: String,
 }
 
+/// A turn that is running, and what must survive of it.
+struct Running {
+    work: BoxFuture<'static, u64>,
+    progress: Arc<Mutex<Progress>>,
+}
+
 impl Agent {
     /// Serves one desktop until it disconnects.
     pub async fn run(self, end: AgentEnd) {
         let AgentEnd { mut uplink, screen, messages, speech } = end;
-        let agent = Arc::new(self);
         let (context_tx, context) = watch::channel(DesktopContext::default());
         let (results_tx, results) = mpsc::channel(16);
-        // A turn owns the receiver while it runs. The lock is never contended.
-        let results = Arc::new(tokio::sync::Mutex::new(results));
-        let mut history: Vec<Exchange> = Vec::new();
-        let mut next_action = 0;
-        let mut recording: Option<(Generation, Vec<i16>)> = None;
-        let mut turn: Option<(BoxFuture<'static, u64>, Arc<Mutex<Progress>>)> = None;
-
+        let mut listener = self.ears.clone().map(Listener::new);
+        let mut desk = Desk {
+            agent: Arc::new(self),
+            screen,
+            context_tx,
+            context,
+            results_tx,
+            results: Arc::new(tokio::sync::Mutex::new(results)),
+            messages,
+            speech,
+            history: Vec::new(),
+            renewed: watch::Sender::default(),
+            next_action: 0,
+            recording: None,
+            running: None,
+            waiting: VecDeque::new(),
+        };
+        let mut was_engaged = false;
         loop {
-            let (request, generation) = tokio::select! {
+            let is_engaged = listener.as_ref().is_some_and(Listener::is_engaged);
+            if is_engaged != was_engaged {
+                was_engaged = is_engaged;
+                desk.show(if is_engaged { AgentState::Listening } else { desk.state() }).await;
+            }
+            tokio::select! {
                 biased;
                 incoming = uplink.recv() => match incoming {
                     None => return,
-                    Some(Uplink::Audio(chunk)) => {
-                        if let Some((_, recording)) = &mut recording
-                            && recording.len() < MAX_RECORDING
-                        {
-                            recording.extend_from_slice(&chunk.samples);
-                        }
-                        continue;
-                    }
-                    Some(Uplink::Message(message)) => match message {
-                        ClientMessage::Context(now) => {
-                            context_tx.send_replace(now);
-                            continue;
-                        }
-                        ClientMessage::ActionResult { id, status } => {
-                            // Full only if a turn stopped reading, and then nobody needs it.
-                            let _ = results_tx.try_send((id, status));
-                            continue;
-                        }
-                        ClientMessage::Cancel => {
-                            recording = None;
-                            interrupt(&mut turn, &mut history, &messages).await;
-                            show(&messages, AgentState::Idle).await;
-                            continue;
-                        }
-                        ClientMessage::SpeechStarted { generation } => {
-                            interrupt(&mut turn, &mut history, &messages).await;
-                            recording = Some((generation, Vec::new()));
-                            show(&messages, AgentState::Listening).await;
-                            continue;
-                        }
-                        ClientMessage::SpeechEnded => match recording.take() {
-                            Some((generation, samples)) if samples.len() >= MIN_RECORDING => {
-                                (Request::Spoken(samples), generation)
-                            }
-                            _ => {
-                                show(&messages, AgentState::Idle).await;
-                                continue;
-                            }
-                        },
-                        ClientMessage::Text { text, generation } => {
-                            recording = None;
-                            (Request::Typed(text), generation)
-                        }
-                    },
+                    Some(incoming) => desk.receive(incoming, listener.as_mut()).await,
                 },
-                last_action = async {
-                    match &mut turn {
-                        Some((work, _)) => work.await,
+                noticed = async {
+                    match &mut listener {
+                        Some(listener) => listener.next().await,
                         None => std::future::pending().await,
                     }
-                } => {
-                    next_action = last_action;
-                    if let Some((_, progress)) = turn.take() {
-                        remember(&mut history, &progress);
+                } => match noticed {
+                    Noticed::Speaking(text) => desk.send(AgentMessage::Hearing { text }).await,
+                    Noticed::Asked(order, generation) => desk.obey(order, generation).await,
+                    Noticed::Nothing => {}
+                    Noticed::Failed(error) => {
+                        desk.send(AgentMessage::Problem { message: error.to_string() }).await;
                     }
-                    show(&messages, AgentState::Idle).await;
-                    continue;
-                }
-            };
-
-            interrupt(&mut turn, &mut history, &messages).await;
-            // Ids stay unique even if the interrupted turn used some of its range.
-            next_action += 1_000;
-            let progress = Arc::new(Mutex::new(Progress::default()));
-            let work = Turn {
-                agent: Arc::clone(&agent),
-                history: history.clone(),
-                screen: screen.clone(),
-                context: context.clone(),
-                results: Arc::clone(&results),
-                messages: messages.clone(),
-                speech: speech.clone(),
-                progress: Arc::clone(&progress),
-                next_action,
-                generation,
-            };
-            turn = Some((Box::pin(work.run(request)), progress));
+                },
+                last_action = async {
+                    match &mut desk.running {
+                        // While the user speaks to Dex, it does and says nothing: it may be told
+                        // to stop.
+                        Some(running) if !is_engaged => (&mut running.work).await,
+                        _ => std::future::pending().await,
+                    }
+                } => desk.finish(last_action).await,
+            }
         }
     }
 }
 
-/// Stops the running turn, keeping what was said so far.
-async fn interrupt(
-    turn: &mut Option<(BoxFuture<'static, u64>, Arc<Mutex<Progress>>)>,
-    history: &mut Vec<Exchange>,
-    messages: &mpsc::Sender<AgentMessage>,
-) {
-    let Some((work, progress)) = turn.take() else { return };
-    drop(work);
-    remember(history, &progress);
-    // Close the caption, or the next one would continue in the middle of a sentence.
-    caption(messages, Speaker::Agent, String::new(), true).await;
+/// What the agent is working on.
+struct Desk {
+    agent: Arc<Agent>,
+    screen: watch::Receiver<Option<Frame>>,
+    context_tx: watch::Sender<DesktopContext>,
+    context: watch::Receiver<DesktopContext>,
+    results_tx: mpsc::Sender<(ActionId, ActionStatus)>,
+    /// A turn owns the receiver while it runs. The lock is never contended.
+    results: Arc<tokio::sync::Mutex<mpsc::Receiver<(ActionId, ActionStatus)>>>,
+    messages: mpsc::Sender<AgentMessage>,
+    speech: mpsc::Sender<AudioChunk>,
+    history: Vec<Exchange>,
+    /// The stamp since Dex was last told to stop. Whatever began before that is gone, so what is
+    /// still here began later, even if its own stamp is older.
+    renewed: watch::Sender<Generation>,
+    next_action: u64,
+    /// What someone is saying, if all of it is meant for Dex.
+    recording: Option<(Generation, Vec<i16>)>,
+    running: Option<Running>,
+    /// Tasks for later, in the order they were asked for.
+    waiting: VecDeque<(String, Generation)>,
+}
+
+impl Desk {
+    async fn receive(&mut self, incoming: Uplink, listener: Option<&mut Listener<Ears>>) {
+        match incoming {
+            Uplink::Audio(chunk) => match (&mut self.recording, listener) {
+                (Some((_, recording)), _) if recording.len() < MAX_RECORDING => {
+                    recording.extend_from_slice(&chunk.samples);
+                }
+                (None, Some(listener)) => listener.hear(&chunk.samples),
+                _ => {}
+            },
+            Uplink::Message(ClientMessage::Context(now)) => {
+                self.context_tx.send_replace(now);
+            }
+            Uplink::Message(ClientMessage::ActionResult { id, status }) => {
+                // Full only if a turn stopped reading, and then nobody needs it.
+                let _ = self.results_tx.try_send((id, status));
+            }
+            Uplink::Message(ClientMessage::Cancel) => {
+                self.recording = None;
+                if let Some(listener) = listener {
+                    listener.clear();
+                }
+                self.drop_everything().await;
+                // The desktop may be another one from now on, with stamps of its own.
+                self.renewed.send_replace(Generation::default());
+                self.show(AgentState::Idle).await;
+            }
+            Uplink::Message(ClientMessage::Stopped { generation, then }) => {
+                self.renewed.send_replace(generation);
+                if let Some(text) = then {
+                    self.read(&text, generation).await;
+                }
+            }
+            Uplink::Message(ClientMessage::SpeechStarted { generation, attention }) => {
+                if attention == Attention::Everything {
+                    self.drop_everything().await;
+                    self.recording = Some((generation, Vec::new()));
+                    self.show(AgentState::Listening).await;
+                } else if let Some(listener) = listener {
+                    listener.begin(generation, attention);
+                }
+            }
+            Uplink::Message(ClientMessage::SpeechEnded) => {
+                match (self.recording.take(), listener) {
+                    (Some((generation, samples)), _) if samples.len() >= SHORTEST => {
+                        self.start(Request::Spoken(samples), generation).await;
+                    }
+                    (Some(_), _) => self.show(AgentState::Idle).await,
+                    (None, Some(listener)) => listener.end(),
+                    (None, None) => {}
+                }
+            }
+            Uplink::Message(ClientMessage::Text { text, generation }) => {
+                self.read(&text, generation).await;
+            }
+        }
+    }
+
+    /// Does what a text says, all of which is meant for Dex.
+    async fn read(&mut self, text: &str, generation: Generation) {
+        // The name is not needed here, but people type it all the same.
+        match attention::order(attention::without_name(text)) {
+            Some(order) => self.obey(order, generation).await,
+            None => self.show(self.state()).await,
+        }
+    }
+
+    async fn send(&mut self, message: AgentMessage) {
+        // The desktop is gone if this fails, and then the main loop ends on its own.
+        let _ = self.messages.send(message).await;
+    }
+
+    async fn show(&mut self, state: AgentState) {
+        show(&self.messages, state).await;
+    }
+
+    /// What Dex does while nobody speaks to it.
+    const fn state(&self) -> AgentState {
+        if self.running.is_some() { AgentState::Thinking } else { AgentState::Idle }
+    }
+
+    async fn show_waiting(&mut self) {
+        let tasks = self.waiting.iter().map(|(task, _)| task.clone()).collect();
+        self.send(AgentMessage::Queue { tasks }).await;
+    }
+
+    /// Does what the user said, as soon as everything before it is done.
+    async fn obey(&mut self, order: Order, generation: Generation) {
+        match order {
+            // Nothing is there to be stopped, so only the rest matters.
+            Order::Task(task) | Order::Stop { then: Some(task) } if self.running.is_none() => {
+                self.start(Request::Said(task), generation).await;
+            }
+            Order::Task(_) if self.waiting.len() >= MAX_WAITING => {
+                let message = "Dex has enough to do for now. Ask again when it is done".into();
+                self.send(AgentMessage::Problem { message }).await;
+            }
+            Order::Task(task) => {
+                self.waiting.push_back((task, generation));
+                self.show_waiting().await;
+            }
+            Order::Stop { then } => {
+                self.drop_everything().await;
+                let generation = generation.max(*self.renewed.borrow());
+                self.send(AgentMessage::Stop { then, generation }).await;
+                self.show(AgentState::Idle).await;
+            }
+        }
+    }
+
+    async fn start(&mut self, request: Request, generation: Generation) {
+        self.interrupt().await;
+        // Ids stay unique even if the interrupted turn used some of its range.
+        self.next_action += 1_000;
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let turn = Turn {
+            agent: Arc::clone(&self.agent),
+            history: self.history.clone(),
+            screen: self.screen.clone(),
+            context: self.context.clone(),
+            results: Arc::clone(&self.results),
+            messages: self.messages.clone(),
+            speech: self.speech.clone(),
+            progress: Arc::clone(&progress),
+            next_action: self.next_action,
+            generation,
+            renewed: self.renewed.subscribe(),
+        };
+        self.running = Some(Running { work: Box::pin(turn.run(request)), progress });
+    }
+
+    /// Wraps up the turn that just ended, and begins with the next task.
+    async fn finish(&mut self, last_action: u64) {
+        self.next_action = last_action;
+        if let Some(Running { progress, .. }) = self.running.take() {
+            remember(&mut self.history, &progress);
+        }
+        let Some((task, generation)) = self.waiting.pop_front() else {
+            return self.show(AgentState::Idle).await;
+        };
+        self.show_waiting().await;
+        self.start(Request::Said(task), generation).await;
+    }
+
+    /// Stops the running turn, keeping what was said so far.
+    async fn interrupt(&mut self) {
+        let Some(Running { work, progress }) = self.running.take() else { return };
+        drop(work);
+        remember(&mut self.history, &progress);
+        // Close the caption, or the next one would continue in the middle of a sentence.
+        caption(&self.messages, Speaker::Agent, String::new(), true).await;
+    }
+
+    async fn drop_everything(&mut self) {
+        self.interrupt().await;
+        if !self.waiting.is_empty() {
+            self.waiting.clear();
+            self.show_waiting().await;
+        }
+    }
 }
 
 fn remember(history: &mut Vec<Exchange>, progress: &Mutex<Progress>) {
@@ -214,6 +367,7 @@ struct Turn {
     progress: Arc<Mutex<Progress>>,
     next_action: u64,
     generation: Generation,
+    renewed: watch::Receiver<Generation>,
 }
 
 impl Turn {
@@ -228,11 +382,11 @@ impl Turn {
 
     async fn fulfil(&mut self, request: Request) -> Result<(), ServiceError> {
         let user = match request {
-            Request::Typed(text) => text,
+            Request::Said(text) => text,
             Request::Spoken(samples) => match &self.agent.ears {
                 Some(ears) => {
                     let from = Instant::now();
-                    let text = ears.transcribe(&samples).await?;
+                    let text = ears.transcribe(&samples, None).await?;
                     info!(ms = millis(from), "transcribed");
                     text
                 }
@@ -245,6 +399,7 @@ impl Turn {
         caption(&self.messages, Speaker::User, user.clone(), true).await;
         self.progress.lock().unwrap_or_else(PoisonError::into_inner).user.clone_from(&user);
 
+        self.look_up().await;
         let mut conversation = self.agent.model.begin(&self.history, &user, &self.observe());
         for _ in 0..MAX_STEPS {
             let from = Instant::now();
@@ -266,10 +421,10 @@ impl Turn {
             }
             show(&self.messages, AgentState::Thinking).await;
             let from = Instant::now();
-            let (results, touched) = self.act(calls).await;
+            let (results, last) = self.act(calls).await;
             // Pointing changes nothing the model needs to look at again.
-            let seen = if touched {
-                self.settle().await;
+            let seen = if let Some(last) = last {
+                self.settle(last).await;
                 Some(self.observe())
             } else {
                 None
@@ -278,6 +433,24 @@ impl Turn {
             conversation.answer(results, seen.as_ref());
         }
         Err(ServiceError::Stopped(format!("no result after {MAX_STEPS} steps")))
+    }
+
+    /// Waits until the desktop shows the screen again. It stops while nothing happens.
+    async fn look_up(&mut self) {
+        // What never came yet, for want of a permission, is not worth waiting for.
+        let sees = self.screen.has_changed().unwrap_or(false);
+        let knows = self.context.has_changed().unwrap_or(false);
+        let picture = async {
+            if sees {
+                let _ = self.screen.wait_for(Option::is_some).await;
+            }
+        };
+        let description = async {
+            if knows {
+                let _ = self.context.wait_for(|context| context.app.is_some()).await;
+            }
+        };
+        let _ = timeout(WAKING, async { tokio::join!(picture, description) }).await;
     }
 
     fn observe(&self) -> Observation {
@@ -331,43 +504,61 @@ impl Turn {
         tokio::join!(captions, voice).1
     }
 
-    /// Runs tool calls one after another. Also returns whether any of them may have
-    /// changed what is on the screen.
-    async fn act(&mut self, calls: Vec<ToolCall>) -> (Vec<ToolResult>, bool) {
+    /// Runs tool calls one after another. Also returns what the last of them did to the screen,
+    /// if any may have changed it.
+    async fn act(&mut self, calls: Vec<ToolCall>) -> (Vec<ToolResult>, Option<Effect>) {
         let mut outcomes = Vec::with_capacity(calls.len());
-        let mut touched = false;
+        let mut last = None;
         let mut stopped = false;
-        for ToolCall { id, action } in calls {
-            let (text, failed) = match action {
+        for ToolCall { id, actions } in calls {
+            let (text, failed) = match actions {
                 // Later steps assume the earlier ones worked.
                 _ if stopped => ("skipped because an earlier action did not happen".into(), true),
                 Err(problem) => (problem, true),
-                Ok(action) => {
-                    let is_input = !action.is_visual();
-                    if is_input && touched {
+                Ok(actions) => {
+                    if let Some(effect) = last
+                        && actions.iter().any(|action| !action.is_visual())
+                    {
                         // What the last one opened has to be there before this one uses it.
-                        self.settle().await;
+                        self.settle(effect).await;
                     }
-                    touched |= is_input;
-                    self.perform(action).await
+                    self.perform_all(actions, &mut last).await
                 }
             };
             stopped |= failed;
             outcomes.push(ToolResult { id, text, failed });
         }
-        (outcomes, touched)
+        (outcomes, last)
+    }
+
+    /// Carries out the parts of one tool call, until one of them fails.
+    async fn perform_all(
+        &mut self,
+        actions: Vec<Action>,
+        last: &mut Option<Effect>,
+    ) -> (String, bool) {
+        let mut outcome = ("nothing to do".to_owned(), false);
+        for (index, action) in actions.into_iter().enumerate() {
+            if index > 0 {
+                tokio::time::sleep(WITHIN).await;
+            }
+            if !action.is_visual() {
+                *last = Some(Effect::of(&action));
+            }
+            outcome = self.perform(action).await;
+            if outcome.1 {
+                break;
+            }
+        }
+        outcome
     }
 
     async fn perform(&mut self, action: Action) -> (String, bool) {
         self.next_action += 1;
         let id = ActionId(self.next_action);
+        let generation = self.generation.max(*self.renewed.borrow());
         let mut results = self.results.lock().await;
-        if self
-            .messages
-            .send(AgentMessage::Act { id, action, generation: self.generation })
-            .await
-            .is_err()
-        {
+        if self.messages.send(AgentMessage::Act { id, action, generation }).await.is_err() {
             return ("the desktop disconnected".into(), true);
         }
         // Results of an interrupted turn may still be in the queue.
@@ -389,22 +580,44 @@ impl Turn {
 
     /// Waits until the screen has reacted to an action and come to rest, or clearly will not
     /// react.
-    async fn settle(&mut self) {
+    async fn settle(&mut self, effect: Effect) {
+        let (reaction, calm, limit) = match effect {
+            Effect::Changes => (REACTION, CALM, SETTLE),
+            Effect::Opens => OPENING,
+        };
         self.screen.mark_unchanged();
         self.context.mark_unchanged();
-        if !matches!(timeout(REACTION, self.screen.changed()).await, Ok(Ok(()))) {
+        if !matches!(timeout(reaction, self.screen.changed()).await, Ok(Ok(()))) {
             return;
         }
-        let deadline = Instant::now() + SETTLE;
+        let deadline = Instant::now() + limit;
         // A description from before the last change is of no use.
         self.context.mark_unchanged();
         while let Ok(Ok(())) =
-            timeout_at(deadline.min(Instant::now() + CALM), self.screen.changed()).await
+            timeout_at(deadline.min(Instant::now() + calm), self.screen.changed()).await
         {
             self.context.mark_unchanged();
         }
         // The old list would send clicks to where things were before.
         let _ = timeout(CONTEXT_LAG, self.context.changed()).await;
+    }
+}
+
+/// What an action does to the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// It may change something.
+    Changes,
+    /// It opens something that has to load first.
+    Opens,
+}
+
+impl Effect {
+    const fn of(action: &Action) -> Self {
+        match action {
+            Action::OpenApp { .. } | Action::OpenWebsite { .. } => Self::Opens,
+            _ => Self::Changes,
+        }
     }
 }
 
@@ -415,6 +628,7 @@ fn millis(from: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use dex_core::action::Key;
     use dex_transport::DesktopEnd;
 
     use super::*;
@@ -470,6 +684,269 @@ mod tests {
         }
     }
 
+    /// Collects what the agent says until `last` is met.
+    async fn until(
+        desktop: &mut DesktopEnd,
+        last: impl Fn(&AgentMessage) -> bool,
+    ) -> Vec<AgentMessage> {
+        let mut messages = Vec::new();
+        loop {
+            let message = desktop.messages.recv().await.unwrap();
+            if let AgentMessage::Act { id, .. } = message {
+                let result = ClientMessage::ActionResult { id, status: ActionStatus::Done };
+                desktop.uplink.send(Uplink::Message(result)).await.unwrap();
+            }
+            let is_last = last(&message);
+            messages.push(message);
+            if is_last {
+                return messages;
+            }
+        }
+    }
+
+    const fn is_idle(message: &AgentMessage) -> bool {
+        matches!(message, AgentMessage::State { state: AgentState::Idle })
+    }
+
+    fn asked(messages: &[AgentMessage]) -> Vec<&str> {
+        let caption = |message| match message {
+            &AgentMessage::Caption(Caption { speaker: Speaker::User, ref delta, .. }) => {
+                Some(delta.as_str())
+            }
+            _ => None,
+        };
+        messages.iter().filter_map(caption).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tasks_are_done_one_after_the_other() {
+        let mut desktop = start();
+        for task in ["one", "Hey Dex, two.", "three"] {
+            ask(&desktop, task).await;
+        }
+        let messages = until(&mut desktop, is_idle).await;
+        assert_eq!(asked(&messages), ["one", "two.", "three"]);
+        let waiting: Vec<_> = messages
+            .iter()
+            .filter_map(|message| match message {
+                AgentMessage::Queue { tasks } => Some(tasks.join(" ")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(waiting, ["two.", "two. three", "three", ""]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_drops_everything_and_hands_back_the_rest() {
+        let mut desktop = start();
+        for task in ["one", "two", "Dex, stop"] {
+            ask(&desktop, task).await;
+        }
+        let messages = until(&mut desktop, is_idle).await;
+        let generation = Generation::default();
+        let stop = |then| AgentMessage::Stop { then, generation };
+        assert!(messages.contains(&stop(None)), "{messages:?}");
+        assert!(messages.contains(&AgentMessage::Queue { tasks: Vec::new() }));
+        assert!(!asked(&messages).contains(&"two"));
+
+        ask(&desktop, "one").await;
+        ask(&desktop, "stop, open Mail").await;
+        let messages = until(&mut desktop, is_idle).await;
+        // The desktop sends it again with a stamp that is not cancelled.
+        let then = Some("open Mail".into());
+        assert!(messages.contains(&stop(then)), "{messages:?}");
+        assert!(!asked(&messages).contains(&"open Mail"));
+
+        // Nothing has to be stopped here.
+        ask(&desktop, "No, the other one").await;
+        assert_eq!(asked(&until(&mut desktop, is_idle).await), ["the other one"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_is_said_right_after_a_stop_is_not_cancelled_with_it() {
+        const fn is_act(message: &AgentMessage) -> bool {
+            matches!(message, AgentMessage::Act { .. })
+        }
+        let kill = dex_core::kill::KillSwitch::default();
+        let old = kill.generation();
+        let ask = async |desktop: &DesktopEnd, text: &str, generation| {
+            let message = ClientMessage::Text { text: text.into(), generation };
+            desktop.uplink.send(Uplink::Message(message)).await.unwrap();
+        };
+        let mut desktop = start();
+        // It was spoken before the desktop knew about the stop.
+        ask(&desktop, "stop", old).await;
+        ask(&desktop, "one", old).await;
+        let messages = until(&mut desktop, is_stop).await;
+        assert!(messages.contains(&AgentMessage::Stop { then: None, generation: old }));
+        let new = kill.renew(old).unwrap();
+        let stopped = ClientMessage::Stopped { generation: new, then: None };
+        desktop.uplink.send(Uplink::Message(stopped)).await.unwrap();
+        let messages = until(&mut desktop, is_act).await;
+        let Some(AgentMessage::Act { generation, .. }) = messages.last() else { panic!() };
+        assert!(!kill.is_stale(*generation));
+
+        // The kill switch is final.
+        kill.trigger();
+        assert_eq!(kill.renew(new), None);
+        assert!(kill.is_stale(*generation));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_kill_switch_forgets_the_tasks_that_wait() {
+        let mut desktop = start();
+        ask(&desktop, "one").await;
+        ask(&desktop, "two").await;
+        desktop.uplink.send(Uplink::Message(ClientMessage::Cancel)).await.unwrap();
+        let mut messages = until(&mut desktop, is_idle).await;
+        ask(&desktop, "three").await;
+        messages.extend(until(&mut desktop, is_idle).await);
+        assert!(!asked(&messages).contains(&"two"), "{messages:?}");
+        assert!(asked(&messages).contains(&"three"));
+    }
+
+    /// An agent whose speech server says `heard`, whatever it is asked.
+    async fn start_with_ears(heard: &str) -> (DesktopEnd, wiremock::MockServer) {
+        let server = wiremock::MockServer::start().await;
+        let answer = wiremock::ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({ "text": heard }));
+        wiremock::Mock::given(wiremock::matchers::any()).respond_with(answer).mount(&server).await;
+        let (desktop, agent) = dex_transport::local();
+        let ears = Some(Ears::new(&server.uri(), "small", None));
+        tokio::spawn(Agent { model: Model::Demo, ears, mouth: None }.run(agent));
+        (desktop, server)
+    }
+
+    async fn say(desktop: &DesktopEnd, attention: Attention) {
+        let generation = Generation::default();
+        let samples = vec![1; MIC_SAMPLE_RATE as usize].into();
+        for message in [
+            Uplink::Message(ClientMessage::SpeechStarted { generation, attention }),
+            Uplink::Audio(AudioChunk { sample_rate: MIC_SAMPLE_RATE, samples }),
+            Uplink::Message(ClientMessage::SpeechEnded),
+        ] {
+            desktop.uplink.send(message).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_song_neither_shows_nor_interrupts_nor_reaches_the_model() {
+        let (mut desktop, server) = start_with_ears("Stop! In the name of love").await;
+        ask(&desktop, "one").await;
+        until(&mut desktop, |message| matches!(message, AgentMessage::Act { .. })).await;
+        say(&desktop, Attention::Name).await;
+        let mut messages = until(&mut desktop, is_idle).await;
+        while server.received_requests().await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while let Ok(message) = desktop.messages.try_recv() {
+            messages.push(message);
+        }
+        assert_eq!(asked(&messages), [""; 0]);
+        let shows = |state| messages.contains(&AgentMessage::State { state });
+        assert!(!shows(AgentState::Listening) && !messages.iter().any(is_stop), "{messages:?}");
+        // All of it is a request for someone who wants that.
+        say(&desktop, Attention::Everything).await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert_eq!(asked(&messages), ["Stop! In the name of love"]);
+    }
+
+    const fn is_stop(message: &AgentMessage) -> bool {
+        matches!(message, AgentMessage::Stop { .. })
+    }
+
+    #[tokio::test]
+    async fn its_name_and_a_stop_stop_dex_at_once() {
+        let (mut desktop, _server) = start_with_ears("Dex, stop.").await;
+        ask(&desktop, "one").await;
+        // This action never ends.
+        while !matches!(desktop.messages.recv().await.unwrap(), AgentMessage::Act { .. }) {}
+        say(&desktop, Attention::Name).await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert!(messages.iter().any(is_stop), "{messages:?}");
+        assert_eq!(asked(&messages), [""; 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_longer_for_what_it_has_opened() {
+        let (mut turn, screen, _context, _desktop) = turn();
+        let from = Instant::now();
+        let ((), took) = tokio::join!(
+            async {
+                // The window appears late, and its content later still.
+                for pause in [1_200, 500] {
+                    tokio::time::sleep(Duration::from_millis(pause)).await;
+                    screen.send_replace(None);
+                }
+            },
+            async {
+                turn.settle(Effect::of(&Action::OpenApp { name: "Notes".into() })).await;
+                from.elapsed()
+            }
+        );
+        assert!(took >= Duration::from_millis(2_300), "looked after {took:?}");
+        assert!(took < Duration::from_millis(3_000), "and not much later: {took:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_parts_of_a_step_run_in_order_until_one_fails() {
+        let (mut turn, _screen, _context, mut desktop) = turn();
+        let (results, results_rx) = mpsc::channel(1);
+        turn.results = Arc::new(tokio::sync::Mutex::new(results_rx));
+        let key = |key| Action::Hotkey { modifiers: Vec::new(), key };
+        let call = |id: &str, actions| ToolCall { id: id.into(), actions: Ok(actions) };
+        let calls = vec![
+            call("a", vec![key(Key::Tab), key(Key::Home), key(Key::End)]),
+            call("b", vec![key(Key::Enter)]),
+        ];
+        let uplink = async {
+            let mut done = Vec::new();
+            while let Some(message) = desktop.messages.recv().await {
+                let AgentMessage::Act { id, action, .. } = message else { continue };
+                let Action::Hotkey { key, .. } = action else { panic!("{action:?}") };
+                let failed = ActionStatus::Failed { message: "no such key".into() };
+                let status = if key == Key::Home { failed } else { ActionStatus::Done };
+                done.push(key);
+                results.send((id, status)).await.unwrap();
+                if done.len() == 2 {
+                    break;
+                }
+            }
+            done
+        };
+        let ((outcomes, last), done) = tokio::join!(turn.act(calls), uplink);
+        assert_eq!(done, [Key::Tab, Key::Home], "neither the rest of the step nor the next one");
+        assert_eq!(outcomes[0].text, "no such key");
+        assert!(outcomes[1].text.starts_with("skipped") && outcomes.iter().all(|one| one.failed));
+        assert_eq!(last, Some(Effect::Changes));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_a_picture_only_after_a_rest() {
+        let (mut turn, screen, context, _desktop) = turn();
+        let from = Instant::now();
+        turn.look_up().await;
+        assert_eq!(from.elapsed(), Duration::ZERO, "nothing was ever seen");
+
+        screen.send_replace(None); // resting
+        context.send_replace(DesktopContext::default());
+        let ((), took) = tokio::join!(
+            async {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                screen.send_replace(Some(Frame { width: 1, height: 1, bgra: [0; 4].into() }));
+                let app = Some("Notes".into());
+                context.send_replace(DesktopContext { app, ..DesktopContext::default() });
+            },
+            async {
+                turn.look_up().await;
+                from.elapsed()
+            }
+        );
+        assert_eq!(took, Duration::from_millis(150));
+        assert!(turn.observe().screen.is_some());
+    }
+
     fn turn() -> (Turn, watch::Sender<Option<Frame>>, watch::Sender<DesktopContext>, DesktopEnd) {
         let (desktop, end) = dex_transport::local();
         let (screen_tx, screen) = watch::channel(None);
@@ -485,6 +962,7 @@ mod tests {
             progress: Arc::default(),
             next_action: 0,
             generation: Generation::default(),
+            renewed: watch::channel(Generation::default()).1,
         };
         (turn, screen_tx, context_tx, desktop)
     }
@@ -504,7 +982,7 @@ mod tests {
                 context.send_replace(DesktopContext { app, ..DesktopContext::default() });
             },
             async {
-                turn.settle().await;
+                turn.settle(Effect::Changes).await;
                 from.elapsed()
             }
         );
@@ -516,7 +994,7 @@ mod tests {
     async fn does_not_wait_for_a_screen_that_never_rests_or_never_reacts() {
         let (mut turn, screen, _context, _desktop) = turn();
         let from = Instant::now();
-        turn.settle().await;
+        turn.settle(Effect::Changes).await;
         assert_eq!(from.elapsed(), REACTION);
 
         let film = tokio::spawn(async move {
@@ -526,7 +1004,7 @@ mod tests {
             }
         });
         let from = Instant::now();
-        turn.settle().await;
+        turn.settle(Effect::Changes).await;
         film.abort();
         assert!(from.elapsed() <= Duration::from_millis(50) + SETTLE + CONTEXT_LAG);
     }

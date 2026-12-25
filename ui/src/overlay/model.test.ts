@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActionRecord } from "../bindings/ActionRecord";
-import { type Change, initial, type Overlay, reduce } from "./model";
+import { type Change, initial, type Overlay, readable, reduce } from "./model";
 
 const play = (changes: Change[], from: Overlay = initial) => changes.reduce(reduce, from);
 
@@ -14,7 +14,14 @@ const say = (speaker: "user" | "agent", delta: string, done = false): Change => 
 const click = (status: ActionRecord["status"]): Change => ({
   type: "action",
   id: 7,
-  action: { type: "click", at: { x: 0.5, y: 0.5 }, button: "left", double: false },
+  action: {
+    type: "click",
+    at: { x: 0.5, y: 0.5 },
+    button: "left",
+    double: false,
+    name: null,
+    into: false,
+  },
   summary: "Click “Delete”",
   status,
 });
@@ -49,6 +56,37 @@ describe("transcript", () => {
 
   it("ignores the end of a line that never began", () => {
     expect(play([say("agent", "", true)])).toEqual(initial);
+  });
+});
+
+describe("listening", () => {
+  const state = (state: "listening" | "thinking"): Change => ({ type: "state", state });
+  const hearing = (text: string): Change => ({ type: "hearing", text });
+  const texts = (overlay: Overlay) => readable(overlay).map(({ text }) => text);
+
+  it("shows the words as they are said, in place of the last answer", () => {
+    const before = play([say("agent", "Done.", true)]);
+    const named = play([state("listening"), hearing("")], before);
+    expect(texts(named)).toEqual(["Listening…"]);
+    const spoken = play([hearing("open"), hearing("open Mail")], named);
+    expect(texts(spoken)).toEqual(["open Mail"]);
+    // The words that are there already do not appear a second time.
+    const asked = play([say("user", "open Mail", true), state("thinking")], spoken);
+    expect(asked.lines[0]?.id).toBe(readable(spoken)[0]?.id);
+    expect(texts(asked)).toEqual(["open Mail"]);
+  });
+
+  it("forgets words that led to nothing", () => {
+    const over = play([state("listening"), hearing("open"), state("thinking"), state("listening")]);
+    expect(texts(over)).toEqual([]);
+  });
+
+  it("knows what waits, and whether the name is needed", () => {
+    const busy = play([{ type: "queue", tasks: ["b", "c"] }]);
+    expect(busy.tasks).toEqual(["b", "c"]);
+    expect(play([{ type: "follow_up", open: true }], busy).followUp).toBe(true);
+    const ended = play([{ type: "session", active: false }], busy);
+    expect(ended).toMatchObject({ tasks: [], followUp: false });
   });
 });
 
