@@ -510,6 +510,8 @@ impl Turn {
     /// about what it should have opened.
     async fn do_at_once(&mut self, actions: Vec<Action>) {
         let mut problems = Vec::new();
+        // What the user knows already, but the model does not.
+        let mut declined = Vec::new();
         let mut opened = None;
         for action in actions {
             let needs_opened = matches!(action, Action::Scroll { .. } | Action::Playback { .. });
@@ -538,11 +540,15 @@ impl Turn {
                     ActionStatus::Failed { message }
                     | ActionStatus::Denied { message, asked: false },
                 ) => problems.push(format!("{what}: {message}")),
+                Some(ActionStatus::Denied { message, asked: true }) => {
+                    declined.push(format!("{what}: not done, {message}"));
+                }
                 Some(_) => {}
             }
         }
         // The model hears about it with the next request, which can be about this one.
-        let said = if problems.is_empty() { "Done.".to_owned() } else { problems.join("\n") };
+        let not_done = [&problems[..], &declined[..]].concat();
+        let said = if not_done.is_empty() { "Done.".to_owned() } else { not_done.join("\n") };
         self.progress.lock().unwrap_or_else(PoisonError::into_inner).said = said;
         if !problems.is_empty() {
             let message = problems.join("\n");
@@ -1268,6 +1274,30 @@ mod tests {
         assert_eq!(acted(&messages), [open("Notes"), volume, open("Safari")]);
         let problem = AgentMessage::Problem { message: "Open Notes: it is broken".into() };
         assert!(messages.contains(&problem), "{messages:?}");
+    }
+
+    #[tokio::test]
+    async fn the_model_learns_that_the_user_said_no() {
+        let (mut desktop, server) = start_with_model().await;
+        ask(&desktop, "quit Spotify").await;
+        loop {
+            match desktop.messages.recv().await.unwrap() {
+                AgentMessage::Act { id, .. } => {
+                    let message = "the user said no".into();
+                    let status = ActionStatus::Denied { message, asked: true };
+                    let result = ClientMessage::ActionResult { id, status, output: None };
+                    desktop.uplink.send(Uplink::Message(result)).await.unwrap();
+                }
+                AgentMessage::Problem { message } => panic!("the user knows: {message}"),
+                message if is_idle(&message) => break,
+                _ => {}
+            }
+        }
+        ask(&desktop, "did you close it?").await;
+        until(&mut desktop, is_idle).await;
+        let request = server.received_requests().await.unwrap().pop().unwrap();
+        let body = String::from_utf8(request.body).unwrap();
+        assert!(body.contains("Quit Spotify: not done, the user said no"), "{body}");
     }
 
     #[tokio::test]

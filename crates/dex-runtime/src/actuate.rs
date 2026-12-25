@@ -145,6 +145,8 @@ impl<H: Hands> Gate<H> {
         if self.shared.kill.is_stale(act.generation) {
             return (silent(ActionStatus::Cancelled), act.action.to_string());
         }
+        // Otherwise the overlay could go after the focused window, and mark the wrong place.
+        let _stay = is_somewhere(&act.action).then(|| self.shared.stay());
         if is_somewhere(&act.action) {
             match self.hands.face(act.display).await {
                 Ok(Some(display)) if self.shared.work_on(display) => {
@@ -475,6 +477,20 @@ mod tests {
         while let Ok(event) = rig.events.try_recv() {
             assert!(matches!(event, Event::Action(_)), "{event:?}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_overlay_stays_with_an_action_until_it_is_done() {
+        let mut rig = Rig::new(&["Delete"]);
+        rig.click_at(1, DisplayId(2)).await;
+        let id = rig.until_asked().await;
+        // The focus is on another display meanwhile.
+        rig.shared.follow(DisplayId(1));
+        assert_eq!(*rig.shared.display.borrow(), Some(DisplayId(2)));
+        assert!(rig.shared.approvals.resolve(id, true));
+        assert_eq!(rig.result().await, ActionStatus::Done);
+        rig.shared.follow(DisplayId(1));
+        assert_eq!(*rig.shared.display.borrow(), Some(DisplayId(1)));
     }
 
     #[tokio::test(start_paused = true)]

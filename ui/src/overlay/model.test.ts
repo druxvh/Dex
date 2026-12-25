@@ -146,6 +146,16 @@ describe("actions", () => {
     expect(play([say("user", "Thanks", true)], pointing).highlights).toEqual([]);
     expect(play([{ type: "killed" }], pointing).highlights).toEqual([]);
   });
+
+  it("leaves nothing behind that belongs to another display", () => {
+    const cue = { type: "typing", area: { x: 0, y: 0, width: 0.1, height: 0.1 } } as const;
+    const busy = play([highlight, { type: "hands", cue }]);
+    expect(busy.work?.at).toBe("field");
+    const moved = play([{ type: "display", id: 2 }], busy);
+    expect(moved.highlights).toEqual([]);
+    expect(moved.work).toBeNull();
+    expect(play([highlight], moved).highlights).toHaveLength(1);
+  });
 });
 
 describe("flashes", () => {

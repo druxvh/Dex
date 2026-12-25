@@ -129,7 +129,7 @@ fn run(
             let ended = capture(id, &stays, sink.clone(), drawings.clone());
             sink.send_replace(None);
             match ended {
-                Err(error) if id == main_display() => return Err(error),
+                Err(error) if id == main_display() && id.is_none_or(is_there) => return Err(error),
                 Err(error) => {
                     warn!(%error, "lost a display");
                     thread::sleep(GONE);
@@ -142,13 +142,17 @@ fn run(
     Ok(())
 }
 
-/// Captures a display for as long as `goes_on` says so.
+/// Captures a display for as long as `goes_on` says so. Fails if it is not there: the system would
+/// show another one instead, and clicks meant for that would land on this one.
 fn capture(
     display: Option<DisplayId>,
     goes_on: &dyn Fn() -> bool,
     sink: watch::Sender<Option<Frame>>,
     drawings: watch::Receiver<Drawings>,
 ) -> Result<(), ScreenError> {
+    if !display.is_none_or(is_there) {
+        return Err(ScreenError::Unsupported);
+    }
     let mut capturer = new_desktop_capturer(DesktopCapturerOptions {
         source_type: SourceType::Screen,
         include_cursor: true,
@@ -163,6 +167,7 @@ fn capture(
         && !capturer.select_source(source)
     {
         warn!(source, "could not choose a display");
+        return Err(ScreenError::Unsupported);
     }
 
     let broken = Arc::new(AtomicBool::new(false));
@@ -179,6 +184,9 @@ fn capture(
     capturer.pin_mut().start(Box::new(callback));
     let mut last_move = Instant::now();
     while goes_on() {
+        if !display.is_none_or(is_there) {
+            return Err(ScreenError::Unsupported);
+        }
         capturer.capture_frame();
         if broken.load(Ordering::Relaxed) {
             return Err(ScreenError::Denied);
@@ -270,6 +278,31 @@ fn main_display() -> Option<DisplayId> {
     None
 }
 
+/// Returns whether a display is connected and in use.
+fn is_there(display: DisplayId) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // Not `CGDisplayIsActive`: it says yes to numbers that no display has.
+        const MOST: u32 = 16;
+        let mut ids = [0; MOST as usize];
+        let mut count = 0;
+        #[expect(unsafe_code, reason = "the operating system fills in a buffer")]
+        // SAFETY: `ids` has room for the `MOST` numbers the function may write, `count` is a valid
+        // place for one more, and neither is used by anyone else meanwhile.
+        let result = unsafe {
+            objc2_core_graphics::CGGetActiveDisplayList(MOST, ids.as_mut_ptr(), &raw mut count)
+        };
+        // If the system does not say, trying is better than seeing nothing.
+        result != objc2_core_graphics::CGError::Success
+            || ids.iter().take(count as usize).any(|id| *id == display.0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = display;
+        true
+    }
+}
+
 /// Scales a frame to the size models work at.
 fn shrink(bgra: &[u8], width: u32, height: u32, stride: u32) -> Frame {
     let row = width as usize * 4;
@@ -325,9 +358,20 @@ mod tests {
         // A display that is gone leaves no old picture behind, and does not end anything.
         stage.send_replace(Some(DisplayId(u32::MAX)));
         tokio::time::timeout(patience, frames.wait_for(Option::is_none)).await.unwrap().unwrap();
-        tokio::time::sleep(GONE).await;
+        // Nor does another one stand in for it.
+        assert!(tokio::time::timeout(4 * GONE, frames.wait_for(shown)).await.is_err());
         stage.send_replace(main_display());
         tokio::time::timeout(patience, frames.wait_for(shown)).await.unwrap().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_display_that_is_gone_is_not_captured() {
+        assert!(!is_there(DisplayId(u32::MAX)));
+        let (sink, _) = watch::channel(None);
+        let (_, drawings) = watch::channel(Drawings::default());
+        let ended = capture(Some(DisplayId(u32::MAX)), &|| false, sink, drawings);
+        assert_eq!(ended, Err(ScreenError::Unsupported));
     }
 
     #[test]

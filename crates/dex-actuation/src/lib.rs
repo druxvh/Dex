@@ -144,6 +144,11 @@ impl Desktop {
         self.run(move |hands| hands.face(on)).await?.map(|display| display.id)
     }
 
+    /// Returns the display with the focused window, or `None` if the worker is gone.
+    pub async fn at_work(&self) -> Option<DisplayId> {
+        self.run(|hands| hands.at_work().id).await.ok()
+    }
+
     /// Carries out an action on `target`, which is what [`Self::target_of`] returned when the
     /// action was approved, unless `generation` has been cancelled. A command returns what it
     /// printed; it runs beside everything else, and never touches the mouse or the keyboard.

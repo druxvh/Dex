@@ -49,14 +49,30 @@ pub(crate) fn fit_overlay(app: &AppHandle) -> tauri::Result<()> {
     app.get_webview_window(OVERLAY).map_or(Ok(()), |window| float(&window))
 }
 
-/// Shows the text field, or hides it if it is open.
+/// Shows the text field on the display where the user is, or hides it if it is open.
 pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(COMPOSER)
+        && window.is_visible()?
+    {
+        return hide_composer(app);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // First, because after this the window in front is Dex's own.
+        app.state::<Dex>().engine.come_here().await;
+        let handle = app.clone();
+        crate::log(app.run_on_main_thread(move || crate::log(show_composer(&handle))));
+    });
+    Ok(())
+}
+
+fn show_composer(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(COMPOSER) {
         if window.is_visible()? {
-            return hide_composer(app);
+            return window.set_focus();
         }
         remember_focus(app);
-        if let Some(place) = composer_place(app)? {
+        if let Some(place) = composer_place(app) {
             window.set_position(place)?;
         }
         window.show()?;
@@ -75,18 +91,16 @@ pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
             .always_on_top(true)
             .visible_on_all_workspaces(true)
             .inner_size(width, height);
-    if let Some(place) = composer_place(app)? {
+    if let Some(place) = composer_place(app) {
         builder = builder.position(place.x, place.y);
     }
     builder.build()?.set_focus()
 }
 
 /// Returns where the composer goes: under the notch, on the side the user chose.
-fn composer_place(app: &AppHandle) -> tauri::Result<Option<LogicalPosition<f64>>> {
-    let Some(overlay) = app.get_webview_window(OVERLAY) else { return Ok(None) };
-    let scale = overlay.scale_factor()?;
-    let corner = overlay.outer_position()?.to_logical::<f64>(scale);
-    let room = overlay.outer_size()?.to_logical::<f64>(scale).width - COMPOSER_SIZE.0;
+fn composer_place(app: &AppHandle) -> Option<LogicalPosition<f64>> {
+    let (corner, width) = stage(app)?;
+    let room = width - COMPOSER_SIZE.0;
     let dex = app.state::<Dex>();
     let position = dex.appearance.lock().unwrap_or_else(PoisonError::into_inner).position;
     let x = match position {
@@ -95,7 +109,40 @@ fn composer_place(app: &AppHandle) -> tauri::Result<Option<LogicalPosition<f64>>
         Position::Right => room,
     };
     let y = COMPOSER_TOP + safe_area_top(app);
-    Ok(Some(LogicalPosition::new(corner.x + x, corner.y + y)))
+    Some(LogicalPosition::new(corner.x + x, corner.y + y))
+}
+
+/// Returns the upper left corner and the width of the display that Dex works on.
+///
+/// The overlay may still be on its way there, so this does not ask where that is.
+#[cfg(target_os = "macos")]
+fn stage(app: &AppHandle) -> Option<(LogicalPosition<f64>, f64)> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+
+    let marker = MainThreadMarker::new()?;
+    // Without a session nobody looks where the user is, but the system knows it roughly.
+    let is_active = app.state::<Dex>().engine.is_active();
+    let screen = if is_active { screen(app, marker) } else { NSScreen::mainScreen(marker) };
+    let main = NSScreen::screens(marker).firstObject()?;
+    let frame = screen?.frame();
+    let top = from_top(frame.origin.y, frame.size.height, main.frame().size.height);
+    Some((LogicalPosition::new(frame.origin.x, top), frame.size.width))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stage(app: &AppHandle) -> Option<(LogicalPosition<f64>, f64)> {
+    let overlay = app.get_webview_window(OVERLAY)?;
+    let scale = overlay.scale_factor().ok()?;
+    let corner = overlay.outer_position().ok()?.to_logical(scale);
+    Some((corner, overlay.outer_size().ok()?.to_logical::<f64>(scale).width))
+}
+
+/// `AppKit` measures from the bottom of the main display upwards, and everybody else from its top
+/// downwards.
+#[cfg(target_os = "macos")]
+fn from_top(bottom: f64, height: f64, main_height: f64) -> f64 {
+    main_height - (bottom + height)
 }
 
 /// Hides the text field and gives the focus back to the application the user was in.
@@ -319,6 +366,15 @@ pub(crate) fn safe_area_top(_app: &AppHandle) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::belongs_in_dock;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_top_of_a_display_is_measured_from_the_main_one() {
+        use super::from_top;
+        assert!(from_top(0.0, 900.0, 900.0).abs() < f64::EPSILON, "the main one itself");
+        assert!((from_top(900.0, 1080.0, 900.0) + 1080.0).abs() < f64::EPSILON, "above it");
+        assert!((from_top(-180.0, 1080.0, 900.0)).abs() < f64::EPSILON, "beside it, same top");
+    }
 
     #[test]
     fn dex_leaves_the_dock_when_a_question_may_have_to_show_over_another_app() {

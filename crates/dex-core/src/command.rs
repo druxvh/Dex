@@ -95,10 +95,13 @@ impl Command {
         &self.program
     }
 
-    /// Returns the name of the program. It never holds what the user is working on.
+    /// Returns the name of the program, or `None` if that may be more than a name. An agent can put
+    /// a whole command there by mistake, with what the user is working on.
     #[must_use]
-    pub fn name(&self) -> &str {
-        self.program.rsplit('/').next().unwrap_or_default()
+    pub fn name(&self) -> Option<&str> {
+        let is_name = |c| (is_plain(c) && c != '=') || c == '~';
+        let is_one = self.program.chars().all(is_name);
+        self.program.rsplit('/').next().filter(|name| is_one && !name.is_empty())
     }
 
     /// Returns the arguments. In each, a "~" at the beginning stands for the user's own folder.
@@ -419,6 +422,19 @@ mod tests {
     fn command(line: &str) -> Command {
         let mut parts = line.split(' ').map(str::to_owned);
         Command::new(parts.next().unwrap(), parts.collect(), None).unwrap()
+    }
+
+    #[test]
+    fn only_a_name_passes_for_one() {
+        let name = |program: &str| {
+            let command = Command::new(program.into(), Vec::new(), None).unwrap();
+            command.name().map(str::to_owned)
+        };
+        assert_eq!(name("git").as_deref(), Some("git"));
+        assert_eq!(name("~/bin/tidy-up.sh").as_deref(), Some("tidy-up.sh"));
+        for more in ["git commit -m 'Offer for Dana'", "cat ~/Offer", "NAME=Dana", "/bin/"] {
+            assert_eq!(name(more), None, "{more}");
+        }
     }
 
     #[test]

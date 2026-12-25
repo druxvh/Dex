@@ -235,7 +235,10 @@ impl fmt::Display for Action {
                 Loudness::Percent(percent) => write!(f, "Set the volume to {percent} percent"),
             },
             // The arguments can say what the user is working on, and this ends up in the history.
-            Self::RunCommand { command } => write!(f, "Run \u{201c}{}\u{201d}", command.name()),
+            Self::RunCommand { command } => match command.name() {
+                Some(name) => write!(f, "Run \u{201c}{name}\u{201d}"),
+                None => f.write_str("Run a command"),
+            },
             Self::Playback { to } => f.write_str(match to {
                 Playback::Play => "Play",
                 Playback::Pause => "Pause",

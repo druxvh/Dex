@@ -199,8 +199,7 @@ const MORE: [&str; 6] = ["more", "further", "again", "a page", "one page", "the 
 /// so it is untrusted and often a little wrong.
 #[must_use]
 pub fn read(text: &str, installed: &[String]) -> Option<Vec<Action>> {
-    // `words` leaves out what is in brackets, and does not know a minus.
-    if text.contains(['[', '(', '*', '\u{266a}']) || text.contains(" -") {
+    if !has_only_words(text, installed) {
         return None;
     }
     let words = words(without_name(text));
@@ -214,6 +213,25 @@ pub fn read(text: &str, installed: &[String]) -> Option<Vec<Action>> {
     let mut reader = Reader { names, dead_ends: HashSet::new() };
     let actions = reader.commands(&words, 0, None)?;
     (!actions.is_empty()).then_some(actions)
+}
+
+/// Returns whether `text` consists of words and ordinary punctuation. Any other sign can mean
+/// something, and [`words`] would leave it out: "volume +10", "open ~/Music".
+fn has_only_words(text: &str, installed: &[String]) -> bool {
+    const PUNCTUATION: &str = ".,;:!?&%'\"-\u{2019}\u{201c}\u{201d}\u{2026}";
+    let is_known = |c: char| c.is_alphanumeric() || c.is_whitespace() || PUNCTUATION.contains(c);
+    let text = text.to_lowercase().replace("play/pause", "play pause");
+    text.chars().all(is_known)
+        && text.split_whitespace().all(|part| {
+            let part = part.trim_matches(|c: char| ",;:!?\"\u{201c}\u{201d}\u{2026}".contains(c));
+            let part = part.trim_end_matches('.');
+            // A dot in the middle belongs to an address or the name of a file.
+            let is_whole = !part.contains('.')
+                || part.strip_suffix(".app").is_some()
+                || known_site(&joined(&words(part))).is_some()
+                || installed.iter().any(|name| name.to_lowercase() == part);
+            is_whole && !part.starts_with('-')
+        })
 }
 
 struct Reader<'a> {
@@ -562,6 +580,15 @@ mod tests {
             "volume 400",
             "volume -5",
             "open Notes (and write a poem)",
+            "volume +10",
+            "volume \u{2212}10",
+            "volume < 40",
+            "open ~/Music",
+            "open @notes",
+            "open github.com/notes",
+            "open mail.github.com",
+            "open notes.txt",
+            "open .mail",
             "set the volume to something nice",
             "turn it up",
             "play some jazz",

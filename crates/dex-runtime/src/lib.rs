@@ -58,6 +58,9 @@ const APPS_PAUSE: Duration = Duration::from_secs(5);
 /// Longest list of applications, so that it fits into one message to a remote agent.
 const MAX_APPS_BYTES: usize = 8_000;
 
+/// Longest time to find out where the user is. Somebody waits for a window.
+const COMING: Duration = Duration::from_millis(250);
+
 /// How long the user can go on without Dex's name after it has done something.
 const FOLLOW_UP: Duration = Duration::from_secs(8);
 /// How long Dex keeps looking at the screen once it is idle.
@@ -106,6 +109,17 @@ struct Shared {
     session: Mutex<Option<Session>>,
     /// The display that Dex looks at and draws on. `None` is the main one.
     display: watch::Sender<Option<DisplayId>>,
+    /// Something is being done on that display, so Dex stays there.
+    stays: Mutex<bool>,
+}
+
+/// Keeps Dex on a display until it is dropped.
+struct Stay<'a>(&'a Mutex<bool>);
+
+impl Drop for Stay<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+    }
 }
 
 /// Handles into the running session.
@@ -114,6 +128,7 @@ struct Session {
     runtime: Handle,
     uplink: mpsc::Sender<Uplink>,
     speaker: Option<Speaker>,
+    desktop: Option<Desktop>,
     ended: CancellationToken,
 }
 
@@ -134,6 +149,21 @@ impl Shared {
             self.bus.publish(Event::Display { id: display });
         }
         is_new
+    }
+
+    /// Goes with the user to a display, unless something is being done on another one.
+    fn follow(&self, display: DisplayId) {
+        // Held until it is done, so that nothing can begin in between.
+        let stays = self.stays.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*stays {
+            self.work_on(display);
+        }
+    }
+
+    /// Stays on the display of an action. [`Self::follow`] does nothing until the result is dropped.
+    fn stay(&self) -> Stay<'_> {
+        *self.stays.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        Stay(&self.stays)
     }
 
     fn hushes(&self) -> u64 {
@@ -305,6 +335,17 @@ impl Engine {
         self.shared.stop_now();
     }
 
+    /// Goes to the display that the user works on. While Dex rests it does not notice when that is
+    /// another one. Gives up soon if the hands are busy, and does nothing without a session.
+    pub async fn come_here(&self) {
+        let Some(desktop) = self.shared.session().and_then(|session| session.desktop) else {
+            return;
+        };
+        if let Ok(Some(display)) = tokio::time::timeout(COMING, desktop.at_work()).await {
+            self.shared.follow(display);
+        }
+    }
+
     /// Sends a typed request, which is done after everything asked before it. Returns `false` if
     /// no session is running.
     pub async fn ask(&self, text: String) -> bool {
@@ -336,7 +377,7 @@ impl Engine {
         ended: CancellationToken,
     ) -> JoinHandle<()> {
         let shared = &self.shared;
-        let (problems, mut reported) = mpsc::unbounded_channel();
+        let (problems, reported) = mpsc::unbounded_channel();
         let problems = Problems(problems);
         let DesktopEnd { uplink, screen, messages, speech } = end;
         let remote = settings.connection != Connection::Local;
@@ -401,7 +442,7 @@ impl Engine {
         let (acts, acts_rx) = mpsc::channel(16);
         let rules =
             Rules { mode: settings.control, commands: settings.commands, after_output: false };
-        loops.spawn(actuate(Arc::clone(shared), rules, desktop, acts_rx, uplink.clone()));
+        loops.spawn(actuate(Arc::clone(shared), rules, desktop.clone(), acts_rx, uplink.clone()));
 
         let voice = match (&settings.voice, &speaker) {
             (VoiceSetting::System, Some(speaker)) => {
@@ -420,17 +461,13 @@ impl Engine {
             runtime: Handle::current(),
             uplink,
             speaker: speaker.clone(),
+            desktop,
             ended: ended.clone(),
         };
         *shared.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
         shared.bus.publish(Event::Session { active: true });
         // Only now, because a new session clears what the last one complained about.
-        let bus = shared.bus.clone();
-        loops.spawn(async move {
-            while let Some(message) = reported.recv().await {
-                bus.publish(Event::Problem { message });
-            }
-        });
+        loops.spawn(pass_on(reported, shared.bus.clone()));
 
         let downlink = Downlink { shared: Arc::clone(shared), acts, state, speaker, voice };
         let shared = Arc::clone(shared);
@@ -654,6 +691,13 @@ async fn others_play() -> bool {
     tokio::task::spawn_blocking(|| playback::others_play().unwrap_or(false)).await.unwrap_or(true)
 }
 
+/// Shows the user what does not work.
+async fn pass_on(mut reported: mpsc::UnboundedReceiver<String>, bus: EventBus) {
+    while let Some(message) = reported.recv().await {
+        bus.publish(Event::Problem { message });
+    }
+}
+
 /// Tells the agent what is installed, and what comes and goes.
 async fn announce(desktop: Desktop, commands: bool, uplink: mpsc::Sender<Uplink>) {
     let mut known = None;
@@ -766,7 +810,7 @@ async fn describe(
         let now = desktop.context().await;
         // Before the agent hears of it, so that the pictures of the last display are gone.
         if let Some(display) = now.display {
-            shared.work_on(display);
+            shared.follow(display);
         }
         // After a change the agent waits for a new description, even if it says the same.
         if moved || last.as_ref() != Some(&now) {
