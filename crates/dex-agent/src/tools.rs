@@ -60,7 +60,9 @@ struct Click {
 
 #[derive(Deserialize, JsonSchema)]
 struct ClickControl {
-    /// Its number in the latest list of controls
+    /// Its name in the latest list of controls, or empty if it has none
+    name: String,
+    /// Its number in that list. Not the same as a number in its name
     control: u32,
     /// Which button to press. Defaults to the left one
     #[serde(default)]
@@ -245,6 +247,27 @@ fn invalid(error: &serde_json::Error) -> String {
     format!("invalid input: {error}")
 }
 
+/// Returns the number of the control that the model means by a name and a number.
+///
+/// Small models mix up the numbers in the list, most of all if the names are numbers too, like
+/// those of a calculator. They rarely get the name wrong.
+fn named(name: &str, number: u32, view: &View) -> Result<u32, String> {
+    let name = name.trim();
+    let is_it = |control: &Control| control.label.trim().eq_ignore_ascii_case(name);
+    let listed = (1..).zip(&view.controls);
+    let Some((_, chosen)) = listed.clone().find(|(own, _)| *own == number) else {
+        return Ok(number); // `click_on` explains what is wrong with it
+    };
+    if name.is_empty() || chosen.label.is_empty() || is_it(chosen) {
+        return Ok(number);
+    }
+    let mut same = listed.filter(|(_, control)| is_it(control)).map(|(own, _)| own);
+    match (same.next(), same.next()) {
+        (Some(only), None) => Ok(only),
+        _ => Err(format!("control {number} is \u{201c}{}\u{201d}, not that", chosen.label)),
+    }
+}
+
 /// Clicks in the middle of a control, and only if it is still there.
 fn click_on(number: u32, button: MouseButton, double: bool, view: &View) -> Result<Action, String> {
     let index = usize::try_from(number).ok().and_then(|number| number.checked_sub(1));
@@ -295,8 +318,8 @@ fn to_action(name: &str, input: Value, view: &View) -> Result<Action, String> {
             Ok(Action::Click { at: point(x, y)?, button, double, name: None, into: false })
         }
         "click_control" => {
-            let ClickControl { control, button, double } = parse(input)?;
-            click_on(control, button, double, view)
+            let ClickControl { name, control, button, double } = parse(input)?;
+            click_on(named(&name, control, view)?, button, double, view)
         }
         "open_app" => Ok(Action::OpenApp { name: parse::<OpenApp>(input)?.name }),
         "open_website" => {
@@ -353,7 +376,8 @@ mod tests {
 
     #[test]
     fn a_control_goes_by_its_number() {
-        let click = |number| to_action("click_control", json!({"control": number}), &view());
+        let click =
+            |number| to_action("click_control", json!({"name": "", "control": number}), &view());
         let at = Point::new(0.25, 0.5).unwrap();
         let name = Some("Save".to_owned());
         let expected =
@@ -364,8 +388,36 @@ mod tests {
             assert!(click(number).unwrap_err().contains("from 1 to 2"));
         }
         let nothing = View { size: (1000, 500), controls: Vec::new() };
-        let error = to_action("click_control", json!({"control": 1}), &nothing).unwrap_err();
+        let input = json!({"name": "Save", "control": 1});
+        let error = to_action("click_control", input, &nothing).unwrap_err();
         assert!(error.contains("no list"), "{error}");
+    }
+
+    #[test]
+    fn a_slip_in_the_number_of_a_control_is_noticed() {
+        let labels = ["Clear", "7", "8", "4", "Add", "Add", ""];
+        let control = |(index, label): (u32, &&str)| Control {
+            role: "AXButton".into(),
+            label: (*label).into(),
+            center: Point::new(f64::from(index) / 10.0, 0.5).unwrap(),
+        };
+        let controls = (1..).zip(&labels).map(control).collect();
+        let view = View { size: (1000, 500), controls };
+        let click = |name: &str, number: u32| {
+            to_action("click_control", json!({"name": name, "control": number}), &view)
+        };
+        let hits = |index: u32| Point::new(f64::from(index) / 10.0, 0.5).unwrap();
+        // The button 4 is the fourth by chance, and the button 7 is not the seventh.
+        for (name, number, expected) in
+            [("4", 4, 4), ("7", 1, 2), ("8", 2, 3), ("clear", 1, 1), ("Add", 6, 6), ("x", 7, 7)]
+        {
+            let Ok(Action::Click { at, .. }) = click(name, number) else { panic!("{name}") };
+            assert_eq!(at, hits(expected), "{name}, {number}");
+        }
+        for (name, number) in [("Add", 1), ("9", 2)] {
+            let error = click(name, number).unwrap_err();
+            assert!(error.contains(labels[number as usize - 1]), "{error}");
+        }
     }
 
     #[test]
