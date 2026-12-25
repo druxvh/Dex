@@ -48,8 +48,9 @@ Dex hears songs, films and other people too. Unless the user chose **Always** in
 rests until someone says its name, and nothing before that reaches the model.
 
 - **Speech is tagged where it is heard** (`dex-runtime`): `Name` if it has to begin with the name,
-  `FollowUp` for the eight seconds after Dex has done something, unless another application is
-  playing sound, and `Everything` for those who chose that.
+  `FollowUp` for the eight seconds after Dex has asked something, unless another application is
+  playing sound, and `Everything` for those who chose that. After anything else Dex is at rest
+  again at once, so that what people say to each other does not become a task.
 - **The listener** (`dex-agent/src/listener.rs`) looks for the name while the user is still
   speaking. A speech server on the same computer is asked again and again, a paid one only once
   per utterance. It gets a hint, because without one it hears "decks" or "dax". But a hint also

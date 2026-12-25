@@ -11,7 +11,7 @@ mod say;
 mod voice;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,9 @@ use dex_agent::model::Model;
 use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
-use dex_core::event::{AgentState, Attention, ClientMessage, Cue, DesktopContext, Event};
+use dex_core::event::{
+    AgentState, Attention, Caption, ClientMessage, Cue, DesktopContext, Event, Speaker as Who,
+};
 use dex_core::geometry::{DisplayId, Rect};
 use dex_core::kill::{Generation, KillSwitch};
 use dex_core::media::Frame;
@@ -105,6 +107,8 @@ struct Shared {
     kill: KillSwitch,
     /// How often Dex was silenced. What it was about to say then is not said any more.
     hushes: AtomicU64,
+    /// The last thing Dex said was a question.
+    asks: AtomicBool,
     approvals: Approvals,
     session: Mutex<Option<Session>>,
     /// The display that Dex looks at and draws on. `None` is the main one.
@@ -164,6 +168,16 @@ impl Shared {
     fn stay(&self) -> Stay<'_> {
         *self.stays.lock().unwrap_or_else(PoisonError::into_inner) = true;
         Stay(&self.stays)
+    }
+
+    /// Notes whether what is said ends with a question to the user.
+    fn note_question(&self, caption: &Caption) {
+        let said = caption.delta.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '?');
+        if caption.speaker == Who::User {
+            self.asks.store(false, Ordering::Relaxed);
+        } else if !said.is_empty() {
+            self.asks.store(said.ends_with('?'), Ordering::Relaxed);
+        }
     }
 
     fn hushes(&self) -> u64 {
@@ -638,7 +652,8 @@ async fn hear(
             Ok(()) = state.changed(), if listening == Listening::ByName => {
                 let now = *state.borrow_and_update();
                 let was_open = follow_up.is_open();
-                follow_up.follow(now, shared.kill.generation());
+                let asks = shared.asks.load(Ordering::Relaxed);
+                follow_up.follow(now, shared.kill.generation(), asks);
                 // Showing that no name is needed would be wrong while a song plays.
                 if follow_up.is_open() && others_play().await {
                     follow_up.close();
@@ -724,7 +739,10 @@ fn within(bytes: usize, mut names: Vec<String>) -> Vec<String> {
     names
 }
 
-/// The moment after Dex has done something, when the user can go on without its name.
+/// The moment after Dex has asked something, when the user can answer without its name.
+///
+/// After anything else Dex goes back to rest. Whoever is in the room talks to each other then, and
+/// each sentence would become a task.
 #[derive(Debug, Default)]
 struct FollowUp {
     /// The generation in which Dex began to work, while it does.
@@ -733,7 +751,7 @@ struct FollowUp {
 }
 
 impl FollowUp {
-    fn follow(&mut self, state: AgentState, generation: Generation) {
+    fn follow(&mut self, state: AgentState, generation: Generation, asks: bool) {
         match state {
             AgentState::Thinking | AgentState::Speaking => {
                 self.working.get_or_insert(generation);
@@ -742,7 +760,7 @@ impl FollowUp {
             AgentState::Listening => self.until = None,
             // Whoever stopped Dex wants it to be quiet.
             AgentState::Idle => {
-                if self.working.take() == Some(generation) {
+                if self.working.take() == Some(generation) && asks {
                     self.until = Some(tokio::time::Instant::now() + FOLLOW_UP);
                 }
             }
@@ -829,7 +847,6 @@ async fn describe(
 
 #[cfg(test)]
 mod tests {
-    use dex_core::event::{Caption, Speaker as Who};
     use dex_core::settings::{ModelChoice, Pace, Provider};
 
     use super::*;
@@ -929,21 +946,38 @@ mod tests {
     }
 
     #[test]
-    fn a_follow_up_is_only_possible_right_after_work_that_nobody_stopped() {
+    fn a_follow_up_is_only_possible_right_after_a_question_that_nobody_stopped() {
         let kill = KillSwitch::default();
         let mut follow_up = FollowUp::default();
-        follow_up.follow(AgentState::Listening, kill.generation());
-        follow_up.follow(AgentState::Idle, kill.generation());
+        follow_up.follow(AgentState::Listening, kill.generation(), true);
+        follow_up.follow(AgentState::Idle, kill.generation(), true);
         assert!(!follow_up.is_open(), "it did nothing");
-        for state in [AgentState::Thinking, AgentState::Speaking, AgentState::Idle] {
-            assert!(!follow_up.is_open());
-            follow_up.follow(state, kill.generation());
+        for asks in [true, false] {
+            for state in [AgentState::Thinking, AgentState::Speaking, AgentState::Idle] {
+                assert!(!follow_up.is_open());
+                follow_up.follow(state, kill.generation(), asks);
+            }
+            assert_eq!(follow_up.is_open(), asks);
+            follow_up.close();
         }
-        assert!(follow_up.is_open());
-        follow_up.follow(AgentState::Thinking, kill.generation());
-        assert!(!follow_up.is_open());
-        follow_up.follow(AgentState::Idle, kill.trigger());
+        follow_up.follow(AgentState::Thinking, kill.generation(), true);
+        follow_up.follow(AgentState::Idle, kill.trigger(), true);
         assert!(!follow_up.is_open(), "it was stopped");
+    }
+
+    #[test]
+    fn a_question_is_one_until_something_else_is_said() {
+        let shared = Shared::default();
+        let asks = |speaker, delta: &str| {
+            shared.note_question(&Caption { speaker, delta: delta.into(), done: false });
+            shared.asks.load(Ordering::Relaxed)
+        };
+        assert!(!asks(Who::Agent, "I found two."));
+        assert!(asks(Who::Agent, " Which one do you mean?"));
+        assert!(asks(Who::Agent, ""), "the end of a caption is empty");
+        assert!(asks(Who::Agent, " \u{201c}The red one?\u{201d} "));
+        assert!(!asks(Who::User, "What time is it?"), "that is up to Dex");
+        assert!(!asks(Who::Agent, "What? Done."));
     }
 
     #[tokio::test(start_paused = true)]
