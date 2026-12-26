@@ -202,14 +202,14 @@
 
   .logo-eyes {
     display: flex;
-    gap: 6px;
+    gap: 7.5px;
     transition: transform 0.16s ease-out;
   }
 
   .logo-eyes i {
-    width: 5px;
-    height: 17px;
-    border-radius: 3px;
+    width: 8px;
+    height: 13px;
+    border-radius: 99px;
     background: currentColor;
     animation: blink 5.2s ease-in-out infinite;
   }
@@ -703,8 +703,28 @@
     margin-top: 28px;
   }
 
+  .kind .button {
+    height: 36px;
+    padding: 0 13px;
+    font-size: 14px;
+  }
+
+  .kind .button[aria-pressed="true"] {
+    background: var(--ink);
+    color: var(--page);
+  }
+
   .kind .mac-glass {
     aspect-ratio: 16 / 10;
+  }
+
+  /* It can be stroked, also with a finger. */
+  .kind .mac-notch {
+    width: fit-content;
+    margin: 0 auto;
+    pointer-events: auto;
+    cursor: grab;
+    touch-action: pan-y;
   }
 
   /* What it does and does not do. */

@@ -5,9 +5,10 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Box } from "../../ui/src/composer/Box";
 import { useBox } from "../../ui/src/composer/useBox";
 import { lookStyle, PLAIN_LOOK } from "../../ui/src/lib/look";
+import { useStrokes } from "../../ui/src/lib/pointer";
 import { Notch } from "../../ui/src/overlay/Notch";
-import { useDex } from "./kind";
 import { CODE, GitHubMark } from "./links";
+import { STROKED, useDex } from "./phrases";
 import { useInView } from "./Reveal";
 import { PAGE } from "./Try";
 import { middleOf, switchTheme, useTheme } from "./theme";
@@ -68,12 +69,13 @@ const LOOK = lookStyle(PLAIN_LOOK);
  * click or ⌥D opens the box. It makes way for the `other` notch further down.
  */
 export function Perch({ other }: { other: RefObject<HTMLElement | null> }) {
-  const [overlay] = useDex();
+  const [overlay, play] = useDex();
   const isPassed = usePassed(".mac");
   const isMakingWay = useInView(other, { margin: "-20% 0px -20% 0px" });
   const isShown = isPassed && !isMakingWay;
   const [isNear, setNear] = useState(false);
   const [isOpen, setOpen] = useState(false);
+  useStrokes(isNear, (kind) => play(STROKED[kind]));
   const field = useRef<HTMLInputElement>(null);
   const host = useMemo(() => ({ ...PAGE, close: () => setOpen(false) }), []);
   const box = useBox(host);

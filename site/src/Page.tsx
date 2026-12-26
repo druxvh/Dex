@@ -1,10 +1,9 @@
-import { type RefObject, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { copyText } from "../../ui/src/lib/copy";
-import { lookStyle, PLAIN_LOOK } from "../../ui/src/lib/look";
-import { Notch } from "../../ui/src/overlay/Notch";
+import { usePagePointer } from "../../ui/src/lib/pointer";
 import { Corner, Perch } from "./Fixed";
 import { Hero } from "./hero/Hero";
-import { KIND, useDex } from "./kind";
+import { Kind } from "./Kind";
 import { CODE, Get } from "./links";
 import { Reveal } from "./Reveal";
 import { Stage } from "./stage/Stage";
@@ -14,6 +13,7 @@ import { Wordmark } from "./Wordmark";
 
 export function Page() {
   const kind = useRef<HTMLElement>(null);
+  usePagePointer();
   return (
     <>
       <main>
@@ -31,42 +31,6 @@ export function Page() {
       <Corner />
       <Perch other={kind} />
     </>
-  );
-}
-
-const LARGE = {
-  ...PLAIN_LOOK,
-  appearance: { ...PLAIN_LOOK.appearance, size: "large" as const },
-};
-
-/** A large notch to be nice to. */
-function Kind({ section }: { section: RefObject<HTMLElement | null> }) {
-  const [overlay, play] = useDex();
-  return (
-    <section className="kind" ref={section}>
-      <Reveal>
-        <h2>Be nice to it</h2>
-        <p>Call it, thank it, tell it you love it. It notices, and that takes no AI.</p>
-        <nav>
-          {KIND.map(({ say, steps }) => (
-            <button key={say} type="button" className="button" onClick={() => play(steps)}>
-              {say}
-            </button>
-          ))}
-        </nav>
-      </Reveal>
-      <Reveal className="mac">
-        <div className="mac-glass" style={lookStyle(LARGE)} aria-hidden="true">
-          <picture className="mac-paper">
-            <img src="./desk-day.webp" alt="" loading="lazy" data-by="light" />
-            <img src="./desk-night.webp" alt="" loading="lazy" data-by="dark" />
-          </picture>
-          <div className="mac-notch">
-            <Notch overlay={overlay} look={LARGE} />
-          </div>
-        </div>
-      </Reveal>
-    </section>
   );
 }
 
