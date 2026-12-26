@@ -155,12 +155,10 @@ function useGaze(
       root.current?.style.setProperty("--gaze-y", y.toFixed(2));
     };
     const [atX, atY] = [(towardX ?? 0) * 4.5, (towardY ?? 0) * 2.4];
-    if (!gaze || towardX !== undefined) {
-      go(atX, atY);
-      if (!gaze) return;
-    }
-    let timer: number;
+    if (!gaze || towardX !== undefined) go(atX, atY);
+    let timer = 0;
     const look = () => {
+      if (!gaze) return go(atX, atY);
       if (towardX !== undefined) go(atX + between(-0.6, 0.6), atY + between(-0.3, 0.3));
       else if (Math.random() < 0.35) go(0, 0);
       else {
@@ -169,7 +167,10 @@ function useGaze(
       }
       timer = window.setTimeout(look, between(...gaze.rest) * 1000);
     };
-    timer = window.setTimeout(look, towardX === undefined ? 0 : between(...gaze.rest) * 1000);
+    if (gaze) {
+      const wait = towardX === undefined ? 0 : between(...gaze.rest) * 1000;
+      timer = window.setTimeout(look, wait);
+    }
     const follow = (pointer: Spot | null) => {
       window.clearTimeout(timer);
       const face = root.current?.getBoundingClientRect();
