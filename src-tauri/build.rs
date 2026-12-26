@@ -3,7 +3,8 @@
 fn main() {
     let commands = tauri_build::AppManifest::new().commands(&[
         "overlay_ready",
-        "load_appearance",
+        "composer_ready",
+        "find_apps",
         "set_glass",
         "notch_bounds",
         "send_text",

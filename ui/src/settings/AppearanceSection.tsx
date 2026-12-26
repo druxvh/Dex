@@ -33,7 +33,7 @@ export function AppearanceSection({ appearance, onChange }: Props) {
           />
           <Toggle
             title="Name"
-            hint="The word dex under the eyes."
+            hint="The word dex next to the eyes, while nothing is going on."
             value={appearance.show_name}
             onChange={(show_name) => change({ show_name })}
           />
@@ -137,8 +137,8 @@ function Surface({ appearance, onChange }: Props) {
         label="Light"
         value={appearance.beam}
         options={[
-          { value: "glow", title: "Glow", hint: "A line of light that shines around it." },
-          { value: "line", title: "Line", hint: "Only the thin line on the edge." },
+          { value: "glow", title: "Glow", hint: "Light falls out from under it while Dex works." },
+          { value: "line", title: "Line", hint: "Only a thin line on the edge while Dex works." },
           { value: "off", title: "Off", hint: "No light." },
         ]}
         onChange={(beam) => change({ beam })}

@@ -7,6 +7,8 @@ const SETTLED = 24;
 /**
  * Keeps the system's blurred glass right behind `element`, while it moves too. The glass is
  * not part of the page, so it has to be told where the element is in every frame.
+ *
+ * The element hangs from the top of its window, with `radius` on its lower corners only.
  */
 export function useGlass(element: RefObject<HTMLElement | null>, radius: number, on: boolean) {
   const frame = useRef(0);
@@ -40,8 +42,11 @@ export function useGlass(element: RefObject<HTMLElement | null>, radius: number,
   }, [on]);
 }
 
-/** Where an element is right now, and how much of it shows, animations included. */
-function paneOf(element: HTMLElement, radius: number): Pane {
+/**
+ * Where the glass behind an element goes right now, and how much of it shows, animations included.
+ * All of its corners are round, so it begins above the window, where the upper ones are cut off.
+ */
+export function paneOf(element: HTMLElement, radius: number): Pane {
   const { x, y, width, height } = element.getBoundingClientRect();
   let opacity = 1;
   for (let at: Element | null = element; at; at = at.parentElement) {
@@ -50,9 +55,9 @@ function paneOf(element: HTMLElement, radius: number): Pane {
   const fine = (value: number) => Math.round(value * 4) / 4;
   return {
     x: fine(x),
-    y: fine(y),
+    y: fine(y - radius),
     width: fine(width),
-    height: fine(height),
+    height: fine(height + radius),
     radius,
     opacity: Math.round(opacity * 50) / 50,
   };

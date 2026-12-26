@@ -17,7 +17,7 @@
     --tint: 45%;
 
     /* Corners stay tight: 4 px for small marks, 6 for controls, 8 for cards. The notch and the
-       composer have 12 (see RADIUS in Notch.tsx and Composer.tsx). */
+       box that opens out of it have their own (see RADIUS in Notch.tsx and Box.tsx). */
     --corner-s: 4px;
     --corner-m: 6px;
     --corner-l: 8px;
@@ -71,100 +71,269 @@
 @layer components {
   /* Black like the camera housing, or glass. The blur of the glass is not in the page: the
      windows behind it belong to other applications, so a system view behind this one blurs
-     them (see src-tauri/src/glass.rs). Here is only the tint, and light on the upper edge. */
-  .glass,
-  .composer-field {
+     them (see src-tauri/src/glass.rs). Here is only the tint, and light on the lower edge. */
+  .glass {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
     background: #000;
     box-shadow:
-      inset 0 0 0 1px rgb(255 255 255 / 0.09),
-      0 10px 28px -10px rgb(0 0 0 / 0.55),
-      0 2px 6px rgb(0 0 0 / 0.25);
+      inset 0 -1px 0 rgb(255 255 255 / 0.1),
+      0 14px 34px -14px rgb(0 0 0 / 0.55),
+      0 3px 10px rgb(0 0 0 / 0.22);
   }
 
-  .glass[data-background="glass"],
-  .composer-field[data-background="glass"] {
-    background:
-      radial-gradient(120% 90% at 50% -20%, rgb(255 255 255 / 0.14), transparent 60%),
-      rgb(9 10 14 / var(--tint));
+  .glass[data-background="glass"] {
+    background: linear-gradient(rgb(9 10 14 / calc(var(--tint) + 12%)), rgb(9 10 14 / var(--tint)));
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.2),
-      inset 0 0 0 1px rgb(255 255 255 / 0.1),
-      0 10px 28px -10px rgb(0 0 0 / 0.5);
+      inset 0 -1px 0 rgb(255 255 255 / 0.2),
+      0 14px 34px -14px rgb(0 0 0 / 0.5);
   }
 
   .glass[data-preview="true"][data-background="glass"] {
     backdrop-filter: blur(20px) saturate(1.4);
   }
 
-  .glass {
+  /* A square without the quarter of a circle: the screen's edge flows into the notch. */
+  .ear {
     position: absolute;
-    inset: 0;
-    border-radius: inherit;
+    top: 0;
+    background: radial-gradient(circle at 0 100%, transparent calc(70.7% - 0.5px), #000 70.7%);
+  }
+
+  .ear[data-side="right"] {
+    background: radial-gradient(circle at 100% 100%, transparent calc(70.7% - 0.5px), #000 70.7%);
+  }
+
+  .ear[data-background="glass"] {
+    opacity: var(--tint);
   }
 
   .notch {
     position: relative;
+    width: max-content;
+    margin: 0 auto;
     will-change: transform;
   }
 
   .notch-clip {
     position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    padding: calc(9px * var(--size)) calc(26px * var(--size)) calc(11px * var(--size));
     overflow: hidden;
     border-radius: inherit;
-    text-align: center;
+  }
+
+  .notch-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: calc(28px * var(--size));
+    padding: 0 calc(20px * var(--size));
+  }
+
+  /* As wide as the camera housing, so that it looks like more of the same. */
+  .notch[data-housing="true"] .notch-row {
+    min-width: 184px;
+  }
+
+  .notch[data-form="face"] .notch-row {
+    height: calc(50px * var(--size));
+    padding: 0 calc(36px * var(--size));
+  }
+
+  .notch[data-form="open"] .notch-row {
+    align-items: flex-start;
+    justify-content: flex-start;
+    height: auto;
+    gap: calc(14px * var(--size));
+    padding: calc(12px * var(--size)) calc(20px * var(--size)) calc(13px * var(--size));
+  }
+
+  .notch-face {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: calc(8px * var(--size));
+    height: calc(20px * var(--size));
   }
 
   .wordmark {
-    margin-top: 1px;
-    padding-left: 0.16em; /* balances the letter-spacing after the last letter */
+    padding-right: 0.1em;
     font: italic 300 calc(14px * var(--size)) / 1 var(--font-mark);
-    letter-spacing: 0.16em;
+    letter-spacing: 0.1em;
     color: rgb(242 255 252 / 0.86);
-    transform: skewX(-6deg);
   }
 
-  /* The beam is a group of soft lights that travel along the edge. On the edge a mask lets
-     them show only in a thin ring. Behind the glass they become its halo. */
+  .notch-body {
+    min-width: 0;
+    font-size: calc(13.5px * var(--size));
+    line-height: calc(20px * var(--size));
+    text-align: left;
+  }
+
+  .notch-status {
+    display: flex;
+    align-items: center;
+    max-width: calc(312px * var(--size));
+    font-weight: 500;
+    color: #fff;
+  }
+
+  .status-text {
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .notch-status[data-action="true"] {
+    color: var(--accent);
+  }
+
+  .notch-status small {
+    flex: none;
+    margin-left: auto;
+    padding-left: calc(18px * var(--size));
+    font-size: calc(11px * var(--size));
+    font-weight: 400;
+    color: rgb(255 255 255 / 0.5);
+  }
+
+  /* What follows a word: a voice that goes up and down, or three dots that take turns. */
+  .wave,
+  .dots {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: calc(2.5px * var(--size));
+    height: calc(14px * var(--size));
+    margin-left: calc(12px * var(--size));
+  }
+
+  .wave i {
+    width: calc(2.5px * var(--size));
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent);
+    animation: wave 0.9s ease-in-out infinite alternate;
+  }
+
+  .wave :nth-child(2) {
+    animation-duration: 0.62s;
+  }
+
+  .wave :nth-child(3) {
+    animation-duration: 0.78s;
+  }
+
+  .wave :nth-child(4) {
+    animation-duration: 0.54s;
+  }
+
+  .wave :nth-child(5) {
+    animation-duration: 0.84s;
+  }
+
+  .dots {
+    margin-left: calc(8px * var(--size));
+  }
+
+  .dots i {
+    width: calc(3.5px * var(--size));
+    height: calc(3.5px * var(--size));
+    border-radius: 50%;
+    background: currentColor;
+    animation: dot 1.1s ease-in-out infinite;
+  }
+
+  .dots :nth-child(2) {
+    animation-delay: 0.16s;
+  }
+
+  .dots :nth-child(3) {
+    animation-delay: 0.32s;
+  }
+
+  .notch-hint {
+    display: flex;
+    align-items: center;
+    gap: calc(10px * var(--size));
+    font-weight: 500;
+    color: #fff;
+    white-space: nowrap;
+  }
+
+  /* The beam is a group of soft lights that travel along the edge. A mask lets them show only in
+     a thin ring, and not where the notch flows into the edge of the screen. */
   .beam {
     position: absolute;
     inset: 0;
+    padding: 1.5px;
+    overflow: hidden;
     border-radius: inherit;
     pointer-events: none;
+    mask:
+      linear-gradient(transparent 30px, #000 66px) intersect,
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
     transition: opacity 0.5s ease;
   }
 
-  .beam-edge {
-    overflow: hidden;
-    padding: 2px;
-    mask:
-      linear-gradient(#000 0 0) content-box exclude,
-      linear-gradient(#000 0 0);
-    opacity: 0.8;
+  .beam[data-state="off"] {
+    opacity: 0;
   }
 
-  .beam-halo {
-    opacity: 0.22;
-  }
-
-  .beam-halo[data-state="thinking"] {
-    opacity: 0.4;
-  }
-
-  .beam-halo[data-state="listening"],
-  .beam-halo[data-state="speaking"] {
-    opacity: 0.62;
-  }
-
-  .beam-edge:not([data-state="idle"]) {
-    opacity: 1;
-  }
-
-  .beam-edge[data-still="true"] {
+  .beam[data-still="true"] {
     background: linear-gradient(120deg, var(--accent), transparent 40% 60%, var(--accent-trail));
+  }
+
+  /* Light that falls out from under the notch while Dex does something. */
+  .notch-glow {
+    position: absolute;
+    right: 4%;
+    bottom: calc(-26px * var(--size));
+    left: 4%;
+    height: calc(64px * var(--size));
+    opacity: 0;
+    transition: opacity 0.6s ease;
+  }
+
+  .notch-glow::before,
+  .notch-glow::after {
+    content: "";
+    position: absolute;
+    inset: 0 34% 0 0;
+    background: radial-gradient(
+      closest-side,
+      color-mix(in srgb, var(--accent) 62%, transparent),
+      transparent
+    );
+    animation: sway 5s ease-in-out infinite alternate;
+  }
+
+  .notch-glow::after {
+    inset: 0 0 0 34%;
+    background: radial-gradient(
+      closest-side,
+      color-mix(in srgb, var(--accent-trail) 62%, transparent),
+      transparent
+    );
+    animation-duration: 3.7s;
+    animation-direction: alternate-reverse;
+  }
+
+  .notch-glow:not([data-lit]) {
+    visibility: hidden;
+    transition:
+      opacity 0.6s ease,
+      visibility 0s 0.6s;
+  }
+
+  .notch-glow[data-lit] {
+    opacity: 0.75;
+  }
+
+  .notch-glow[data-lit="thinking"] {
+    opacity: 0.5;
   }
 
   .light {
@@ -175,13 +344,6 @@
     height: 120px;
     border-radius: 50%;
     will-change: transform;
-  }
-
-  .beam-halo .light {
-    top: -48px;
-    left: -48px;
-    width: 96px;
-    height: 96px;
   }
 
   .light-head {
@@ -197,31 +359,37 @@
     background: radial-gradient(closest-side, var(--accent-trail) 0, transparent);
   }
 
-  .beam-halo .light-head {
-    background: radial-gradient(
-      closest-side,
-      color-mix(in srgb, var(--accent) 80%, transparent),
-      transparent
-    );
+  .eyes {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: calc(20px * var(--size));
+  }
+
+  .eye-gaze {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: calc(8px * var(--size));
   }
 
   .eye {
     --round: 999px;
     position: relative;
     display: block;
-    width: calc(10px * var(--size));
-    height: calc(22px * var(--size));
+    width: calc(6.5px * var(--size));
+    height: calc(15px * var(--size));
   }
 
   .eye[data-shape="round"] {
-    width: calc(17px * var(--size));
-    height: calc(17px * var(--size));
+    width: calc(11px * var(--size));
+    height: calc(11px * var(--size));
   }
 
   .eye[data-shape="block"] {
-    --round: calc(4px * var(--size));
-    width: calc(16px * var(--size));
-    height: calc(18px * var(--size));
+    --round: calc(2.5px * var(--size));
+    width: calc(10px * var(--size));
+    height: calc(12px * var(--size));
   }
 
   .eye-lid {
@@ -236,10 +404,10 @@
     position: absolute;
     top: 50%;
     left: 50%;
-    width: calc(18px * var(--size));
-    height: calc(18px * var(--size));
-    margin: calc(-6px * var(--size)) 0 0 calc(-9px * var(--size));
-    border: calc(4px * var(--size)) solid #fff;
+    width: calc(13px * var(--size));
+    height: calc(13px * var(--size));
+    margin: calc(-4px * var(--size)) 0 0 calc(-6.5px * var(--size));
+    border: calc(2.8px * var(--size)) solid #fff;
     border-radius: 50%;
     clip-path: inset(0 0 52% 0);
     opacity: 0;
@@ -249,9 +417,9 @@
     position: absolute;
     top: 50%;
     left: 50%;
-    width: calc(20px * var(--size));
-    height: calc(18px * var(--size));
-    margin: calc(-9px * var(--size)) 0 0 calc(-10px * var(--size));
+    width: calc(14px * var(--size));
+    height: calc(12.6px * var(--size));
+    margin: calc(-6px * var(--size)) 0 0 calc(-7px * var(--size));
     fill: #ff7d9c;
     opacity: 0;
   }
@@ -260,9 +428,9 @@
     position: absolute;
     top: 50%;
     left: 50%;
-    width: calc(54px * var(--size));
-    height: calc(19px * var(--size));
-    margin: calc(-10px * var(--size)) 0 0 calc(-27px * var(--size));
+    width: calc(37px * var(--size));
+    height: calc(13px * var(--size));
+    margin: calc(-7px * var(--size)) 0 0 calc(-18.5px * var(--size));
     fill: #fff;
     opacity: 0;
   }
@@ -303,7 +471,7 @@
 
   .eye-glow {
     position: absolute;
-    inset: calc(-9px * var(--size)) calc(-10px * var(--size));
+    inset: calc(-6px * var(--size)) calc(-7px * var(--size));
     border-radius: 50%;
     background: radial-gradient(
       closest-side,
@@ -315,41 +483,25 @@
 
   .notch-problem,
   .notch-pause {
-    width: calc(340px * var(--size));
-    margin-top: calc(8px * var(--size));
-    font-size: calc(12.5px * var(--size));
-    line-height: 1.375;
-    color: rgb(253 230 138 / 0.9);
+    width: calc(312px * var(--size));
+    color: #fde68a;
     white-space: pre-line;
   }
 
   .notch-pause {
-    color: rgb(255 255 255 / 0.65);
-  }
-
-  .notch-doing {
-    display: flex;
-    justify-content: center;
-    max-width: calc(340px * var(--size));
-    margin-top: calc(7px * var(--size));
-    font-size: calc(12px * var(--size));
-    color: var(--accent);
-  }
-
-  .notch-doing span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    color: rgb(255 255 255 / 0.72);
   }
 
   .notch-next {
     display: flex;
-    justify-content: center;
     gap: calc(6px * var(--size));
-    max-width: calc(340px * var(--size));
-    margin-top: calc(5px * var(--size));
-    font-size: calc(11.5px * var(--size));
-    color: rgb(255 255 255 / 0.5);
+    max-width: calc(312px * var(--size));
+    margin-top: calc(6px * var(--size));
+    padding-top: calc(6px * var(--size));
+    border-top: 1px solid rgb(255 255 255 / 0.1);
+    font-size: calc(12px * var(--size));
+    line-height: calc(17px * var(--size));
+    color: rgb(255 255 255 / 0.6);
   }
 
   .notch-next span {
@@ -370,24 +522,41 @@
   }
 
   .question {
-    width: calc(340px * var(--size));
-    margin-top: calc(10px * var(--size));
-    font-size: calc(12px * var(--size));
+    width: calc(312px * var(--size));
   }
 
   .question-what {
-    font-size: calc(13px * var(--size));
-    font-weight: 500;
+    font-weight: 600;
     color: #fff;
   }
 
-  .transcript {
-    width: calc(340px * var(--size));
-    max-height: calc(104px * var(--size));
+  .question-why,
+  .question-where {
+    font-size: calc(12.5px * var(--size));
+    color: #fde68a;
+  }
+
+  .question-where {
+    color: rgb(255 255 255 / 0.7);
+  }
+
+  .question-keys {
+    display: flex;
+    gap: calc(18px * var(--size));
     margin-top: calc(9px * var(--size));
+    font-size: calc(12.5px * var(--size));
+    color: rgb(255 255 255 / 0.85);
+  }
+
+  .question-keys kbd {
+    margin-right: calc(5px * var(--size));
+    font-size: calc(12px * var(--size));
+  }
+
+  .transcript {
+    width: calc(312px * var(--size));
+    max-height: calc(100px * var(--size));
     overflow: hidden;
-    font-size: calc(13.5px * var(--size));
-    line-height: 1.45;
     text-wrap: pretty;
   }
 
@@ -396,12 +565,11 @@
   }
 
   .said-user {
-    margin-bottom: 3px;
-    color: rgb(255 255 255 / 0.5);
+    color: rgb(255 255 255 / 0.62);
   }
 
   .said-agent {
-    color: rgb(255 255 255 / 0.94);
+    color: #fff;
   }
 
   .typed {
@@ -549,27 +717,388 @@
     transition: opacity 0.1s ease-out;
   }
 
-  .composer-field {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    width: 100%;
-    padding: 12px 12px 12px 16px;
-    border-radius: 12px;
+  .icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
-  .composer-field input {
+  /* The box that opens out of the notch. */
+  .box {
+    position: relative;
+    width: 640px;
+    max-width: 100%;
+    text-align: left;
+    color: #fff;
+  }
+
+  .box-clip {
+    position: relative;
+    height: 100%;
+    overflow: hidden;
+    border-radius: inherit;
+  }
+
+  /* Always as wide as the open box, so that nothing in it moves while the box unfolds. */
+  .box[data-hangs="true"] .box-inside {
+    position: relative;
+    left: 50%;
+    width: 640px;
+    margin-left: -320px;
+  }
+
+  .box-field {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    height: 58px;
+    padding: 0 16px 0 23px;
+  }
+
+  .box-field input {
     flex: 1;
+    min-width: 0;
+    height: 100%;
     background: none;
     outline: none;
-    font-size: 15px;
+    font-size: 17px;
+    letter-spacing: -0.01em;
     color: #fff;
     caret-color: var(--accent);
   }
 
-  .composer-field input::placeholder {
-    color: rgb(255 255 255 / 0.42);
+  .box-field input::placeholder {
+    color: rgb(255 255 255 / 0.5);
+  }
+
+  .box-problem {
+    padding: 0 20px 12px;
+    font-size: 13px;
+    color: #fde68a;
+  }
+
+  .box-list {
+    display: grid;
+    gap: 1px;
+    padding: 7px;
+    border-top: 1px solid rgb(255 255 255 / 0.09);
+  }
+
+  .box-line,
+  .box-choice {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 44px;
+    padding: 0 12px 0 9px;
+  }
+
+  .box-line > :not(.box-picked),
+  .box-choice > :not(.box-picked) {
+    position: relative;
+  }
+
+  .box-picked {
+    position: absolute;
+    inset: 0;
+    border-radius: 9px;
+    background: rgb(255 255 255 / 0.1);
+  }
+
+  .box-tile {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: rgb(255 255 255 / 0.08);
+    color: rgb(255 255 255 / 0.8);
+  }
+
+  .box-tile[data-kind="ask"] {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
+  }
+
+  .box-tile:has(img) {
+    background: none;
+  }
+
+  .box-tile img {
+    width: 28px;
+    height: 28px;
+  }
+
+  .box-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 14.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .box-hint {
+    flex: none;
+    font-size: 12.5px;
+    color: rgb(255 255 255 / 0.55);
+  }
+
+  .box-answer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1.05fr) auto;
+    align-items: center;
+    gap: 13px 15px;
+    margin-bottom: 6px;
+    padding: 17px 16px 17px 17px;
+    position: relative;
+    border-radius: 10px;
+    background: rgb(255 255 255 / 0.05);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.09);
+  }
+
+  /* How it looks while it is picked. */
+  .box-answer::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+    opacity: 0;
+    transition: opacity 0.18s;
+  }
+
+  .box-answer[aria-selected="true"]::before {
+    opacity: 1;
+  }
+
+  .box-answer > * {
+    position: relative;
+  }
+
+  .answer-asked {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    min-width: 0;
+  }
+
+  .answer-swatch {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 9px;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
+  }
+
+  .answer-text,
+  .answer-note {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .answer-text {
+    font-size: 15px;
+    line-height: 21px;
+    color: rgb(255 255 255 / 0.86);
+    white-space: nowrap;
+  }
+
+  .answer-note {
+    font-size: 12.5px;
+    line-height: 17px;
+    color: rgb(255 255 255 / 0.6);
+  }
+
+  .answer-arrow {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 0.08);
+    color: rgb(255 255 255 / 0.7);
+  }
+
+  .answer-arrow .icon {
+    width: 13px;
+    height: 13px;
+  }
+
+  .answer-value {
+    min-width: 0;
+    font-size: 27px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 34px;
+    letter-spacing: -0.025em;
+  }
+
+  .answer-value > span {
+    display: block;
+  }
+
+  .box-answer[data-size="wide"] {
+    grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1.6fr) auto;
+  }
+
+  .box-answer[data-size="wide"] .answer-value {
+    font-size: 18.5px;
+    line-height: 26px;
+    letter-spacing: -0.015em;
+  }
+
+  .box-answer[data-size="long"] {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 9px 15px;
+  }
+
+  /* Below what was asked, and as wide as the card. */
+  .box-answer[data-size="long"] .answer-value {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .box-answer[data-size="long"] .answer-arrow {
+    display: none;
+  }
+
+  .box-answer[data-size="long"] .answer-value {
+    max-height: 66px;
+    overflow: hidden;
+    font:
+      500 15px / 22px ui-monospace,
+      "SF Mono",
+      Menlo,
+      monospace;
+    letter-spacing: 0;
+    word-break: break-all;
+  }
+
+  .answer-does,
+  .answer-more {
+    display: flex;
+    gap: 6px;
+  }
+
+  .answer-more {
+    flex-wrap: wrap;
+    grid-column: 1 / -1;
+  }
+
+  .answer-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: var(--corner-m);
+    background: rgb(255 255 255 / 0.08);
+    font-size: 12px;
+    color: rgb(255 255 255 / 0.85);
+  }
+
+  .answer-chip:hover {
+    background: rgb(255 255 255 / 0.16);
+  }
+
+  .answer-chip[data-copied="true"] {
+    background: var(--accent);
+    font-weight: 500;
+    color: #0a0b0d;
+  }
+
+  .answer-chip .icon {
+    width: 13px;
+    height: 13px;
+  }
+
+  .answer-chip code {
+    font:
+      12px ui-monospace,
+      "SF Mono",
+      Menlo,
+      monospace;
+    color: rgb(255 255 255 / 0.62);
+  }
+
+  .box-foot {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 40px;
+    padding: 0 9px 0 18px;
+    border-top: 1px solid rgb(255 255 255 / 0.09);
+    font-size: 12.5px;
+    color: rgb(255 255 255 / 0.62);
+  }
+
+  .box-does {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: rgb(255 255 255 / 0.9);
+    white-space: nowrap;
+  }
+
+  .box-does > span {
+    display: inline-block;
+  }
+
+  .box-foot button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--corner-m);
+  }
+
+  .box-foot button:hover,
+  .box-foot button[aria-expanded="true"] {
+    background: rgb(255 255 255 / 0.1);
+    color: #fff;
+  }
+
+  .box-menu {
+    position: absolute;
+    right: 9px;
+    bottom: 48px;
+    z-index: 2;
+    width: 264px;
+    max-height: calc(100% - 60px);
+    padding: 5px;
+    overflow-y: auto;
+    border-radius: 12px;
+    background: #1a1c21;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.12),
+      0 18px 44px rgb(0 0 0 / 0.6);
+    transform-origin: bottom right;
+  }
+
+  .box-choice {
+    height: 34px;
+    gap: 10px;
+    padding: 0 9px;
+    color: rgb(255 255 255 / 0.9);
+  }
+
+  .box-choice .box-title {
+    font-size: 13.5px;
+  }
+
+  .box-choice .box-picked {
+    border-radius: 7px;
   }
 
   .brand-eyes {
@@ -584,17 +1113,6 @@
     height: 11px;
     border-radius: 1.5px;
     background: linear-gradient(180deg, #fff, color-mix(in srgb, var(--accent) 60%, #fff));
-  }
-
-  .icon {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.3;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
 
   /* The settings window. */
@@ -962,18 +1480,24 @@
     background: var(--color-ink);
   }
 
+  /* The top of a small screen, with its menu bar. */
   .stage {
     position: relative;
     display: flex;
-    height: 132px;
-    padding: 10px 14px;
+    height: 148px;
+    padding: 0 14px;
     overflow: hidden;
-    border: 1px solid var(--line);
     border-radius: var(--corner-l);
-    background:
-      radial-gradient(60% 90% at 78% 110%, rgb(86 118 176 / 0.55), transparent),
-      radial-gradient(50% 80% at 18% 0, rgb(150 96 130 / 0.45), transparent),
-      repeating-linear-gradient(90deg, rgb(255 255 255 / 0.04) 0 1px, transparent 1px 32px), #1a1d26;
+    background: linear-gradient(158deg, #5d84bb, #9385bb 42%, #d295a8 76%, #efcda6);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
+  }
+
+  .stage::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 24px;
+    background: rgb(255 255 255 / 0.2);
   }
 
   .chip {
@@ -1361,6 +1885,37 @@
   }
 }
 
+@keyframes sway {
+  from {
+    transform: translateX(-9%) scaleY(0.82);
+  }
+  to {
+    transform: translateX(9%) scaleY(1.08);
+  }
+}
+
+@keyframes wave {
+  from {
+    transform: scaleY(0.22);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes dot {
+  0%,
+  70%,
+  100% {
+    opacity: 0.3;
+    transform: none;
+  }
+  35% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
 @keyframes pulse-out {
   from {
     opacity: 0.7;
@@ -1397,8 +1952,16 @@
   }
 
   .hand-ring,
-  .hand-ripple {
+  .hand-ripple,
+  .wave i,
+  .dots i,
+  .notch-glow::before,
+  .notch-glow::after {
     animation: none;
+  }
+
+  .wave :nth-child(even) {
+    transform: scaleY(0.6);
   }
 
   .hand-ripple {

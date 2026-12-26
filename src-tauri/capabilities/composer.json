@@ -1,12 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "composer",
-  "description": "The text field under the notch.",
+  "description": "The box that opens out of the notch. It can find applications, not open them.",
   "windows": ["composer"],
   "permissions": [
     "allow-send-text",
     "allow-close-composer",
-    "allow-load-appearance",
+    "allow-composer-ready",
+    "allow-find-apps",
     "allow-set-glass"
   ]
 }

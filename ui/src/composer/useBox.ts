@@ -1,0 +1,141 @@
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import type { App } from "../lib/ipc";
+import { answer } from "./answers";
+import { type Action, type Result, suggest, wantedApp } from "./suggest";
+
+/** What the box needs from where it is: the window of the app, or a web page that shows it. */
+export type Host = {
+  /** Finds applications whose names a text begins. */
+  findApps: (text: string) => Promise<App[]>;
+  /** Hands a request to Dex. Rejects with a message for the user. */
+  ask: (text: string) => Promise<void>;
+  copy: (text: string) => Promise<void>;
+  /** The user is done here. A web page does not close it. */
+  close?: () => void;
+};
+
+/** How long a copied answer says so. */
+const COPIED_MS = 1100;
+/** How long to look at that before the box closes, so that the answer can be pasted. */
+const LINGER_MS = 620;
+
+export type Box = ReturnType<typeof useBox>;
+
+/** Everything the box knows and does. How it looks is up to Box.tsx. */
+export function useBox(host: Host) {
+  const [text, write] = useState("");
+  /** Counts the tries at something that is left to chance. */
+  const [round, setRound] = useState(0);
+  const [found, setFound] = useState<{ name: string; apps: App[] }>({ name: "", apps: [] });
+  const [picked, setPicked] = useState(0);
+  /** The action that is picked in the menu, while that is open. */
+  const [menu, setMenu] = useState<number | null>(null);
+  /** The action whose text was just copied. */
+  const [copied, setCopied] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each round gives another answer
+  const worked = useMemo(() => answer(text), [text, round]);
+  const name = wantedApp(text)?.name ?? "";
+  useEffect(() => {
+    let isCurrent = true;
+    const take = (apps: App[]) => isCurrent && setFound({ name, apps });
+    if (name === "") take([]);
+    else host.findApps(name).then(take, () => take([]));
+    return () => {
+      isCurrent = false;
+    };
+  }, [host, name]);
+  // Until the new ones are there, those of a shorter text may no longer fit.
+  const apps = name.startsWith(found.name) && found.name !== "" ? found.apps : [];
+  const results = useMemo(() => suggest(text, worked, apps), [text, worked, apps]);
+  const at = Math.min(picked, results.length - 1);
+  const result = results[at] as Result;
+
+  useEffect(() => () => timers.current.forEach(clearTimeout), []);
+
+  const setText = (next: string) => {
+    write(next);
+    setPicked(0);
+    setMenu(null);
+    setCopied(null);
+    setProblem(null);
+  };
+
+  const copy = (action: Action & { text: string }) => {
+    host.copy(action.text).then(
+      () => {
+        setCopied(action.id);
+        timers.current.forEach(clearTimeout);
+        timers.current = [setTimeout(() => setCopied(null), COPIED_MS)];
+        if (host.close) timers.current.push(setTimeout(host.close, LINGER_MS));
+      },
+      () => setProblem("That could not be copied"),
+    );
+  };
+  const ask = (request: string) => {
+    const before = text;
+    setText("");
+    host.ask(request).catch((reason: unknown) => {
+      write(before);
+      setProblem(String(reason));
+    });
+  };
+  const perform = (action: Action) => {
+    setMenu(null);
+    if (action.type === "copy") copy(action);
+    else if (action.type === "ask") ask(action.text);
+    else if (action.type === "fill") setText(action.text);
+    else setRound((before) => before + 1);
+  };
+
+  /** Goes back by one step: the menu, then the text, then the box itself. */
+  const back = () => {
+    if (menu !== null) setMenu(null);
+    else if (text !== "") setText("");
+    else host.close?.();
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // Enter can also confirm a character that takes several keys to write.
+    if (event.nativeEvent.isComposing) return;
+    const { key, metaKey, ctrlKey } = event;
+    const command = metaKey || ctrlKey;
+    const { selectionStart, selectionEnd } = event.currentTarget;
+    const step = { ArrowDown: 1, ArrowUp: -1 }[key];
+    const move = (from: number, count: number) => (from + (step ?? 0) + count) % count;
+    const run = () => {
+      if (step && menu !== null) setMenu(move(menu, result.actions.length));
+      else if (step) setPicked(move(at, results.length));
+      else if (key === "Escape") back();
+      else if (key === "Enter" && command && text.trim() !== "") ask(text.trim());
+      else if (key === "Enter") perform(result.actions[menu ?? 0] ?? result.actions[0]);
+      else if (command && key === "k") setMenu(menu === null ? 0 : null);
+      else if (command && key === "r" && worked?.again) setRound((before) => before + 1);
+      else if (command && key === "c" && worked && selectionStart === selectionEnd) {
+        perform(result.actions[0]);
+      } else return false;
+      return true;
+    };
+    if (run()) event.preventDefault();
+  };
+
+  return {
+    text,
+    setText,
+    results,
+    picked: at,
+    pick: setPicked,
+    result,
+    menu,
+    setMenu,
+    copied,
+    problem,
+    perform,
+    back,
+    /** Whether going back can still do something. */
+    canGoBack: menu !== null || text !== "" || host.close !== undefined,
+    onKeyDown,
+  };
+}

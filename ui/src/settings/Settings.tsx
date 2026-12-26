@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Settings as Saved } from "../bindings/Settings";
+import { Icon, type IconName } from "../lib/Icon";
 import { type AccountView, ipc, onEvent, type Profile, type SettingsView } from "../lib/ipc";
 import { AccountSection } from "./AccountSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { Gate, wasSkipped } from "./Gate";
 import { HistorySection } from "./HistorySection";
-import { Icon, type IconName } from "./Icon";
 import { ModelSection } from "./ModelSection";
 import {
   Card,

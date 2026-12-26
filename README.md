@@ -33,7 +33,7 @@ The app is then in `target/release/bundle/macos`.
 
 | Shortcut                      |                                      |
 | ----------------------------- | ------------------------------------ |
-| <kbd>⌥D</kbd>                 | Ask Dex something                    |
+| <kbd>⌥D</kbd>                 | Open the box, like a click on Dex    |
 | <kbd>⌥⇧D</kbd>                | Start or stop a session              |
 | <kbd>Esc</kbd> <kbd>Esc</kbd> | Stop Dex at once                     |
 | <kbd>⌥Y</kbd> / <kbd>⌥N</kbd> | Allow or refuse, while Dex is asking |
@@ -48,6 +48,23 @@ It perks up when you call it. Say "thanks", "cool" or "love you" and see what ha
 tokens.
 
 If you'd rather have it react to every word, choose **Always** in **Settings → Voice**.
+
+### Or type
+
+<kbd>⌥D</kbd> opens a box out of the notch. Ask for something, or type the first letters of an app and
+press <kbd>↵</kbd>. Much of what you type is worked out while you type, on your Mac and without tokens:
+
+| Type                                 | And get                                 |
+| ------------------------------------ | --------------------------------------- |
+| `15% of 240`, `₹1,200 + 18%`         | the sum                                 |
+| `10 km in miles`, `5'11 in cm`       | lengths, weights, data and much more    |
+| `3pm London in Tokyo`                | times elsewhere                         |
+| `45 days from today`                 | dates                                   |
+| `#ff7d9c`                            | a colour, in every notation             |
+| `password 24`, `uuid`, `roll a dice` | something that nobody could have picked |
+
+<kbd>↵</kbd> copies the answer, <kbd>⌘K</kbd> shows what else can be done with it, and
+<kbd>⌘↵</kbd> asks Dex whatever you typed.
 
 ### Simple things happen at once
 

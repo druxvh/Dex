@@ -26,10 +26,10 @@ const pose = (left: Eye, glow: number, gaze: Pose["gaze"], right = left): Pose =
 });
 
 const POSES: Record<Mood, Pose> = {
-  idle: pose(eye(1), 0.35, { x: 5, y: 1.6, rest: [1.6, 4.5] }),
+  idle: pose(eye(1), 0.3, { x: 3.4, y: 1.1, rest: [1.6, 4.5] }),
   listening: pose(eye(1.16, 1.06), 0.75, { x: 1.2, y: 0.8, rest: [1.2, 2.4] }),
-  thinking: pose(eye(0.82), 0.7, { x: 6, y: 2.4, rest: [0.5, 1.1] }),
-  speaking: pose(eye(1), 0.75, { x: 2.6, y: 1, rest: [1, 2.2] }),
+  thinking: pose(eye(0.82), 0.7, { x: 4, y: 1.8, rest: [0.5, 1.1] }),
+  speaking: pose(eye(1), 0.75, { x: 2, y: 0.8, rest: [1, 2.2] }),
   waking: pose(eye(1), 0.6, null),
   happy: pose(eye(1), 0.85, null),
   startled: pose(eye(1.32, 1.2), 1, null),
@@ -38,7 +38,7 @@ const POSES: Record<Mood, Pose> = {
   praised: pose(eye(1), 0.5, null),
   loved: pose(eye(1), 1, null),
   focused: pose(eye(0.5, 1.18), 0.8, { x: 1.4, y: 0.6, rest: [0.25, 0.5] }),
-  pointing: pose(eye(1.06, 1.04), 0.65, { x: 4, y: 1.6, rest: [1.2, 2.6] }),
+  pointing: pose(eye(1.06, 1.04), 0.65, { x: 3, y: 1.2, rest: [1.2, 2.6] }),
   // One eye wider than the other: a raised eyebrow.
   asking: pose(eye(1.2, 1.08, 0, -1), 0.8, { x: 2, y: 1, rest: [1.4, 2.6] }, eye(0.78, 1, 0, 1)),
   // Leaning towards each other, like worried eyebrows.
@@ -140,7 +140,7 @@ export function Eyes({ mood, shape, scale, toward }: Props) {
     if (still) return;
     const { gaze } = POSES[mood];
     const spring = { type: "spring", stiffness: 260, damping: 24 } as const;
-    const at = { x: (towardX ?? 0) * 7, y: (towardY ?? 0) * 3.5 };
+    const at = { x: (towardX ?? 0) * 5, y: (towardY ?? 0) * 2.5 };
     const go = (x: number, y: number) =>
       animate(".eye-gaze", { x: x * scale, y: y * scale }, spring);
     if (!gaze) {
@@ -177,7 +177,7 @@ export function Eyes({ mood, shape, scale, toward }: Props) {
     // The glasses drop in from above, and go up again.
     const worn = face === "shades";
     const drop = worn && !still ? ({ type: "spring", stiffness: 420, damping: 17 } as const) : swap;
-    animate(".eye-shades", { y: worn ? 0 : -18 * scale }, drop);
+    animate(".eye-shades", { y: worn ? 0 : -14 * scale }, drop);
     animate(".eye-shades", { opacity: worn ? 1 : 0 }, swap);
     animate(".eye-glow", { opacity: glow, scale: 1 }, { duration: still ? 0 : 0.4 });
     if (mood === "waking" && !still) {
@@ -214,14 +214,9 @@ export function Eyes({ mood, shape, scale, toward }: Props) {
   }, [animate, mood, still]);
 
   return (
-    <div
-      ref={scope}
-      className="flex h-7 items-center justify-center"
-      data-mood={mood}
-      aria-hidden="true"
-    >
+    <div ref={scope} className="eyes" data-mood={mood} aria-hidden="true">
       <div className="eye-body">
-        <div className="eye-gaze relative flex gap-3.5">
+        <div className="eye-gaze">
           {["left", "right"].map((side) => (
             <span key={side} className={`eye eye-${side}`} data-shape={shape}>
               <span className="eye-glow" />

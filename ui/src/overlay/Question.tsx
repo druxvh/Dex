@@ -31,14 +31,12 @@ export function Question({ record }: { record: ActionRecord }) {
         <>
           <pre className="typed">{visible(action.command.line)}</pre>
           {action.command.folder !== "~" && (
-            <p className="mt-0.5 text-white/70">in {visible(action.command.folder)}</p>
+            <p className="question-where">in {visible(action.command.folder)}</p>
           )}
         </>
       )}
-      {status.type === "awaiting_approval" && (
-        <p className="mt-0.5 text-amber-200/80">{WHY[status.reason]}</p>
-      )}
-      <p className="mt-2 flex justify-center gap-4 text-white/70">
+      {status.type === "awaiting_approval" && <p className="question-why">{WHY[status.reason]}</p>}
+      <p className="question-keys">
         <span>
           <kbd>⌥ Y</kbd> Allow
         </span>

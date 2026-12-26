@@ -1,5 +1,6 @@
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from "motion/react";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import type { AgentState } from "../bindings/AgentState";
 import type { Point } from "../bindings/Point";
 import type { Position } from "../bindings/Position";
 import { useGlass } from "../lib/glass";
@@ -12,12 +13,26 @@ import { Question } from "./Question";
 import { Sparks } from "./Sparks";
 import { Transcript } from "./Transcript";
 
-const RADIUS = 12;
-const GROW = { type: "spring", stiffness: 320, damping: 30, mass: 0.9 } as const;
-const FOLDED = { opacity: 0, y: -28, scale: 0.86 };
-const FADED = 0.4;
+/** How round the lower corners are: at rest, and with something to read. */
+const RADIUS = { rest: 11, face: 16, open: 18 };
+/** The corners at the edge of the screen curve the other way. Their size, in points. */
+const EAR = 9;
+export const GROW = { type: "spring", stiffness: 430, damping: 36, mass: 0.9 } as const;
+const FOLDED = { opacity: 0, y: -34 };
+const FADED = 0.45;
 
 export type Size = { width: number; height: number };
+
+/**
+ * `rest` is only the eyes, as high as the menu bar. `face` is the same but larger, for a moment that
+ * is all about the eyes. `open` has something to read next to them.
+ */
+export type Form = "rest" | "face" | "open";
+
+/** How large the eyes are in each. */
+const ZOOM: Record<Form, number> = { rest: 1, face: 1.75, open: 1.12 };
+/** Moods that are worth a larger face. */
+const LARGE: Mood[] = ["waking", "called", "thanked", "praised", "loved"];
 
 type Props = {
   overlay: Overlay;
@@ -27,23 +42,29 @@ type Props = {
   preview?: boolean;
   /** Shows this mood instead of the one that follows from `overlay`. */
   mood?: Mood | undefined;
+  /** The pointer is on it, so it says what a click does. */
+  near?: boolean;
+  /** Height of the camera housing that it goes around. */
+  inset?: number;
 };
 
-/** The panel at the top of the screen: Dex's face, and what it is saying. */
-export function Notch({ overlay, look, onResize, preview = false, mood: forced }: Props) {
+/** The notch at the top of the screen: Dex's face, and what it is doing. */
+export function Notch(props: Props) {
+  const { overlay, look, onResize, preview = false, mood: forced, near = false, inset = 0 } = props;
   const panel = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
-  const { state } = overlay;
   const { appearance, can_blur } = look;
   const { background, beam, position } = appearance;
   const followed = useMood(overlay, appearance.expressive);
   const mood = forced ?? followed;
   const target = lookedAt(overlay, mood);
   const scale = SCALE[appearance.size];
-  const radius = RADIUS * scale;
+  const content = contentOf(overlay, appearance.show_captions, near);
+  const form: Form = content ? "open" : LARGE.includes(mood) ? "face" : "rest";
+  const radius = RADIUS[form] * scale;
   // Also renders when the notch starts to leave, so the glass leaves with it.
   const present = useIsPresent();
-  const faded = present && appearance.when_idle === "fade" && isQuiet(overlay);
+  const faded = present && appearance.when_idle === "fade" && isQuiet(overlay) && !near;
   useGlass(panel, radius, !preview && can_blur && background === "glass");
 
   useLayoutEffect(() => {
@@ -62,34 +83,53 @@ export function Notch({ overlay, look, onResize, preview = false, mood: forced }
   return (
     <motion.div
       initial={FOLDED}
-      animate={{ opacity: faded ? FADED : 1, y: 0, scale: 1 }}
+      animate={{ opacity: faded ? FADED : 1, y: 0 }}
       exit={FOLDED}
       transition={GROW}
-      className="origin-top"
     >
       <LayoutGroup>
         <motion.div
           ref={panel}
           layout
           transition={GROW}
-          style={{ borderRadius: radius }}
+          style={{ borderBottomLeftRadius: radius, borderBottomRightRadius: radius }}
           className="notch"
+          data-form={form}
+          data-housing={inset > 0}
         >
-          {beam === "glow" && <Beam {...size} radius={radius} state={state} part="halo" />}
+          {beam === "glow" && <span className="notch-glow" data-lit={lightOf(overlay)} />}
+          <Ears size={EAR * scale} background={background} />
           <span className="glass" data-background={background} data-preview={preview} />
-          {beam !== "off" && <Beam {...size} radius={radius} state={state} part="edge" />}
+          {beam !== "off" && <Beam {...size} radius={radius} state={lightOf(overlay) ?? "off"} />}
           <Sparks mood={mood} scale={scale} />
-          <div className="notch-clip">
-            <motion.div layout="position" transition={GROW} className="flex flex-col items-center">
-              <Eyes
-                mood={mood}
-                shape={appearance.eyes}
-                scale={scale}
-                toward={target && directionTo(target, position)}
-              />
-              {appearance.show_name && <span className="wordmark">dex</span>}
+          <div className="notch-clip" style={{ paddingTop: inset }}>
+            <motion.div layout="position" transition={GROW} className="notch-row">
+              <div className="notch-face">
+                <motion.div animate={{ scale: ZOOM[form] }} transition={GROW}>
+                  <Eyes
+                    mood={mood}
+                    shape={appearance.eyes}
+                    scale={scale}
+                    toward={target && directionTo(target, position)}
+                  />
+                </motion.div>
+                {form === "rest" && appearance.show_name && <span className="wordmark">dex</span>}
+              </div>
+              {/* One leaves before the next arrives, so the notch never has to fit both. */}
+              <AnimatePresence mode="popLayout" initial={false}>
+                {content && (
+                  <motion.div
+                    key={content.key}
+                    className="notch-body"
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0, transition: { duration: 0.24, delay: 0.06 } }}
+                    exit={{ opacity: 0, transition: { duration: 0.08 } }}
+                  >
+                    {content.body}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </motion.div>
-            <Body overlay={overlay} captions={appearance.show_captions} />
           </div>
         </motion.div>
       </LayoutGroup>
@@ -97,10 +137,31 @@ export function Notch({ overlay, look, onResize, preview = false, mood: forced }
   );
 }
 
+/** The corners at the upper edge, which make it look like a part of the screen's frame. */
+export function Ears({ size, background }: { size: number; background: string }) {
+  return ["left", "right"].map((side) => (
+    <motion.span
+      key={side}
+      layout="position"
+      transition={GROW}
+      className="ear"
+      data-side={side}
+      data-background={background}
+      style={{ width: size, height: size, [side]: -size }}
+    />
+  ));
+}
+
 /** Nothing is going on and nothing is left to read. */
-function isQuiet({ state, asking, problem, lines, highlights, followUp }: Overlay): boolean {
+export function isQuiet(overlay: Overlay): boolean {
+  const { state, asking, problem, lines, highlights, followUp } = overlay;
   const shown = lines.length + highlights.length;
   return state === "idle" && !asking && !problem && !followUp && shown === 0;
+}
+
+/** What Dex is doing if that is worth some light. At rest there is none, and nothing that moves. */
+function lightOf({ state, asking, followUp }: Overlay): AgentState | undefined {
+  return state !== "idle" || asking !== null || followUp ? state : undefined;
 }
 
 /** The direction from the notch to a spot on the screen, from -1 to 1 each way. */
@@ -109,32 +170,29 @@ export function directionTo({ x, y }: Point, position: Position): Point {
   return { x: Math.max(-1, Math.min(1, (x - from) * 2)), y: Math.min(1, y * 1.3) };
 }
 
-/** Shows one thing at a time, the most urgent first. */
-function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
-  const { asking, problem, pause, doing, tasks } = overlay;
-  const lines = readable(overlay);
-  let content: { key: string; body: ReactNode } | null = null;
-  if (asking) {
-    content = { key: `question-${asking.id}`, body: <Question record={asking} /> };
-  } else if (problem) {
+type Content = { key: string; body: ReactNode };
+
+/** What there is to read, the most urgent first. */
+function contentOf(overlay: Overlay, captions: boolean, near: boolean): Content | null {
+  const { asking, problem, pause, tasks, state, doing } = overlay;
+  if (asking) return { key: `question-${asking.id}`, body: <Question record={asking} /> };
+  if (problem) {
     const body = (
       <p className="notch-problem" role="alert">
         {problem}
       </p>
     );
-    content = { key: "problem", body };
-  } else if (pause) {
-    content = { key: "pause", body: <p className="notch-pause">{pause}</p> };
-  } else if (captions && (lines.length > 0 || doing || tasks.length > 0)) {
+    return { key: "problem", body };
+  }
+  if (pause) return { key: "pause", body: <p className="notch-pause">{pause}</p> };
+  const lines = captions ? readable(overlay) : [];
+  const status = statusOf(overlay);
+  if (status || lines.length > 0) {
     const body = (
       <>
+        {status && <Status key={status} text={status} state={state} isAction={doing !== null} />}
         {lines.length > 0 && <Transcript lines={lines} />}
-        {doing && (
-          <p className="notch-doing">
-            <span>{doing}</span>
-          </p>
-        )}
-        {tasks[0] && (
+        {captions && tasks[0] && (
           <p className="notch-next">
             <span>
               <b>Next</b> {tasks[0]}
@@ -144,23 +202,56 @@ function Body({ overlay, captions }: { overlay: Overlay; captions: boolean }) {
         )}
       </>
     );
-    content = { key: "transcript", body };
+    return { key: "work", body };
   }
+  if (!near) return null;
+  const body = (
+    <p className="notch-hint">
+      Ask Dex <kbd>⌥ D</kbd>
+    </p>
+  );
+  return { key: "hint", body };
+}
+
+/** In words what Dex is doing. While it speaks, what it says is enough. */
+function statusOf({ state, doing, followUp, highlights }: Overlay): string | null {
+  if (state === "listening") return "Listening";
+  if (state === "speaking") return null;
+  if (state === "thinking") return doing ?? "Thinking";
+  if (followUp) return "Go on, I’m listening";
+  return highlights.length > 0 ? "Right here" : null;
+}
+
+const BARS = ["a", "b", "c", "d", "e"];
+
+function Status(props: { text: string; state: Overlay["state"]; isAction: boolean }) {
+  const { text, state, isAction } = props;
   return (
-    // One leaves before the next arrives, so the notch never has to fit both.
-    <AnimatePresence mode="wait" initial={false}>
-      {content && (
-        <motion.div
-          key={content.key}
-          layout="position"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1, transition: { duration: 0.22, delay: 0.05 } }}
-          exit={{ opacity: 0, transition: { duration: 0.1 } }}
-          transition={GROW}
-        >
-          {content.body}
-        </motion.div>
+    <p className="notch-status" data-action={isAction}>
+      <motion.span
+        key={text}
+        className="status-text"
+        initial={{ opacity: 0, y: 5 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.22, ease: "easeOut" }}
+      >
+        {text}
+      </motion.span>
+      {state === "listening" && (
+        <span className="wave" aria-hidden="true">
+          {BARS.map((bar) => (
+            <i key={bar} />
+          ))}
+        </span>
       )}
-    </AnimatePresence>
+      {state === "thinking" && !isAction && (
+        <span className="dots" aria-hidden="true">
+          {BARS.slice(0, 3).map((dot) => (
+            <i key={dot} />
+          ))}
+        </span>
+      )}
+      {isAction && <small>Esc Esc stops</small>}
+    </p>
   );
 }

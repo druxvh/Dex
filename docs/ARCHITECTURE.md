@@ -353,7 +353,12 @@ Deleted rows are overwritten in the file. If the database can't be opened, Dex w
 
 `dex_core::settings::Appearance` holds how Dex looks. Saving a new look sends it over the bus, and
 a running session goes on. `ui/src/lib/look.ts` turns it into CSS variables, for the notch, the
-composer and the preview in Settings, which is the real notch with made-up content.
+box and the preview in Settings, which is the real notch with made-up content.
+
+**The notch** hangs from the edge of the screen and has three forms (`ui/src/overlay/Notch.tsx`). At
+rest it is as high as the menu bar and shows only the eyes. For a moment that is all about them, such
+as being called, it is larger. With something to say it opens: the eyes on the left, and next to them
+in words what Dex is doing. It has light only while Dex does something.
 
 **The eyes** show a mood (`ui/src/overlay/mood.ts`). It follows from the agent's state and from
 what just happened: waking up, working, pointing, asking, happy, startled, worried, and drowsy or
@@ -362,6 +367,22 @@ asleep when nothing goes on. Without moods, only the four states of the agent ar
 **The glass** is a `NSVisualEffectView` behind the page (`src-tauri/src/glass.rs`), because a web
 view can't blur other apps' windows. The page tells it in every frame of an animation where the
 notch is, and nothing once the notch has settled. Other systems get a darker tint instead.
+
+## The box
+
+⌥D, or a click on the notch, opens a field that grows out of the notch (`ui/src/composer`). While
+somebody types, it suggests in this order:
+
+- **An answer.** `answers/` works out sums, percentages, units, dates, times elsewhere, colours, dice,
+  passwords and codes, in the page itself. Nothing of that leaves the Mac, costs a token or gets into
+  the history. A text that could be a request, such as "open 2 tabs", gets no answer. Currencies
+  aren't converted, because rates would have to come from somewhere.
+- **Applications** whose names the text begins. The page may only look for them (`find_apps`). Picking
+  one sends "open Safari" as a request like any other, so it passes the same rules.
+- **Dex**, with the text as a request. ⌘↵ picks that at once.
+
+`useBox.ts` knows what each key does and `Box.tsx` how it looks. Neither knows where it is: the window
+of the app and the landing page each bring a `Host` that finds, copies and asks.
 
 ## Windows and the Dock
 
@@ -372,6 +393,14 @@ session Dex also becomes one whenever settings is not the window in use: its que
 seen. macOS remembers for each window what Dex was when the window was made, so the overlay is made
 before Dex gets its icon in the Dock.
 
+The window of the box is made at the start as well, and only hidden, so that it opens at once. It lies
+on the upper edge of the display, above the menu bar and the notch.
+
+A third, invisible window lies on the notch (`src-tauri/src/handle.rs`), because the overlay lets
+every click through. It is there only while the notch rests, so none of Dex's own clicks can land on
+it, and it never gets larger than a notch, whatever a page says. A click on it opens the box, and that
+is all it can do. It doesn't make Dex the active application.
+
 ## Decisions
 
 - **Black by default.** It matches the camera housing, is readable on anything, and needs no
@@ -380,5 +409,6 @@ before Dex gets its icon in the Dock.
   and problems show even without captions.
 - **The notch is a full-screen transparent window** that lets every click through, because it
   also draws highlights anywhere on the screen.
-- **Approval is a shortcut, not a button.** The overlay never takes clicks, and ⌥Y and ⌥N are
+- **Approval is a shortcut, not a button.** Nothing on the screen can be clicked to allow
+  something, by a person or by Dex: the overlay takes no clicks, and ⌥Y and ⌥N are
   registered only while a question is open.

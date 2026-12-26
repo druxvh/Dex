@@ -43,9 +43,15 @@ const history = [
 
 mockWindows("overlay");
 mockIPC(
-  (command) => {
+  (command, args) => {
     if (command === "overlay_ready") return { active: true, inset: 0, look: PLAIN_LOOK };
-    if (command === "load_appearance") return PLAIN_LOOK;
+    if (command === "composer_ready") return { active: true, inset: 0, look: PLAIN_LOOK };
+    if (command === "find_apps") {
+      const { text } = args as { text: string };
+      const names = ["Safari", "Notes", "Music", "Mail", "Calendar", "System Settings"];
+      const found = names.filter((name) => name.toLowerCase().startsWith(text.toLowerCase()));
+      return found.map((name) => ({ name, icon: null }));
+    }
     if (command === "load_history") return history;
     if (command === "load_settings") return settings;
     if (command === "has_key") return true;
@@ -77,6 +83,8 @@ const hear = (text: string) => send({ type: "caption", speaker: "user", delta: t
 const LONG_REQUEST = "open Safari and play some music";
 
 const scenes: Record<string, () => void | Promise<void>> = {
+  near: () => void emit("hover", true),
+  far: () => void emit("hover", false),
   idle: () => {
     send({ type: "session", active: true });
     send({ type: "state", state: "idle" });

@@ -67,7 +67,7 @@ describe("listening", () => {
   it("shows the words as they are said, in place of the last answer", () => {
     const before = play([say("agent", "Done.", true)]);
     const named = play([state("listening"), hearing("")], before);
-    expect(texts(named)).toEqual(["Listening…"]);
+    expect(texts(named)).toEqual([]);
     const spoken = play([hearing("open"), hearing("open Mail")], named);
     expect(texts(spoken)).toEqual(["open Mail"]);
     // The words that are there already do not appear a second time.

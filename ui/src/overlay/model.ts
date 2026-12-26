@@ -78,9 +78,10 @@ export const initial: Overlay = {
 /** What there is to read: while the user speaks, that, and otherwise the conversation. */
 export function readable({ lines, state, hearing }: Overlay): Line[] {
   if (state !== "listening" || hearing === null) return lines;
+  // Right after its name there is nothing yet.
+  if (hearing === "") return [];
   // It becomes the next line once it is complete, so its words can stay where they are.
-  const text = hearing === "" ? "Listening…" : hearing;
-  return [{ id: nextId(lines), speaker: "user", text, done: false }];
+  return [{ id: nextId(lines), speaker: "user", text: hearing, done: false }];
 }
 
 const nextId = (lines: Line[]) => (lines.at(-1)?.id ?? 0) + 1;
