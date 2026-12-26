@@ -1,7 +1,7 @@
 import { useReducedMotion } from "motion/react";
 import { useEffect, useRef } from "react";
 import { brightness, level, threshold } from "../../ui/src/settings/landscape";
-import { NIGHT, type Ramp } from "./colours";
+import type { Ramp } from "./colours";
 import type { Field } from "./fields";
 
 /** Size of a dot, how often the picture changes, and how long until it repeats. */
@@ -14,18 +14,16 @@ const REACH = 46;
 type Props = {
   /** Given the size in dots, returns what to draw. */
   field: (columns: number, rows: number) => Field;
-  className?: string;
-  /** Whether the visitor's pointer throws light. */
-  torch?: boolean;
   /** The colours that `green` goes through, from 0 to 1. */
-  ramps?: readonly Ramp[];
+  ramps: readonly Ramp[];
+  className?: string;
   /** Whether the light moves. */
   moving?: boolean;
 };
 
 /** A picture made of dots in a few colours, whose light moves. It rests while nobody sees it. */
 export function Dither(props: Props) {
-  const { field, className = "", torch = false, ramps = NIGHT, moving = true } = props;
+  const { field, ramps, className = "", moving = true } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
   const reduced = useReducedMotion() ?? false;
   const still = reduced || !moving;
@@ -97,14 +95,14 @@ export function Dither(props: Props) {
       if (entry?.isIntersecting && !still) request = requestAnimationFrame(tick);
     });
     seen.observe(element);
-    if (torch && !still) window.addEventListener("pointermove", move, { passive: true });
+    if (!still) window.addEventListener("pointermove", move, { passive: true });
     return () => {
       cancelAnimationFrame(request);
       resized.disconnect();
       seen.disconnect();
       window.removeEventListener("pointermove", move);
     };
-  }, [field, ramps, still, torch]);
+  }, [field, ramps, still]);
 
   return (
     <div className={`dither ${className}`} aria-hidden="true">

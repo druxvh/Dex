@@ -40,7 +40,7 @@ npm run check && npm test
 | `crates/dex-account`    | signing in through the browser, with a Supabase project       | know about Tauri or the UI   |
 | `src-tauri`             | windows, tray, shortcuts, keychain, history                   | contain agent logic          |
 | `ui`                    | overlay, composer, settings                                   | decide anything about safety |
-| `site`                  | the landing page, which shows the notch from `ui`             | promise what Dex cannot do   |
+| `site`                  | the landing page, with the notch and the box from `ui`        | promise what Dex cannot do   |
 
 ## Rules that protect the user
 

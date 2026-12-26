@@ -401,6 +401,20 @@ every click through. It is there only while the notch rests, so none of Dex's ow
 it, and it never gets larger than a notch, whatever a page says. A click on it opens the box, and that
 is all it can do. It doesn't make Dex the active application.
 
+## The landing page
+
+`site` shows what the app does with the app's own parts. The notch, the box, the marks around the
+pointer and the answers come from `ui/src`, so the page can't get out of step with them.
+
+- **The screen under the headline** plays four scenes (`site/src/stage/scenes.ts`). A scene is a list of
+  beats: the same events that the bus sends in the app, and changes to a few plain windows. A test
+  plays each of them to the end, and checks that Dex asks there whenever the app would.
+- **The picture in the hero** is drawn dot by dot with WebGL (`site/src/hero`). Its land and its clouds are
+  pictures from `site/art`, and its sky, water and colours are worked out while the page is open. It
+  rests out of sight, stands still for whoever prefers less motion, and is a plain picture where
+  there is no WebGL.
+- **Light and dark** are up to the visitor (`site/src/theme.ts`). The page starts light.
+
 ## Decisions
 
 - **Black by default.** It matches the camera housing, is readable on anything, and needs no

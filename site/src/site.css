@@ -1,47 +1,140 @@
 @import "../../ui/src/style.css";
+@import "@fontsource-variable/instrument-sans/wght.css";
+@import "./stage/windows.css";
 @source "../../ui/src/overlay";
+@source "../../ui/src/composer";
 
-/* The page around the notch. The notch itself has the styles of the app. */
+/* The page. The notch, the box and the marks in it have the styles of the app. */
 
 @layer components {
   html {
-    background: #000;
-    color-scheme: dark;
+    --page: #fff;
+    --ink: #0b0c0e;
+    --soft: #5a606b;
+    --line: rgb(11 12 14 / 0.11);
+    --fill: rgb(11 12 14 / 0.05);
+    --glide: cubic-bezier(0.2, 0.7, 0.2, 1);
+    --display: "Instrument Sans Variable", system-ui, sans-serif;
+    --side: max(20px, calc((100vw - 1280px) / 2));
+    background: var(--page);
+    color-scheme: light;
     scroll-behavior: smooth;
   }
 
+  html[data-theme="dark"] {
+    --page: #08090b;
+    --ink: #f5f6f8;
+    --soft: #a2a8b4;
+    --line: rgb(255 255 255 / 0.13);
+    --fill: rgb(255 255 255 / 0.07);
+    color-scheme: dark;
+  }
+
   body {
-    --serif: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
-    --gutter: max(20px, 6vw);
     margin: 0;
     overflow-x: clip;
+    font: 17px / 1.5 var(--display);
+    color: var(--ink);
     user-select: auto;
-    font: 17px / 1.5 var(--font-sans);
-    color: #eceef1;
+  }
+
+  :focus-visible {
+    outline-color: color-mix(in srgb, var(--ink) 80%, #2fb8a8);
   }
 
   h1,
-  h2 {
-    font-family: var(--serif);
-    font-weight: 400;
-    letter-spacing: -0.02em;
+  h2,
+  h3 {
+    font-weight: 600;
     text-wrap: balance;
   }
 
-  h1 {
-    font-size: clamp(52px, 8.4vw, 112px);
-    line-height: 0.98;
-  }
-
   h2 {
-    font-size: clamp(32px, 4.2vw, 54px);
-    line-height: 1.06;
+    max-width: 17ch;
+    font-size: clamp(2.2rem, 5.2vw, 4rem);
+    line-height: 1;
+    letter-spacing: -0.045em;
   }
 
-  p,
-  dd {
-    color: #9a9fa9;
+  main p,
+  dt {
+    color: var(--soft);
     text-wrap: pretty;
+  }
+
+  /* Which of two pictures shows. Both are there, so that nothing waits after a switch. */
+  [data-by="dark"] {
+    opacity: 0;
+  }
+
+  html[data-theme="dark"] [data-by="dark"] {
+    opacity: 1;
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 42px;
+    padding: 0 17px;
+    border-radius: 6px;
+    background: var(--page);
+    box-shadow:
+      inset 0 0 0 1px var(--line),
+      0 1px 2px rgb(11 12 14 / 0.05);
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: transform 0.18s var(--glide);
+  }
+
+  .button:hover {
+    background: color-mix(in srgb, var(--page) 94%, var(--ink));
+  }
+
+  .button:active {
+    transform: scale(0.97);
+  }
+
+  .button-main {
+    background: var(--ink);
+    box-shadow: 0 1px 2px rgb(11 12 14 / 0.2);
+    color: var(--page);
+  }
+
+  .button-main:hover {
+    background: color-mix(in srgb, var(--ink) 86%, var(--page));
+  }
+
+  .forward {
+    width: 15px;
+    height: 15px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: transform 0.24s var(--glide);
+  }
+
+  .button:hover .forward {
+    transform: translateX(3px);
+  }
+
+  .reveal {
+    opacity: 0;
+    transform: translateY(26px);
+    transition:
+      opacity 0.8s var(--glide),
+      transform 0.8s var(--glide);
+  }
+
+  .reveal[data-in="true"] {
+    opacity: 1;
+    transform: none;
   }
 
   .dither {
@@ -57,38 +150,711 @@
     image-rendering: pixelated;
   }
 
-  /* Where the notch of a Mac is. */
-  .perch {
-    position: fixed;
-    top: 6px;
-    right: 0;
-    left: 0;
-    z-index: 10;
+  /* The hero. */
+
+  .hero {
+    position: relative;
+    height: max(100svh, 600px);
+  }
+
+  .valley {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 122%;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .valley canvas {
+    display: block;
+    max-width: none;
+    image-rendering: pixelated;
+  }
+
+  /* For browsers that cannot draw it. */
+  .valley[data-plain="true"] {
+    background: url("/desk-day.webp") center / cover;
+    mask: linear-gradient(#000 70%, transparent);
+  }
+
+  .valley[data-plain="true"] canvas {
+    display: none;
+  }
+
+  html[data-theme="dark"] .valley[data-plain="true"] {
+    background-image: url("/desk-night.webp");
+  }
+
+  .hero header {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    padding-top: 26px;
+  }
+
+  .logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font: italic 300 25px / 1 var(--font-mark);
+    letter-spacing: 0.07em;
+  }
+
+  .logo-eyes {
+    display: flex;
+    gap: 6px;
+    transition: transform 0.16s ease-out;
+  }
+
+  .logo-eyes i {
+    width: 5px;
+    height: 17px;
+    border-radius: 3px;
+    background: currentColor;
+    animation: blink 5.2s ease-in-out infinite;
+  }
+
+  .hero-words {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: fit-content;
+    max-width: calc(100% - 40px);
+    margin: clamp(34px, 9.4svh, 104px) auto 0;
+    text-align: center;
+  }
+
+  .hero h1 {
+    font-size: clamp(3.1rem, min(10vw, 13.4svh), 8.2rem);
+    line-height: 0.95;
+    letter-spacing: -0.055em;
+    white-space: nowrap;
+  }
+
+  .hero p {
+    max-width: 31rem;
+    margin-top: clamp(16px, 2.6svh, 24px);
+    font-size: clamp(16px, 1.3vw, 19px);
+    line-height: 1.45;
+    text-wrap: balance;
+    color: color-mix(in srgb, var(--ink) 88%, transparent);
+    animation: rise 0.9s var(--glide) 1.35s both;
+  }
+
+  .hero nav {
+    display: flex;
+    gap: 10px;
+    margin-top: clamp(18px, 3svh, 28px);
+    animation: rise 0.9s var(--glide) 1.5s both;
+  }
+
+  .spoken {
+    display: block;
+  }
+
+  .spoken span {
+    display: inline-block;
+    white-space: pre;
+    animation: rise 0.7s var(--glide) both;
+  }
+
+  .spoken :nth-child(2) {
+    animation-delay: 0.09s;
+  }
+
+  .spoken :nth-child(3) {
+    animation-delay: 0.18s;
+  }
+
+  /* See `Written` in Hero.tsx. All of it moves at the same pace. */
+  .written {
+    position: relative;
+    display: inline-block;
+  }
+
+  .written-window,
+  .written-text,
+  .written-rail {
+    animation: 0.85s cubic-bezier(0.45, 0.05, 0.3, 1) 0.62s both;
+  }
+
+  .written-window {
+    display: block;
+    margin: -0.18em -0.12em;
+    overflow: hidden;
+    animation-name: from-left;
+  }
+
+  .written-text {
+    display: block;
+    padding: 0.18em 0.12em;
+    animation-name: from-right;
+  }
+
+  .written-rail {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    animation-name: from-left;
+  }
+
+  .written-hand {
+    position: absolute;
+    top: 66%;
+    left: 100%;
+    animation: visit 2.5s ease-in-out 0.42s both;
+  }
+
+  .written-hand b {
+    position: absolute;
+    top: 19px;
+    left: 14px;
+    padding: 2px 8px;
+    border-radius: 2px 5px 5px;
+    background: #0b0c0e;
+    font: 600 12px / 17px var(--font-sans);
+    letter-spacing: 0;
+    color: #8ef3e3;
+  }
+
+  .arrow-shape {
+    display: block;
+    max-width: none;
+    width: 17px;
+    height: 23px;
+    fill: #0b0c0e;
+    stroke: #fff;
+    stroke-width: 1.4;
+    stroke-linejoin: round;
+    filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.3));
+  }
+
+  /* A Mac: a thin black frame that the notch grows out of. */
+
+  .stage-section {
+    position: relative;
+    z-index: 1;
+    width: min(1280px, 100vw - 40px, max(960px, (100svh - 120px) * 1.82));
+    margin: clamp(-150px, -15svh, -84px) auto 0;
+    scroll-margin-top: 24px;
+  }
+
+  .mac {
+    padding: 9px;
+    border-radius: 16px;
+    background: #000;
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 0.16),
+      0 50px 90px -40px rgb(16 42 56 / 0.55),
+      0 14px 34px -14px rgb(16 42 56 / 0.35);
+  }
+
+  .mac-glass {
+    position: relative;
+    aspect-ratio: 16 / 8.9;
+    overflow: hidden;
+    border-radius: 8px;
+    font: 13px / 1.45 var(--font-sans);
+    user-select: none;
+    contain: paint;
+    container-type: size;
+  }
+
+  /* Marks let clicks through, as they do in the app. */
+  .mac-glass .highlight,
+  .mac-glass .target,
+  .mac-glass .hand-field {
+    pointer-events: none;
+  }
+
+  .mac-paper img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .mac-notch,
+  .mac-box {
+    position: absolute;
+    top: 0;
+    right: 14px;
+    left: 14px;
+    z-index: 5;
     display: flex;
     justify-content: center;
     pointer-events: none;
   }
 
-  .capsule {
+  .mac-notch[data-hidden="true"],
+  .mac-box[data-shown="false"] {
+    visibility: hidden;
+    transition: visibility 0s 0.32s;
+  }
+
+  .mac-notch[data-hidden="true"] {
+    transition-delay: 0.05s;
+  }
+
+  .menu-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    height: 28px;
+    padding: 0 16px;
+    background: rgb(255 255 255 / 0.28);
+    color: #16181d;
+  }
+
+  .menu-bar b {
+    min-width: 52px;
+    font-weight: 700;
+  }
+
+  .menu-bar time {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .menu-bar i {
+    margin-right: 9px;
+    font-style: normal;
+  }
+
+  html[data-theme="dark"] .menu-bar {
+    background: rgb(8 14 28 / 0.3);
+    color: #f1f3f7;
+  }
+
+  .arrow {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 6;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.3s;
+    will-change: transform;
+  }
+
+  .arrow[data-shown="true"] {
+    opacity: 1;
+  }
+
+  .arrow > svg {
+    position: absolute;
+    top: -1px;
+    left: -1px;
+  }
+
+  .keys {
+    position: absolute;
+    bottom: 7%;
+    left: 50%;
+    z-index: 7;
+    display: flex;
+    gap: 7px;
+    margin-left: -54px;
+  }
+
+  .keys kbd {
+    display: grid;
+    place-items: center;
+    width: 50px;
+    height: 50px;
+    border: 0;
+    border-radius: 10px;
+    background: rgb(17 18 22 / 0.88);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.16),
+      0 12px 30px -8px rgb(0 0 0 / 0.5);
+    font-size: 21px;
+    color: #fff;
+  }
+
+  /* What can be seen there, and how far it is. */
+  .acts {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 26px;
+    margin-top: 30px;
+    padding-right: 54px;
+  }
+
+  .act {
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    line-height: 1.45;
+    cursor: pointer;
+  }
+
+  .act-title {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--soft);
+  }
+
+  .act:hover .act-title,
+  .act[aria-pressed="true"] .act-title {
+    color: var(--ink);
+  }
+
+  .act-text {
+    margin-top: 5px;
+    font-size: 15px;
+    color: var(--soft);
+    text-wrap: pretty;
+  }
+
+  .act-line {
+    display: block;
+    height: 2px;
+    margin-bottom: 15px;
+    overflow: hidden;
+    border-radius: 1px;
+    background: var(--line);
+  }
+
+  .act-line i {
+    display: block;
+    height: 100%;
+    background: var(--ink);
+    transform-origin: left;
+    animation: fill linear both;
+  }
+
+  .stage-pause {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    margin-bottom: 40px;
+    border-radius: 6px;
+    background: var(--fill);
+    cursor: pointer;
+  }
+
+  .stage-pause svg {
+    width: 14px;
+    fill: currentColor;
+  }
+
+  /* The box that works. */
+
+  .try,
+  .walk,
+  .kind,
+  .facts {
+    margin: clamp(120px, 15vw, 200px) var(--side) 0;
+  }
+
+  .try {
+    scroll-margin-top: -30px;
+  }
+
+  .heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 18px 48px;
+    margin-bottom: 38px;
+  }
+
+  .heading p {
+    max-width: 23rem;
+  }
+
+  .try-panel {
+    position: relative;
+    overflow: hidden;
+    border-radius: 12px;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  .try-box {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    height: 470px;
+    padding: 64px 20px 0;
+  }
+
+  .try-box .box {
+    height: fit-content;
+    font: 14px / 1.5 var(--font-sans);
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 18px;
+  }
+
+  .chips .button {
+    height: 36px;
+    padding: 0 13px;
+    font-size: 14px;
+    font-weight: 450;
+  }
+
+  /* The app's own window, a part at a time. */
+
+  .walk {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+    gap: 56px;
+  }
+
+  .walk-names {
+    position: sticky;
+    top: calc(50svh - 86px);
+    align-self: start;
+    font-size: clamp(1.35rem, 2.1vw, 1.75rem);
+    font-weight: 600;
+    line-height: 1.55;
+    letter-spacing: -0.035em;
+  }
+
+  .walk-names li {
+    opacity: 0.42;
+    transition:
+      opacity 0.35s,
+      transform 0.35s var(--glide);
+  }
+
+  .walk-names li[data-now="true"] {
+    opacity: 1;
+    transform: translateX(7px);
+  }
+
+  .walk-steps {
+    display: grid;
+    gap: 110px;
+  }
+
+  .walk-steps article {
+    scroll-margin-top: calc(50svh - 330px);
+  }
+
+  .walk-steps h3 {
+    display: none;
+  }
+
+  .walk-steps p {
+    max-width: 33rem;
+    margin-top: 22px;
+  }
+
+  .frame {
+    position: relative;
+    overflow: hidden;
+    padding: 7.5% 7.5% 0;
+    border-radius: 12px;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  .frame img {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: auto;
+    margin-bottom: -10px;
+    transition: transform 0.6s var(--glide);
+    border-radius: 9px 9px 0 0;
+    box-shadow:
+      0 0 0 1px rgb(255 255 255 / 0.12),
+      0 24px 70px -14px rgb(10 14 30 / 0.6);
+  }
+
+  .frame:hover img {
+    transform: translateY(-9px);
+  }
+
+  /* Be nice to it. */
+
+  .kind {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+    align-items: center;
+    gap: 56px;
+  }
+
+  .kind p {
+    max-width: 23rem;
+    margin-top: 20px;
+  }
+
+  .kind nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 28px;
+  }
+
+  .kind .mac-glass {
+    aspect-ratio: 16 / 10;
+  }
+
+  /* What it does and does not do. */
+
+  .facts {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+    gap: 40px 56px;
+  }
+
+  .fact {
+    display: grid;
+    grid-template-columns: 9.5rem 1fr;
+    gap: 4px 32px;
+    padding: 17px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .fact:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .fact dd {
+    max-width: 36rem;
+    text-wrap: pretty;
+  }
+
+  /* The end. */
+
+  .begin {
+    margin: clamp(140px, 17vw, 230px) 20px 0;
+    text-align: center;
+  }
+
+  .begin .reveal {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .begin p {
+    max-width: 29rem;
+    margin-top: 20px;
+  }
+
+  .begin nav {
+    display: flex;
+    gap: 10px;
+    margin-top: 24px;
+  }
+
+  .code {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    width: min(100%, 500px);
+    margin-top: 32px;
+    padding: 9px 9px 9px 18px;
+    border-radius: 8px;
+    background: var(--fill);
+    text-align: left;
+  }
+
+  .code pre {
+    padding: 8px 0;
+    overflow-x: auto;
+    font:
+      13.5px / 1.75 ui-monospace,
+      "SF Mono",
+      Menlo,
+      monospace;
+  }
+
+  .code .button {
+    height: 34px;
+    min-width: 72px;
+    padding: 0 12px;
+    font-size: 13.5px;
+  }
+
+  footer {
+    margin-top: 130px;
+    overflow: hidden;
+  }
+
+  .foot-line {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 40px;
+    margin: 0 var(--side);
+    font-size: 14px;
+    color: var(--soft);
+  }
+
+  .foot-line a {
+    text-decoration: underline;
+    text-decoration-color: var(--line);
+    text-underline-offset: 3px;
+  }
+
+  .foot-line a:hover {
+    color: var(--ink);
+  }
+
+  .name {
+    position: relative;
+    height: min(33vw, 480px);
+    margin-top: 30px;
+    pointer-events: auto;
+  }
+
+  /* What stays at the top. */
+
+  .corner {
     position: fixed;
-    top: 16px;
-    right: max(16px, 2.4vw);
-    z-index: 5;
+    top: 18px;
+    right: max(16px, 2vw);
+    z-index: 20;
+    display: flex;
+    gap: 8px;
+  }
+
+  .capsule,
+  .switch {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 40px;
-    padding: 0 17px 0 13px;
-    border-radius: 999px;
+    justify-content: center;
+    height: 38px;
+    border-radius: 19px;
     background: #fff;
+    box-shadow:
+      0 0 0 1px rgb(11 12 14 / 0.08),
+      0 8px 24px -6px rgb(11 12 14 / 0.22);
+    color: #0b0c0e;
+    cursor: pointer;
+  }
+
+  .capsule {
+    gap: 8px;
+    padding: 0 16px 0 13px;
     font-size: 14px;
-    font-weight: 500;
-    color: #0a0b0d;
+    font-weight: 600;
+    letter-spacing: -0.01em;
     opacity: 0;
-    transform: translateY(-10px) scale(0.96);
+    transform: translateY(-14px) scale(0.96);
     transition:
-      opacity 0.35s ease-out,
-      transform 0.45s cubic-bezier(0.2, 0.9, 0.3, 1);
+      opacity 0.35s var(--glide),
+      transform 0.5s var(--glide);
   }
 
   .capsule[data-shown="true"] {
@@ -98,337 +864,294 @@
 
   .capsule svg {
     width: 18px;
-    height: 18px;
     fill: currentColor;
   }
 
-  nav {
+  .switch {
+    width: 38px;
+  }
+
+  .switch svg {
+    width: 21px;
+  }
+
+  .switch-disc,
+  .switch-bite,
+  .switch-rays {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  .switch-disc {
+    fill: currentColor;
+    transition: transform 0.45s var(--glide);
+  }
+
+  .switch-bite {
+    transform: translate(9px, -9px);
+    transition: transform 0.45s var(--glide);
+  }
+
+  .switch-rays {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    transition:
+      transform 0.45s var(--glide),
+      opacity 0.25s;
+  }
+
+  .switch[aria-checked="true"] .switch-disc {
+    transform: scale(1.75);
+  }
+
+  .switch[aria-checked="true"] .switch-bite {
+    transform: translate(2.1px, -2.1px) scale(0.64);
+  }
+
+  .switch[aria-checked="true"] .switch-rays {
+    opacity: 0;
+    transform: rotate(40deg) scale(0.5);
+  }
+
+  .perch,
+  .perch-box {
+    position: fixed;
+    top: 0;
+    right: 0;
+    left: 0;
     display: flex;
-    flex-wrap: wrap;
     justify-content: center;
-    gap: 10px;
+    font: 14px / 1.5 var(--font-sans);
+    pointer-events: none;
   }
 
-  .button {
-    display: inline-flex;
-    align-items: center;
-    height: 44px;
-    padding: 0 18px;
-    border: 1px solid rgb(255 255 255 / 0.16);
-    border-radius: var(--corner-m);
-    background: rgb(0 0 0 / 0.6);
-    font-size: 15px;
-    font-weight: 500;
-    color: #eceef1;
+  .perch {
+    z-index: 21;
   }
 
-  .button:enabled:hover,
-  a.button:hover {
-    border-color: rgb(255 255 255 / 0.4);
+  .perch[data-hidden="true"] {
+    visibility: hidden;
   }
 
-  .button-main {
-    border-color: transparent;
-    background: #f1f2f4;
-    color: #0a0b0d;
+  .perch-notch {
+    pointer-events: auto;
+    cursor: pointer;
   }
 
-  a.button-main:hover {
-    background: #fff;
+  .perch-box {
+    bottom: 0;
+    z-index: 22;
+    align-items: flex-start;
+    padding: 0 14px;
+    visibility: hidden;
+    transition: visibility 0s 0.3s;
   }
 
-  .hero {
-    position: relative;
-    display: grid;
-    place-items: center;
-    min-height: 100svh;
-    padding: 120px var(--gutter) 34svh;
-    overflow: hidden;
-    text-align: center;
+  .perch-box[data-open="true"] {
+    visibility: visible;
+    pointer-events: auto;
+    transition: none;
   }
+}
 
-  .hero-words {
-    position: relative;
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(0.32em);
   }
+}
 
-  .hero-text {
-    max-width: 27em;
-    margin: 22px auto 30px;
-    text-wrap: balance;
-    font-size: clamp(17px, 1.5vw, 20px);
+@keyframes from-left {
+  from {
+    transform: translateX(-100%);
   }
+}
 
-  .phrases {
-    max-width: 1100px;
-    margin: 0 auto;
-    padding: 22vh var(--gutter) 24vh;
+@keyframes from-right {
+  from {
+    transform: translateX(100%);
   }
+}
 
-  .phrases h2 {
-    margin-bottom: 9vh;
-    color: #9a9fa9;
+@keyframes visit {
+  0% {
+    opacity: 0;
+    transform: translate(20px, 30px);
   }
-
-  .phrase {
-    padding: 3.4vh 0;
-  }
-
-  .phrase-words {
-    font: 400 clamp(32px, 6vw, 76px) / 1.04 var(--serif);
-    letter-spacing: -0.025em;
-    text-align: left;
-    text-wrap: balance;
-    color: #eceef1;
-    opacity: 0.24;
-    transition: opacity 0.35s;
-  }
-
-  .phrase-words:hover {
-    opacity: 0.6;
-  }
-
-  .phrase-note {
-    max-width: 32em;
-    margin-top: 12px;
-    opacity: 0.3;
-    transition: opacity 0.35s;
-  }
-
-  .phrase[data-now="true"] .phrase-words,
-  .phrase[data-now="true"] .phrase-note {
+  9%,
+  52% {
     opacity: 1;
+    transform: none;
   }
-
-  .tour {
-    display: grid;
-    grid-template-columns: minmax(0, 4fr) minmax(0, 9fr);
-    gap: 5vw;
-    padding: 0 max(20px, 4vw) 0 var(--gutter);
-  }
-
-  .step {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    min-height: 100vh;
-  }
-
-  .step-title,
-  .step-text {
-    opacity: 0.3;
-    transition: opacity 0.35s;
-  }
-
-  .step-text {
-    max-width: 27em;
-    margin-top: 16px;
-  }
-
-  .step[data-now="true"] .step-title,
-  .step[data-now="true"] .step-text {
+  74% {
     opacity: 1;
+    transform: translate(26px, 40px);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(26px, 60px);
+  }
+}
+
+@keyframes grow {
+  from {
+    transform: scale(0.93);
+  }
+}
+
+@keyframes blink {
+  0%,
+  93%,
+  100% {
+    transform: none;
+  }
+  96% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+/* It comes closer while the visitor scrolls to it. */
+@supports (animation-timeline: view()) {
+  .stage-section > .mac {
+    transform-origin: 50% 20%;
+    animation: grow linear both;
+    animation-timeline: view();
+    animation-range: entry 0% cover 42%;
+  }
+}
+
+@media (max-width: 1000px) {
+  .walk,
+  .kind,
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .frame {
-    position: relative;
-    padding: 7%;
-    overflow: hidden;
-    border-radius: 10px;
-    background: #050507;
-  }
-
-  .step .frame {
+  .walk-names {
     display: none;
   }
 
-  .photo {
-    position: relative;
+  .walk-steps {
+    gap: 76px;
+  }
+
+  .walk-steps h3 {
     display: block;
-    width: 100%;
+    margin-bottom: 18px;
+    font-size: 1.6rem;
+    line-height: 1.1;
+    letter-spacing: -0.035em;
+  }
+
+  .acts {
+    grid-template-columns: repeat(2, 1fr);
+    padding: 0;
+  }
+
+  .stage-pause {
+    display: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .mac-glass {
+    aspect-ratio: auto;
+    height: 560px;
+  }
+
+  .mac-box,
+  .perch-box {
+    --box: min(640px, 100vw - 86px);
+  }
+
+  .kind .mac-glass {
+    aspect-ratio: 16 / 11;
     height: auto;
-    border-radius: 9px;
-    box-shadow:
-      0 0 0 1px rgb(255 255 255 / 0.1),
-      0 24px 60px rgb(0 0 0 / 0.55);
   }
 
-  .tour-stage {
-    position: sticky;
-    top: 0;
-    height: 100vh;
+  .menu-bar span,
+  .menu-bar i {
+    display: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .mac-glass {
+    --words: 206px;
   }
 
-  .tour-stage .frame {
-    position: absolute;
-    top: 50%;
-    right: 0;
-    /* So that all of it fits into a low window. */
-    width: min(100%, 118vh);
-    opacity: 0;
-    transform: translateY(-48%);
-    transition:
-      opacity 0.45s,
-      transform 0.45s;
-  }
-
-  .tour-stage .frame[data-shown="true"] {
-    opacity: 1;
-    transform: translateY(-50%);
-  }
-
-  .kind {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: space-between;
-    min-height: min(100svh, 820px);
-    padding: 12vh var(--gutter);
-    text-align: center;
-  }
-
-  .kind > :not(.dither) {
-    position: relative;
-  }
-
-  .kind-notch {
-    display: grid;
-    place-items: center;
-    min-height: 260px;
-  }
-
-  .kind-notch > div {
-    zoom: 1.7;
-  }
-
-  .promises {
-    max-width: 1240px;
-    margin: 0 auto;
-    padding: 16vh var(--gutter);
-  }
-
-  .promises dl {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 40px 48px;
-    margin-top: 56px;
-  }
-
-  .promises dt {
-    margin-bottom: 8px;
-    font-size: 19px;
-    font-weight: 500;
-    letter-spacing: -0.01em;
-  }
-
-  footer {
-    position: relative;
-    overflow: hidden;
-  }
-
-  .end {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
-    padding: 10vh var(--gutter) 9vh;
-    text-align: center;
-  }
-
-  .end-text {
-    max-width: 34em;
-    margin: 18px 0 30px;
-  }
-
-  .code {
-    display: flex;
-    margin-bottom: 22px;
-    align-items: flex-start;
-    gap: 12px;
-    max-width: 100%;
-    padding: 14px 14px 14px 20px;
-    border: 1px solid rgb(255 255 255 / 0.12);
-    border-radius: var(--corner-l);
-    text-align: left;
-  }
-
-  .code pre {
-    flex: 1;
-    padding: 4px 0;
-    overflow-x: auto;
-    font:
-      14px / 1.7 ui-monospace,
-      "SF Mono",
-      Menlo,
-      monospace;
-    color: #c9ced6;
-  }
-
-  .copy {
-    flex: none;
-    width: 84px;
+  .hero nav,
+  .begin nav {
+    flex-wrap: wrap;
     justify-content: center;
   }
 
-  .wordmark-large {
-    position: relative;
-    display: block;
-    height: min(46vw, 620px);
+  .fact {
+    grid-template-columns: 1fr;
   }
 
-  @media (max-width: 1040px) {
-    .promises dl {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+  .acts {
+    gap: 24px 18px;
   }
 
-  @media (max-width: 560px) {
-    .promises dl {
-      grid-template-columns: minmax(0, 1fr);
-    }
+  .act-text {
+    font-size: 14px;
   }
 
-  @media (max-width: 860px) {
-    .tour {
-      display: block;
-      padding-right: var(--gutter);
-    }
-
-    .tour-stage {
-      display: none;
-    }
-
-    .step {
-      min-height: 0;
-      padding: 7vh 0;
-    }
-
-    .step-title,
-    .step-text {
-      opacity: 1;
-    }
-
-    .step .frame {
-      display: block;
-      margin-top: 26px;
-    }
-
-    .phrase-words {
-      opacity: 0.4;
-    }
+  .try-box {
+    height: 440px;
+    padding: 26px 12px 0;
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    html {
-      scroll-behavior: auto;
-    }
+  /* An answer has two lines there: what was asked, and what comes out. */
+  .box-answer,
+  .box-answer[data-size="wide"] {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    gap: 10px 12px;
+  }
 
-    .capsule,
-    .tour-stage .frame,
-    .phrase-words,
-    .phrase-note,
-    .step-title,
-    .step-text {
-      transition: none;
-    }
+  .box-answer:not([data-size="long"]) .answer-asked {
+    grid-column: 1 / -1;
+  }
+
+  .capsule {
+    width: 38px;
+    padding: 0;
+  }
+
+  .capsule-name {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .hero *,
+  .reveal,
+  .mac,
+  .desk *,
+  .act-line i {
+    transition: none;
+    animation: none;
+  }
+
+  .reveal {
+    opacity: 1;
+    transform: none;
+  }
+
+  .written-hand {
+    display: none;
   }
 }
