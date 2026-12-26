@@ -1,0 +1,259 @@
+import { describe, expect, it } from "vitest";
+import { type AnswerKind, answer, type Moment } from ".";
+import { evaluate } from "./calc";
+import { read } from "./numbers";
+
+/** Tuesday, 17 November 2026, noon in Greenwich and half past five in India. */
+const moment: Moment = {
+  now: new Date("2026-11-17T12:00:00Z"),
+  locale: "en-US",
+  zone: "Asia/Kolkata",
+};
+const ask = (text: string) => answer(text, moment);
+const values = (cases: Record<string, string>) => {
+  for (const [text, value] of Object.entries(cases)) expect(ask(text)?.value, text).toBe(value);
+};
+
+describe("sums", () => {
+  it("are worked out the way people write and say them", () => {
+    values({
+      "12*(3+4)/2": "42",
+      "sqrt(144)": "12",
+      "square root of 144": "12",
+      "2^10": "1,024",
+      "2+2=": "4",
+      "0.1+0.2": "0.3",
+      "100/8": "12.5",
+      "6 × 7": "42",
+      "47 times 19": "893",
+      "What is 47 x 19?": "893",
+      "Hey Dex, what's 1,250 plus 250?": "1,500",
+      "5 squared": "25",
+      "7 % 3": "1",
+      "12,50,000 / 2": "625,000",
+      "-3 + 1": "−2",
+    });
+  });
+
+  it("know percentages and money", () => {
+    values({
+      "15% of 240": "36",
+      "what is 15 percent of 80": "12",
+      "20% off 80": "64",
+      "240 + 15%": "276",
+      "₹1,200 + 18%": "₹1,416",
+      "$80 / 3": "$26.67",
+      "20% off $80": "$64",
+    });
+    expect(ask("$80 / 3")?.copy).toBe("26.67");
+  });
+
+  it("have no answer if there is none", () => {
+    for (const text of ["1/0", "2+", "sqrt(", "(1+2", "5 +* 3", "foo(2)"]) {
+      expect(ask(text), text).toBeNull();
+    }
+  });
+
+  it("never run what is typed", () => {
+    for (const text of ["alert(1)", "constructor(1)", "__proto__ + 1", "toString(1)"]) {
+      expect(evaluate(text), text).toBeNull();
+    }
+  });
+});
+
+it("reads numbers from everywhere", () => {
+  const cases = { "1,250.5": 1250.5, "1.250,5": 1250.5, "1 250": 1250, "3,5": 3.5, "2e3": 2000 };
+  for (const [text, value] of Object.entries(cases)) expect(read(text), text).toBe(value);
+  for (const text of ["", "1.2.3", "12abc", "1,2,3"]) expect(read(text), text).toBeNull();
+});
+
+describe("units", () => {
+  it("are converted", () => {
+    values({
+      "10 km in miles": "6.2137 mi",
+      "10km to mi": "6.2137 mi",
+      "convert 72 f to c": "22.2222°C",
+      "0 °C in F": "32°F",
+      "3 cups in ml": "709.7647 ml",
+      "1,000 ft to m": "304.8 m",
+      "2 hours in minutes": "120 min",
+      "1 gb in mb": "1,000 MB",
+      "5 in in cm": "12.7 cm",
+      "how many miles are in 10 km?": "6.2137 mi",
+      "5'11 in cm": "180.34 cm",
+      "5 ft 11 in to m": "1.8034 m",
+      "500 kcal in kJ": "2,092 kJ",
+    });
+    expect(ask("10 km in miles")).toMatchObject({
+      asked: "10 km",
+      copy: "6.213711922",
+      note: "Kilometres in miles",
+    });
+  });
+
+  it("have to measure the same thing", () => {
+    for (const text of ["10 km in kg", "10 flurbs in miles", "10 km"]) {
+      expect(ask(text), text).toBeNull();
+    }
+  });
+});
+
+describe("dates", () => {
+  it("are counted and moved", () => {
+    values({
+      "days until dec 25": "38 days",
+      "how many days until christmas?": "38 days",
+      "how long until 2026-12-25": "38 days",
+      "weeks until dec 25": "5.4 weeks",
+      "days since 3 march": "259 days",
+      "days between jan 5 and mar 3": "57 days",
+      "today + 45 days": "Fri, Jan 1, 2027",
+      "3 weeks from now": "Tue, Dec 8, 2026",
+      "2 days ago": "Sun, Nov 15, 2026",
+      "31 jan 2027 + 1 month": "Sun, Feb 28, 2027",
+      "what day is 25 december": "Friday, December 25, 2026",
+      "days until friday": "3 days",
+      "days since friday": "4 days",
+    });
+    expect(ask("days until dec 25")?.note).toBe("Fri, Dec 25, 2026, 5 weeks and 3 days");
+    expect(ask("tomorrow")).toMatchObject({
+      value: "Wednesday, November 18, 2026",
+      note: "Tomorrow",
+    });
+    expect(ask("what day is it?")).toMatchObject({ note: "Week 47, day 321 of the year" });
+    expect(ask("days until feb 29")?.note).toContain("2028");
+  });
+
+  it("are those of the user, not of Greenwich", () => {
+    const late = { ...moment, now: new Date("2026-11-17T20:00:00Z") };
+    expect(answer("today", late)?.value).toBe("Wednesday, November 18, 2026");
+  });
+});
+
+describe("times", () => {
+  it("are told for anywhere", () => {
+    values({
+      "time in tokyo": "9:00 PM",
+      "what time is it in New York?": "7:00 AM",
+      "sf time": "4:00 AM",
+      time: "5:30 PM",
+      "time in são paulo": "9:00 AM",
+    });
+    expect(ask("time in tokyo")?.note).toBe("Tuesday, November 17, 3 h 30 min ahead of you");
+  });
+
+  it("are moved between places", () => {
+    values({
+      "3pm in tokyo": "6:30 PM",
+      "3pm tokyo time": "11:30 AM",
+      "3pm london in new york": "10:00 AM",
+      "15:00 utc to ist": "8:30 PM",
+      "9pm sf in tokyo": "2:00 PM",
+    });
+    expect(ask("3pm in tokyo")?.asked).toBe("3:00 PM here");
+    expect(ask("9pm sf in tokyo")?.note).toBe("Tokyo, the next day");
+  });
+
+  it("need a place that exists", () => {
+    for (const text of [
+      "time in narnia",
+      "time management",
+      "the time machine",
+      "25:00 utc in ist",
+    ]) {
+      expect(ask(text), text).toBeNull();
+    }
+  });
+});
+
+it("shows colours, and writes them in every way", () => {
+  expect(ask("#ff8800")).toMatchObject({ value: "#FF8800", swatch: "rgb(255 136 0)" });
+  expect(ask("#ff8800")?.details?.map(({ value }) => value)).toEqual([
+    "rgb(255 136 0)",
+    "hsl(32 100% 50%)",
+    "oklch(0.744 0.181 56.5)",
+  ]);
+  for (const text of ["#f80", "rgb(255, 136, 0)", "hsl(32 100% 50%)"]) {
+    expect(ask(text)?.copy, text).toBe("#ff8800");
+  }
+  for (const text of ["bad", "face", "#zzz", "#12", "rgb(1,2)", "rgb(a,b,c)"]) {
+    expect(ask(text), text).toBeNull();
+  }
+});
+
+it("leaves things to chance", () => {
+  expect(ask("flip a coin")?.value).toMatch(/^(?:Heads|Tails)$/);
+  expect(ask("password 24")?.value).toHaveLength(24);
+  expect(new Set(Array.from({ length: 9 }, () => ask("uuid")?.value)).size).toBe(9);
+  for (let time = 0; time < 40; time++) {
+    const [roll, number] = [Number(ask("roll 2d6+3")?.value), Number(ask("random 5-8")?.value)];
+    expect(roll >= 5 && roll <= 15 && number >= 5 && number <= 8).toBe(true);
+    expect(["tea", "coffee"]).toContain(ask("pick one of tea or coffee")?.value);
+  }
+});
+
+it("translates codes", () => {
+  values({
+    "base64 héllo ✓": "aMOpbGxvIOKckw==",
+    "base64 decode aGVsbG8=": "hello",
+    "url encode a b&c": "a%20b%26c",
+    "url decode a%20b": "a b",
+    "255 in hex": "0xFF",
+    "0xff to decimal": "255",
+  });
+  expect(ask("base64 decode ###")).toBeNull();
+});
+
+it("leaves requests to Dex", () => {
+  for (const text of [
+    "",
+    "5",
+    "2026",
+    "hello",
+    "open Safari",
+    "open 2 tabs",
+    "reply to 5 emails",
+    "set the volume to 40%",
+    "pick the first one or the second",
+    "what is love",
+    "what's the capital of France?",
+    "covid-19",
+    "2026-12-25",
+    "555-1234",
+    "1.2.3",
+    "node.js",
+    "search YouTube for lofi",
+    "remind me in 3 days",
+    "convert this file to pdf",
+    "today is the day",
+    "what is in the second window",
+  ]) {
+    expect(ask(text), text).toBeNull();
+  }
+});
+
+it("is quick, whatever is typed", () => {
+  const start = performance.now();
+  for (const text of [
+    "(".repeat(400),
+    "1 ".repeat(240),
+    `${"9".repeat(200)} km in m`,
+    "a".repeat(9_999),
+  ]) {
+    ask(text);
+  }
+  expect(performance.now() - start).toBeLessThan(200);
+});
+
+it("says what kind of answer it is", () => {
+  const kinds: Record<string, AnswerKind> = {
+    "2+2": "sum",
+    "1 km in m": "unit",
+    today: "date",
+    now: "time",
+    "#fff": "colour",
+    d20: "chance",
+    "10 in binary": "code",
+  };
+  for (const [text, kind] of Object.entries(kinds)) expect(ask(text)?.kind, text).toBe(kind);
+});
