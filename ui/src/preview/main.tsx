@@ -1,17 +1,22 @@
 /**
  * Shows the windows in a normal browser: the overlay with a button for every state, and
- * `#signin`, `#settings`, `#welcome` and `#composer`. Development only: not part of the build.
+ * `#signin`, `#settings`, `#welcome` and `#composer`, and every mood of its face in `#faces`.
+ * Development only: not part of the build.
  */
 import "../style.css";
+import "../settings/settings.css";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { type ReactNode, useEffect } from "react";
 import type { Event } from "../bindings/Event";
+import type { Feeling } from "../bindings/Feeling";
 import { Composer } from "../composer/Composer";
 import type { SettingsView } from "../lib/ipc";
 import { PLAIN_LOOK } from "../lib/look";
 import { mount } from "../lib/mount";
 import { Overlay } from "../overlay/Overlay";
 import { Settings } from "../settings/Settings";
+import { Faces } from "./Faces";
 
 const page = location.hash.slice(1);
 
@@ -43,9 +48,15 @@ const history = [
 
 mockWindows("overlay");
 mockIPC(
-  (command) => {
+  (command, args) => {
     if (command === "overlay_ready") return { active: true, inset: 0, look: PLAIN_LOOK };
-    if (command === "load_appearance") return PLAIN_LOOK;
+    if (command === "composer_ready") return { active: true, inset: 0, look: PLAIN_LOOK };
+    if (command === "find_apps") {
+      const { text } = args as { text: string };
+      const names = ["Safari", "Notes", "Music", "Mail", "Calendar", "System Settings"];
+      const found = names.filter((name) => name.toLowerCase().startsWith(text.toLowerCase()));
+      return found.map((name) => ({ name, icon: null }));
+    }
     if (command === "load_history") return history;
     if (command === "load_settings") return settings;
     if (command === "has_key") return true;
@@ -76,6 +87,21 @@ const hear = (text: string) => send({ type: "caption", speaker: "user", delta: t
 
 const LONG_REQUEST = "open Safari and play some music";
 
+const FEELINGS: Record<string, Feeling> = {
+  thanks: "thanked",
+  cool: "praised",
+  "love you": "loved",
+  hello: "greeted",
+  cute: "flattered",
+  "good boy": "petted",
+  haha: "amused",
+  yay: "cheered",
+  "bad dex": "scolded",
+  "good night": "dismissed",
+  boo: "spooked",
+  dance: "danced",
+};
+
 const scenes: Record<string, () => void | Promise<void>> = {
   idle: () => {
     send({ type: "session", active: true });
@@ -104,9 +130,12 @@ const scenes: Record<string, () => void | Promise<void>> = {
     send({ type: "hearing", text: "" });
     send({ type: "state", state: "listening" });
   },
-  thanks: () => send({ type: "feeling", feeling: "thanked" }),
-  cool: () => send({ type: "feeling", feeling: "praised" }),
-  "love you": () => send({ type: "feeling", feeling: "loved" }),
+  ...Object.fromEntries(
+    Object.entries(FEELINGS).map(([say, feeling]) => [
+      say,
+      () => send({ type: "feeling", feeling }),
+    ]),
+  ),
   thinking: () => {
     hear("How do I turn on dark mode?");
     send({ type: "state", state: "thinking" });
@@ -218,7 +247,24 @@ const scenes: Record<string, () => void | Promise<void>> = {
   end: () => send({ type: "session", active: false }),
 };
 
+/** Passes the pointer on, as the app does. */
+function usePointer() {
+  useEffect(() => {
+    let wasNear = false;
+    const pass = ({ clientX: x, clientY: y }: PointerEvent) => {
+      const notch = document.querySelector(".notch")?.getBoundingClientRect();
+      const isNear = !!notch && x > notch.left && x < notch.right && y < notch.bottom;
+      if (isNear !== wasNear) void emit("hover", isNear);
+      wasNear = isNear;
+      void emit("pointer", { x: x / window.innerWidth, y: y / window.innerHeight });
+    };
+    window.addEventListener("pointermove", pass);
+    return () => window.removeEventListener("pointermove", pass);
+  }, []);
+}
+
 function Stage() {
+  usePointer();
   return (
     <>
       <div className="fixed inset-0 bg-[linear-gradient(160deg,#5b7fb8,#c58ca4_55%,#e8c9a0)]">
@@ -226,7 +272,7 @@ function Stage() {
         <div className="absolute top-[14%] left-[8%] h-[70%] w-[84%] rounded-xl bg-white/85 shadow-2xl" />
       </div>
       <Overlay />
-      <nav className="fixed inset-x-0 bottom-3 flex justify-center gap-1.5">
+      <nav className="fixed inset-x-0 bottom-3 flex flex-wrap justify-center gap-1.5">
         {Object.entries(scenes).map(([name, play]) => (
           <button
             key={name}
@@ -246,4 +292,5 @@ const isSettings = ["settings", "welcome", "signin", "signin-ways"].includes(pag
 if (page.startsWith("signin")) localStorage.clear();
 else localStorage.setItem("sign-in-skipped", "yes");
 document.body.className = isSettings ? "settings" : page || "overlay";
-mount(isSettings ? <Settings /> : page === "composer" ? <Composer /> : <Stage />);
+const pages: Record<string, ReactNode> = { composer: <Composer />, faces: <Faces /> };
+mount(isSettings ? <Settings /> : (pages[page] ?? <Stage />));

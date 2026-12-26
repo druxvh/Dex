@@ -5,7 +5,7 @@
  * size of the app. Everything that moves in it comes back to where it began, so it can be repeated.
  */
 
-/** Size of the picture in dots, and of a dot on the screen. style.css has the same. */
+/** Size of the picture in dots, and of a dot on the screen. settings.css has the same. */
 export const WIDTH = 216;
 export const HEIGHT = 288;
 

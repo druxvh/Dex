@@ -2,21 +2,20 @@ import { AnimatePresence } from "motion/react";
 import { useEffect, useReducer, useState } from "react";
 import type { Position } from "../bindings/Position";
 import type { Rect } from "../bindings/Rect";
-import { ipc, onEvent } from "../lib/ipc";
+import { ipc, onEvent, onHover, onPointer } from "../lib/ipc";
 import { type Look, lookStyle, PLAIN_LOOK } from "../lib/look";
+import { movePointer, useStrokes } from "../lib/pointer";
 import { Hands } from "./Hands";
 import { Highlights } from "./Highlights";
 import { initial, reduce } from "./model";
-import { Notch, type Size } from "./Notch";
+import { isQuiet, Notch, type Size } from "./Notch";
 
 /** How long finished words stay readable. */
 const LINGER_MS = 7000;
 /** Problems need longer: they ask the user to do something. */
 const PROBLEM_LINGER_MS = 14_000;
-/** Space between the notch and the top of the screen, or the camera housing. */
-const GAP = 6;
 /** Space between the notch and the side of the screen. */
-const SIDE = 14;
+export const SIDE = 14;
 const JUSTIFY = { left: "flex-start", center: "center", right: "flex-end" };
 
 /** The click-through window that covers the whole screen. */
@@ -27,7 +26,12 @@ export function Overlay() {
   const [screen, setScreen] = useState(measured);
   const [look, setLook] = useState<Look>(PLAIN_LOOK);
   const { position } = look.appearance;
+  const [near, setNear] = useState(false);
+  /** Counts the times that Dex went to another display, which can be just as large. */
+  const [moves, setMoves] = useState(0);
   const { active, state, lines, highlights, asking, problem } = overlay;
+  // The camera is in the middle. Beside it there is only the menu bar.
+  const housing = position === "center" ? inset : 0;
 
   useEffect(() => {
     const stop = onEvent((event) => {
@@ -37,6 +41,7 @@ export function Overlay() {
         return;
       }
       change(event);
+      if (event.type === "display") setMoves((before) => before + 1);
       // The display may be another one from now on, with or without a camera housing.
       if (event.type === "display" || (event.type === "session" && event.active)) {
         ipc.overlayReady().then((now) => setInset(now.inset), console.error);
@@ -67,10 +72,30 @@ export function Overlay() {
   }, [busy, empty, problem, lines, highlights]);
 
   const visible = active || problem !== null;
+  // While Dex works, clicks have to go through: some of them are its own. And on the left and the
+  // right, they belong to the menus and icons of the system under the notch.
+  const hasTime = active && isQuiet(overlay);
+  const rests = hasTime && position === "center";
+  const watches = hasTime && look.appearance.expressive;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the bounds are those on this display
   useEffect(() => {
-    const area = visible && size ? covered(size, inset + GAP, position, screen) : null;
-    ipc.notchBounds(area).catch(console.error);
-  }, [visible, size, inset, position, screen]);
+    const area = visible && size ? covered(size, position, screen, GLOW) : null;
+    const rest = rests && size ? covered(size, position, screen, 0) : null;
+    ipc.notchBounds(area, rest, watches).catch(console.error);
+  }, [visible, rests, watches, size, position, screen, moves]);
+  useEffect(() => onHover(setNear), []);
+  useEffect(
+    () =>
+      onPointer(({ x, y }) => movePointer({ x: x * window.innerWidth, y: y * window.innerHeight })),
+    [],
+  );
+  useStrokes(near && watches, (kind) =>
+    change(kind === "rub" ? { type: "dizzy" } : { type: "feeling", feeling: "petted" }),
+  );
+  // What says that the pointer has left is gone when Dex gets busy.
+  useEffect(() => {
+    if (!rests) setNear(false);
+  }, [rests]);
 
   return (
     <main className="fixed inset-0 overflow-hidden" style={lookStyle(look)}>
@@ -78,10 +103,19 @@ export function Overlay() {
       {look.appearance.show_hands && <Hands work={overlay.work} />}
       <div
         className="absolute flex"
-        style={{ top: inset + GAP, left: SIDE, right: SIDE, justifyContent: JUSTIFY[position] }}
+        style={{ top: 0, left: SIDE, right: SIDE, justifyContent: JUSTIFY[position] }}
       >
         <AnimatePresence>
-          {visible && <Notch key="notch" overlay={overlay} look={look} onResize={setSize} />}
+          {visible && (
+            <Notch
+              key="notch"
+              overlay={overlay}
+              look={look}
+              onResize={setSize}
+              near={near && rests}
+              inset={housing}
+            />
+          )}
         </AnimatePresence>
       </div>
     </main>
@@ -90,24 +124,24 @@ export function Overlay() {
 
 const measured = (): Size => ({ width: window.innerWidth, height: window.innerHeight });
 
-/** The part of the screen the notch and its glow cover, as fractions of the screen. */
+/** How far the light of the notch reaches. */
+const GLOW = 48;
+
+/** The part of the screen that the notch covers, with a margin, as fractions of the screen. */
 export function covered(
   { width, height }: Size,
-  from: number,
   position: Position,
   screen: Size,
+  margin: number,
 ): Rect {
-  const margin = 48;
   const room = screen.width - width;
   const start = { left: SIDE, center: room / 2, right: room - SIDE }[position];
   const left = Math.max(0, start - margin);
-  const top = Math.max(0, from - margin);
   const right = Math.min(screen.width, start + width + margin);
-  const bottom = Math.min(screen.height, from + height + margin);
   return {
     x: left / screen.width,
-    y: top / screen.height,
+    y: 0,
     width: Math.max(0, right - left) / screen.width,
-    height: Math.max(0, bottom - top) / screen.height,
+    height: Math.min(1, (height + margin) / screen.height),
   };
 }

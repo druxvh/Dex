@@ -28,6 +28,7 @@ use dex_core::settings::PointerSpeed;
 use tokio::sync::oneshot;
 
 pub use accessibility::{has_permission, request_permission};
+pub use apps::{AppSearch, FoundApp};
 pub use overrides::watch_overrides;
 
 /// An action could not be carried out.

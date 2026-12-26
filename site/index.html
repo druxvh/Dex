@@ -1,22 +1,43 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Dex: your Mac, hands free</title>
+    <title>Dex: you say it, it does it</title>
     <meta
       name="description"
-      content="Say what you want. Dex sees your screen, then clicks, types and searches for you. It runs on your Mac, with the AI model you choose."
+      content="Dex lives in the notch of your Mac. It sees your screen, then clicks, types and finds things for you, with the AI you choose."
     />
-    <meta name="theme-color" content="#000000" />
-    <meta property="og:title" content="Dex: your Mac, hands free" />
-    <meta property="og:description" content="Say what you want. Dex clicks, types and searches for you." />
-    <meta property="og:image" content="./card.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://drxdex.vercel.app/" />
+    <meta property="og:title" content="You say it. Dex does it." />
+    <meta
+      property="og:description"
+      content="An agent that lives in the notch of your Mac. It sees, clicks and types."
+    />
+    <meta property="og:image" content="https://drxdex.vercel.app/card.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="./dex.svg" type="image/svg+xml" />
+    <script>
+      // Light, unless the visitor has switched. Before anything is drawn, so that nothing flashes.
+      try {
+        if (localStorage.getItem("dex-theme") === "dark") {
+          document.documentElement.dataset.theme = "dark";
+        }
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <h1>You say it. Dex does it.</h1>
+      <p>
+        Dex lives in the notch of your Mac. It sees your screen, then clicks, types and finds things
+        for you. <a href="https://github.com/druxvh/Dex">Get it on GitHub.</a>
+      </p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

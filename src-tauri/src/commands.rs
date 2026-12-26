@@ -1,6 +1,6 @@
 //! What the windows may ask for. `capabilities/` decides which window may ask for what.
 
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use dex_account::{Profile, Way, Ways};
@@ -15,7 +15,8 @@ use tracing::warn;
 
 use crate::glass::{self, Pane};
 use crate::history::Entry;
-use crate::{Dex, windows};
+use crate::suggest::Suggestion;
+use crate::{Dex, handle, windows};
 
 /// Longest typed request. Far more than anyone types, far less than what breaks a model.
 const MAX_REQUEST_CHARS: usize = 8_000;
@@ -80,10 +81,31 @@ pub(crate) async fn overlay_ready(app: AppHandle, dex: State<'_, Dex>) -> Result
     })
 }
 
+/// What the composer needs each time it opens.
+#[derive(Debug, Serialize)]
+pub(crate) struct ComposerStart {
+    /// The notch is there, so the box grows out of it.
+    active: bool,
+    /// Height of the camera housing in points.
+    inset: f64,
+    look: Look,
+}
+
 #[tauri::command]
-#[expect(clippy::needless_pass_by_value, reason = "Tauri passes state by value")]
-pub(crate) fn load_appearance(dex: State<'_, Dex>) -> Look {
-    Look::of(&dex)
+pub(crate) async fn composer_ready(app: AppHandle, dex: State<'_, Dex>) -> Result<ComposerStart> {
+    Ok(ComposerStart {
+        active: dex.engine.is_active(),
+        inset: windows::safe_area_top(&app),
+        look: Look::of(&dex),
+    })
+}
+
+/// Finds the applications whose names somebody has begun to type. Opens nothing.
+#[tauri::command]
+pub(crate) async fn find_apps(dex: State<'_, Dex>, text: String) -> Result<Vec<Suggestion>> {
+    let suggestions = Arc::clone(&dex.suggestions);
+    let find = move || suggestions.lock().unwrap_or_else(PoisonError::into_inner).find(&text);
+    Ok(spawn_blocking(find).await?)
 }
 
 /// Blurs what is behind a part of the calling window. Runs on the main thread, because it is
@@ -94,10 +116,20 @@ pub(crate) fn set_glass(window: WebviewWindow, pane: Option<Pane>) -> Result<()>
     Ok(glass::place(&window, pane)?)
 }
 
+/// Tells which part of the display the notch and its light cover, where the notch itself is while it
+/// rests and can be clicked, and whether Dex has time to watch the pointer.
 #[tauri::command]
 #[expect(clippy::needless_pass_by_value, reason = "Tauri passes state by value")]
-pub(crate) fn notch_bounds(dex: State<'_, Dex>, area: Option<Rect>) {
+pub(crate) fn notch_bounds(
+    app: AppHandle,
+    dex: State<'_, Dex>,
+    area: Option<Rect>,
+    rest: Option<Rect>,
+    watches: bool,
+) -> Result<()> {
     dex.engine.set_notch(area);
+    handle::watch_pointer(&app, watches)?;
+    Ok(handle::place(&app, rest)?)
 }
 
 #[tauri::command]

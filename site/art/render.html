@@ -1,0 +1,164 @@
+<!doctype html>
+<!--
+  Draws the pictures in site/public that show the valley. They are drawn once, not on the page.
+  Run `npm run site` and open one of these. Each saves its picture when it is done, in seconds:
+
+  /art/render.html?name=valley-day&width=1152&height=720&layer=land&finish=2.2
+  /art/render.html?name=valley-night&width=1152&height=720&layer=land&finish=2&night
+  /art/render.html?name=clouds&width=1152&height=410&layer=clouds&finish=2&part=-0.9,-0.14,0.9,0.5
+  /art/render.html?name=desk-day&width=1760&height=1100&finish=3.6
+  /art/render.html?name=desk-night&width=1760&height=1100&finish=3&night
+-->
+<meta charset="utf-8" />
+<title>…</title>
+<style>
+  body {
+    margin: 0;
+    background: #888;
+  }
+</style>
+<canvas></canvas>
+<script type="module">
+  import scene from "./valley.glsl?raw";
+
+  const wish = new URLSearchParams(location.search);
+  const [width, height] = [Number(wish.get("width") ?? 1200), Number(wish.get("height") ?? 750)];
+  const part = (wish.get("part") ?? "-0.8,-0.5,0.8,0.5").split(",").map(Number);
+  const canvas = document.querySelector("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const gl = canvas.getContext("webgl2", {
+    preserveDrawingBuffer: true,
+    antialias: false,
+    premultipliedAlpha: false,
+  });
+
+  const HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nout vec4 dot_;\n";
+  const COVER = `#version 300 es
+    void main() {
+      vec2 at = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+      gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
+    }`;
+  const program = (source) => {
+    const made = gl.createProgram();
+    for (const [kind, text] of [
+      [gl.VERTEX_SHADER, COVER],
+      [gl.FRAGMENT_SHADER, HEAD + source],
+    ]) {
+      const shader = gl.createShader(kind);
+      gl.shaderSource(shader, text);
+      gl.compileShader(shader);
+      const log = gl.getShaderInfoLog(shader);
+      if (log) console.error(log);
+      gl.attachShader(made, shader);
+    }
+    gl.linkProgram(made);
+    // biome-ignore lint/correctness/useHookAtTopLevel: this is WebGL and not React
+    gl.useProgram(made);
+    return (name) => gl.getUniformLocation(made, name);
+  };
+
+  // First the picture, each spot from the middle of several samples. Colours are multiplied by how
+  // much is there, so that nothing dark creeps in where the sky is left out.
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+  gl.viewport(0, 0, width, height);
+  const first = program(`${scene}
+    uniform vec2 size;
+    uniform vec4 part;
+    uniform float dark;
+    uniform int layer;
+    const int FINE = 3;
+    void main() {
+      night = dark;
+      float jitter = hash(ivec2(gl_FragCoord.xy) + 7);
+      vec4 sum = vec4(0.0);
+      for (int j = 0; j < FINE; j++) {
+        for (int i = 0; i < FINE; i++) {
+          vec2 spot = floor(gl_FragCoord.xy) + (vec2(i, j) + 0.5) / float(FINE);
+          vec2 at = mix(part.xy, part.zw, spot / size);
+          vec4 c = layer == 2 ? heaps(look(at), jitter) : valley(at, layer == 0, jitter);
+          sum += vec4(develop(c.rgb) * c.a, c.a);
+        }
+      }
+      dot_ = sum / float(FINE * FINE);
+    }`);
+  gl.uniform2f(first("size"), width, height);
+  gl.uniform4f(first("part"), ...part);
+  gl.uniform1f(first("dark"), wish.has("night") ? 1 : 0);
+  gl.uniform1i(first("layer"), ["all", "land", "clouds"].indexOf(wish.get("layer") ?? "all"));
+  // In tiles, or the system stops a page that keeps the graphics chip busy for so long.
+  const TILE = 160;
+  const proof = new Uint8Array(4);
+  gl.enable(gl.SCISSOR_TEST);
+  for (let y = 0; y < height; y += TILE) {
+    for (let x = 0; x < width; x += TILE) {
+      gl.scissor(x, y, TILE, TILE);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, proof);
+    }
+    await new Promise((done) => setTimeout(done));
+  }
+  gl.disable(gl.SCISSOR_TEST);
+
+  // Then a painter's finish: each spot takes the calmest of the eight sectors around it.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  const second = program(`
+    uniform sampler2D picture;
+    uniform float reach;
+    void main() {
+      ivec2 at = ivec2(gl_FragCoord.xy);
+      ivec2 last = textureSize(picture, 0) - 1;
+      vec4 mean[8];
+      vec4 square[8];
+      float weight[8];
+      for (int k = 0; k < 8; k++) {
+        mean[k] = vec4(0.0);
+        square[k] = vec4(0.0);
+        weight[k] = 0.0;
+      }
+      int far = int(ceil(reach));
+      for (int j = -far; j <= far; j++) {
+        for (int i = -far; i <= far; i++) {
+          vec2 d = vec2(i, j);
+          float away = length(d);
+          if (away > reach) continue;
+          vec4 c = texelFetch(picture, clamp(at + ivec2(i, j), ivec2(0), last), 0);
+          float sector = atan(d.y, d.x) / 6.2831853 * 8.0;
+          for (int k = 0; k < 8; k++) {
+            float off = abs(mod(sector - float(k) + 4.0, 8.0) - 4.0);
+            float share = away < 0.5 ? 0.125 : max(0.0, 1.0 - off);
+            share *= exp(-away * away / (reach * reach) * 1.6);
+            mean[k] += c * share;
+            square[k] += c * c * share;
+            weight[k] += share;
+          }
+        }
+      }
+      vec4 sum = vec4(0.0);
+      float total = 0.0;
+      for (int k = 0; k < 8; k++) {
+        if (weight[k] <= 0.0) continue;
+        vec4 c = mean[k] / weight[k];
+        vec4 unrest = abs(square[k] / weight[k] - c * c);
+        float share = max(1e-6, 1.0 / (1.0 + pow(900.0 * dot(unrest, vec4(1.0)), 4.0)));
+        sum += c * share;
+        total += share;
+      }
+      sum /= total;
+      dot_ = vec4(sum.rgb / max(sum.a, 1e-4), sum.a);
+    }`);
+  gl.uniform1f(second("reach"), Number(wish.get("finish") ?? 2));
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  const picture = await new Promise((done) => canvas.toBlob(done, "image/webp", 0.85));
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(picture);
+  link.download = `${wish.get("name") ?? "valley"}.webp`;
+  link.click();
+  document.title = "done";
+</script>

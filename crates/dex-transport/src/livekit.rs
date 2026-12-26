@@ -360,7 +360,7 @@ async fn receive_from_desktop(
             ClientMessage::SpeechStarted { attention: Attention::Everything, .. }
             | ClientMessage::Text { .. }
             | ClientMessage::Cancel => hush.interrupt(),
-            ClientMessage::SpeechEnded => {
+            ClientMessage::SpeechPaused | ClientMessage::SpeechEnded => {
                 // Let the last words arrive first. Other messages can wait too.
                 let deadline = tokio::time::Instant::now() + AUDIO_LAG;
                 while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, audio_rx.recv()).await
@@ -372,6 +372,7 @@ async fn receive_from_desktop(
             }
             // Speech that is not known to be for Dex may be anyone's.
             ClientMessage::SpeechStarted { .. }
+            | ClientMessage::SpeechResumed
             | ClientMessage::Stopped { .. }
             | ClientMessage::Context(_)
             | ClientMessage::Abilities { .. }

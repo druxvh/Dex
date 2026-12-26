@@ -1,69 +1,101 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { copyText } from "../lib/copy";
 import { useGlass } from "../lib/glass";
-import { ipc } from "../lib/ipc";
-import { type Look, lookStyle, PLAIN_LOOK } from "../lib/look";
+import { type ComposerStart, ipc } from "../lib/ipc";
+import { lookStyle, PLAIN_LOOK } from "../lib/look";
+import { Box } from "./Box";
+import { type Host, useBox } from "./useBox";
 
-const RADIUS = 12;
+const JUSTIFY = { left: "flex-start", center: "center", right: "flex-end" };
+/** Time to fold up. The window has to be gone by `FOLDING` in src-tauri/src/windows.rs. */
+const FOLD_MS = 210;
+/** Room for the corners at the edge, and as far from the side of the screen as the notch. */
+const SIDE = 14;
 
-/** A text field for when speaking is not an option. */
+/** The window of the box. It grows out of the notch when it opens, and folds up into it again. */
 export function Composer() {
   const field = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const [look, setLook] = useState<Look>(PLAIN_LOOK);
-  const { background } = look.appearance;
-  useGlass(panel, RADIUS, look.can_blur && background === "glass");
-  const [text, setText] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [start, setStart] = useState<ComposerStart>({ active: true, inset: 0, look: PLAIN_LOOK });
+  const { look, active } = start;
+  const { background, position } = look.appearance;
+  // The camera is in the middle. Beside it there is only the menu bar.
+  const inset = position === "center" ? start.inset : 0;
+  useGlass(panel, open ? 18 : 11, look.can_blur && background === "glass");
+
+  const host = useMemo<Host>(() => {
+    const fold = () => {
+      setOpen(false);
+      return new Promise((done) => setTimeout(done, FOLD_MS));
+    };
+    return {
+      findApps: ipc.findApps,
+      copy: copyText,
+      close: () => void fold().then(ipc.closeComposer).catch(console.error),
+      ask: async (text) => {
+        await fold();
+        try {
+          await ipc.sendText(text);
+        } catch (problem) {
+          // Still here, so it was refused right away. The box says why.
+          if (document.hasFocus()) setOpen(true);
+          throw problem;
+        }
+      },
+    };
+  }, []);
+  const box = useBox(host);
+  const refresh = useRef(box.refresh);
+  useEffect(() => {
+    refresh.current = box.refresh;
+  });
 
   useEffect(() => {
-    const focus = () => {
-      field.current?.focus();
-      ipc.loadAppearance().then(setLook, console.error);
+    const unfold = () => {
+      refresh.current();
+      ipc
+        .composerReady()
+        .then(setStart, console.error)
+        .finally(() => {
+          setOpen(true);
+          // Whatever is still there can be read again, or typed over.
+          field.current?.focus();
+          field.current?.select();
+        });
     };
-    focus();
-    window.addEventListener("focus", focus);
-    return () => window.removeEventListener("focus", focus);
-  }, []);
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (text.trim() === "") return;
-    const request = text;
-    setText("");
-    setProblem(null);
-    ipc.sendText(request).catch((reason: unknown) => {
-      setText(request);
-      setProblem(String(reason));
-    });
-  };
+    const away = () => {
+      refresh.current();
+      setOpen(false);
+    };
+    if (document.hasFocus()) unfold();
+    const close = () => host.close?.();
+    window.addEventListener("focus", unfold);
+    window.addEventListener("blur", away);
+    window.addEventListener("fold", close);
+    return () => {
+      window.removeEventListener("focus", unfold);
+      window.removeEventListener("blur", away);
+      window.removeEventListener("fold", close);
+    };
+  }, [host]);
 
   return (
-    <form
-      onSubmit={submit}
-      className="flex h-screen flex-col items-center px-[24px] pt-[16px]"
-      style={lookStyle(look)}
+    // A click next to the box closes it, like Esc.
+    <div
+      className="flex h-screen items-start"
+      style={{ ...lookStyle(look), justifyContent: JUSTIFY[position], padding: `0 ${SIDE}px` }}
+      onPointerDown={(event) => event.target === event.currentTarget && host.close?.()}
     >
-      <div ref={panel} className="composer-field" data-background={background}>
-        <span className="brand-eyes" aria-hidden="true" />
-        <input
-          ref={field}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") ipc.closeComposer().catch(console.error);
-          }}
-          aria-label="Ask Dex"
-          placeholder="Ask Dex, or tell it what to do"
-          autoComplete="off"
-          spellCheck={false}
-        />
-        <kbd>⏎</kbd>
-      </div>
-      {problem && (
-        <p role="alert" className="problem mt-2">
-          {problem}
-        </p>
-      )}
-    </form>
+      <Box
+        box={box}
+        look={look}
+        open={open}
+        fromNotch={active}
+        inset={inset}
+        panel={panel}
+        field={field}
+      />
+    </div>
   );
 }

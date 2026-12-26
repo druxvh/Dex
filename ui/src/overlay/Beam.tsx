@@ -13,26 +13,27 @@ const LIGHTS = [
   { name: "counter", lag: 0.5 },
 ];
 /** The beam hurries when there is something going on. */
-const PACE: Record<AgentState, number> = { idle: 1, listening: 1.7, thinking: 2.4, speaking: 1.9 };
+const PACE: Record<AgentState, number> = { idle: 1, listening: 1.5, thinking: 2.2, speaking: 1.7 };
+/** The path goes on above the edge of the screen, where the notch has no border to shine. */
+const ABOVE = 24;
 
 type Props = {
   width: number;
   height: number;
   radius: number;
-  state: AgentState;
-  /** `edge` is the bright line on the border, `halo` the light it throws around the notch. */
-  part: "edge" | "halo";
+  state: AgentState | "off";
 };
 
-/** A light that travels around the edge of the notch, using nothing but transforms. */
-export function Beam({ width, height, radius, state, part }: Props) {
+/** A light that travels along the edge of the notch, using nothing but transforms. */
+export function Beam({ width, height, radius, state }: Props) {
   const still = useReducedMotion() ?? false;
   const lights = useRef<(HTMLSpanElement | null)[]>([]);
   const laps = useRef<Animation[]>([]);
+  const isLit = state !== "off";
 
   useEffect(() => {
     if (still || width === 0 || height === 0) return;
-    const path = perimeter(width, height, radius, KEYFRAMES).map(({ x, y }) => ({
+    const path = perimeter(width, height + ABOVE, radius, KEYFRAMES).map(({ x, y }) => ({
       transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`,
     }));
     if (laps.current.length > 0) {
@@ -56,11 +57,31 @@ export function Beam({ width, height, radius, state, part }: Props) {
   }, []);
 
   useEffect(() => {
+    if (state === "off") return;
     for (const lap of laps.current) lap.updatePlaybackRate(PACE[state]);
   }, [state]);
 
+  // Goes on until it has faded out.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new path begins to run by itself
+  useEffect(() => {
+    if (isLit) {
+      for (const lap of laps.current) lap.play();
+      return;
+    }
+    const timer = setTimeout(() => {
+      for (const lap of laps.current) lap.pause();
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [isLit, width, height]);
+
   return (
-    <span className={`beam beam-${part}`} data-state={state} data-still={still} aria-hidden="true">
+    <span
+      className="beam"
+      style={{ top: -ABOVE }}
+      data-state={state}
+      data-still={still}
+      aria-hidden="true"
+    >
       {!still &&
         LIGHTS.map(({ name }, index) => (
           <span

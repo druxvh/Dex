@@ -14,7 +14,7 @@ export type Highlight = { id: number; area: Rect; label: string | null };
 export type Flash = {
   /** Grows with every flash, so two of the same kind in a row are two. */
   id: number;
-  mood: "waking" | "happy" | "startled" | "focused" | "called" | Feeling;
+  mood: "waking" | "happy" | "startled" | "focused" | "called" | "dizzy" | Feeling;
   /** Where on the screen it happened. */
   at: Point | null;
 };
@@ -56,7 +56,8 @@ export type Overlay = {
   interrupted: boolean;
 };
 
-export type Change = Event | { type: "quiet" };
+/** Also what happens to Dex in the window itself. */
+export type Change = Event | { type: "quiet" } | { type: "dizzy" };
 
 export const initial: Overlay = {
   active: false,
@@ -78,9 +79,10 @@ export const initial: Overlay = {
 /** What there is to read: while the user speaks, that, and otherwise the conversation. */
 export function readable({ lines, state, hearing }: Overlay): Line[] {
   if (state !== "listening" || hearing === null) return lines;
+  // Right after its name there is nothing yet.
+  if (hearing === "") return [];
   // It becomes the next line once it is complete, so its words can stay where they are.
-  const text = hearing === "" ? "Listening…" : hearing;
-  return [{ id: nextId(lines), speaker: "user", text, done: false }];
+  return [{ id: nextId(lines), speaker: "user", text: hearing, done: false }];
 }
 
 const nextId = (lines: Line[]) => (lines.at(-1)?.id ?? 0) + 1;
@@ -121,6 +123,8 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
     }
     case "feeling":
       return flashed(overlay, change.feeling);
+    case "dizzy":
+      return flashed(overlay, "dizzy");
     case "queue":
       return { ...overlay, tasks: change.tasks };
     case "follow_up":

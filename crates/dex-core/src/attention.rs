@@ -55,17 +55,36 @@ const FILLERS: [&str; 10] =
 /// Words that link a sentence to the one before.
 const LINKS: [&str; 5] = ["and", "then", "also", "plus", "or"];
 
+/// Words after which something has to follow.
+const OPEN_ENDS: [&str; 24] = [
+    "and", "or", "but", "plus", "the", "a", "an", "my", "your", "our", "their", "because", "if",
+    "than", "with", "into", "called", "named", "saying", "um", "uh", "uhm", "erm", "hmm",
+];
+/// Commands that nobody leaves at the verb. They are not over after "for" and "to" either, as in
+/// "search the web for". A question can be: "what is it for".
+const VERBS: [&str; 20] = [
+    "open", "launch", "start", "quit", "close", "search", "google", "look", "find", "show",
+    "write", "type", "send", "click", "go", "turn", "switch", "set", "add", "move",
+];
+/// The same for what somebody wants to have said, which comes after "that".
+const SAYING: [&str; 8] = ["reply", "write", "tell", "say", "answer", "message", "text", "remind"];
+
 /// What speech recognition makes of silence, and politeness that needs no answer.
 const IDLE_TALK: [&str; 2] = ["you", "bye"];
 
-/// Kind words. Whoever says nothing else wants nothing.
+/// Kind words, and other small talk. Whoever says nothing else wants nothing.
 const KIND: &[(&[&str], Feeling)] = &[
-    (&["thanks", "thank you", "thank u", "thx", "many thanks"], Feeling::Thanked),
+    (&["thanks", "thank you", "thank u", "thx", "many thanks", "appreciate it"], Feeling::Thanked),
     (
         &[
             "cool",
+            "good",
             "nice",
             "great",
+            "excellent",
+            "fantastic",
+            "impressive",
+            "bravo",
             "awesome",
             "amazing",
             "perfect",
@@ -87,11 +106,95 @@ const KIND: &[(&[&str], Feeling)] = &[
         &["love you", "i love you", "we love you", "love ya", "love it", "i love it", "love this"],
         Feeling::Loved,
     ),
+    (
+        &[
+            "hello",
+            "hi",
+            "hey",
+            "hi there",
+            "hey there",
+            "hello there",
+            "good morning",
+            "good afternoon",
+            "good evening",
+            "whats up",
+            "nice to meet",
+        ],
+        Feeling::Greeted,
+    ),
+    (
+        &["cute", "adorable", "sweet", "lovely", "pretty", "beautiful", "gorgeous", "handsome"],
+        Feeling::Flattered,
+    ),
+    (
+        &["good boy", "good girl", "good bot", "good robot", "pat pat", "sorry", "im sorry"],
+        Feeling::Petted,
+    ),
+    (
+        &["ha", "haha", "hahaha", "hehe", "lol", "lmao", "funny", "hilarious", "good one"],
+        Feeling::Amused,
+    ),
+    (
+        &[
+            "yay",
+            "hooray",
+            "hurray",
+            "woohoo",
+            "woo hoo",
+            "yippee",
+            "cheers",
+            "congrats",
+            "congratulations",
+            "high five",
+            "we did it",
+            "happy birthday",
+            "happy new year",
+            "merry christmas",
+        ],
+        Feeling::Cheered,
+    ),
+    (
+        &[
+            "bad",
+            "bad boy",
+            "bad girl",
+            "bad bot",
+            "stupid",
+            "dumb",
+            "useless",
+            "terrible",
+            "suck",
+            "hate you",
+            "i hate you",
+            "shame on",
+        ],
+        Feeling::Scolded,
+    ),
+    (
+        &[
+            "good night",
+            "goodnight",
+            "bye",
+            "bye bye",
+            "goodbye",
+            "good bye",
+            "see you",
+            "see ya",
+            "see you later",
+            "see you tomorrow",
+            "sleep well",
+            "sweet dreams",
+        ],
+        Feeling::Dismissed,
+    ),
+    (&["boo"], Feeling::Spooked),
+    (&["dance", "lets dance", "dance for me", "dance with me", "do a dance"], Feeling::Danced),
 ];
 /// Words around those that change nothing.
-const WARMTH: [&str; 24] = [
-    "oh", "wow", "ok", "okay", "yeah", "yes", "aw", "that", "thats", "was", "you", "youre", "are",
-    "so", "very", "really", "much", "a", "lot", "too", "and", "man", "buddy", "dex",
+const WARMTH: [&str; 27] = [
+    "oh", "wow", "ok", "okay", "yeah", "yes", "aw", "aww", "that", "thats", "was", "im", "you",
+    "youre", "are", "so", "very", "really", "much", "a", "lot", "too", "and", "man", "buddy",
+    "please", "dex",
 ];
 
 /// Returns what follows Dex's name, if `text` calls it. That can be nothing.
@@ -154,13 +257,13 @@ pub fn order(text: &str) -> Option<Order> {
     Some(Order::Task(text.trim().to_owned()))
 }
 
-/// Returns whether `text` is nothing but kind words.
+/// Returns whether `text` is nothing but small talk.
 #[must_use]
 pub fn is_kind(text: &str) -> bool {
     feeling(&words(text)).is_some()
 }
 
-/// Returns what kind words do to Dex, or `None` if anything else is said with them. The last of
+/// Returns what small talk does to Dex, or `None` if anything else is said with it. The last of
 /// several counts: "cool, thanks".
 fn feeling(words: &[Word]) -> Option<Feeling> {
     let mut rest = words;
@@ -188,6 +291,52 @@ fn feeling(words: &[Word]) -> Option<Feeling> {
 #[must_use]
 pub fn continues(text: &str) -> bool {
     words(text).first().is_some_and(|word| LINKS.contains(&word.text.as_str()))
+}
+
+/// Returns whether something has to follow, as after "reply to Anna and". Whoever speaks that way
+/// is thinking, and not done.
+#[must_use]
+pub fn is_unfinished(text: &str) -> bool {
+    let text = text.trim_end();
+    // This is how speech recognition writes down that somebody trails off.
+    if text.ends_with(['\u{2026}', ',', '-']) || text.ends_with("...") {
+        return true;
+    }
+    let words = words(without_name(text));
+    let is = |word: &Word, list: &[&str]| list.contains(&word.text.as_str());
+    match &words[..] {
+        [] => false,
+        _ if text.ends_with('?') => false,
+        [only] => is(only, &VERBS) || is(only, &SAYING) || is(only, &OPEN_ENDS),
+        [first, .., last] if is(last, &["for", "to"]) => is(first, &VERBS) || is(first, &SAYING),
+        [first, .., last] if last.text == "that" => is(first, &SAYING),
+        [.., last] => is(last, &OPEN_ENDS),
+    }
+}
+
+/// Returns whether `text` can end in the middle of a call, such as "Hey" or "Hey De".
+///
+/// `from_start` tells whether it begins where somebody began to speak, and just did so. One word
+/// can be half a call then.
+#[must_use]
+pub fn may_become_call(text: &str, from_start: bool) -> bool {
+    let words = words(text);
+    let is_greeting = |word: &Word| GREETINGS.contains(&word.text.as_str());
+    words.last().is_some_and(is_greeting)
+        || (from_start && (words.len() < 2 || is_greeting(&words[0])))
+}
+
+/// Returns whether `text` has a longer word in it that begins like the name, such as "Dexter".
+/// The first half of that sounds like a call.
+#[must_use]
+pub fn has_longer_name(text: &str) -> bool {
+    words(text).iter().any(|word| word.text.len() > NAME.len() && word.text.starts_with(NAME))
+}
+
+/// Returns whether `word` is Dex's name.
+#[must_use]
+pub fn is_name(word: &str) -> bool {
+    matches!(&words(word)[..], [only] if only.text == NAME)
 }
 
 /// Returns whether `text` is about a window or what is open in it, so that its title matters.
@@ -468,6 +617,31 @@ mod tests {
             ("You're the best", Feeling::Praised),
             ("love you", Feeling::Loved),
             ("Aw, I love you so much!", Feeling::Loved),
+            ("Hello!", Feeling::Greeted),
+            ("Good morning, Dex.", Feeling::Greeted),
+            ("You're so cute", Feeling::Flattered),
+            ("Good boy.", Feeling::Petted),
+            ("I'm so sorry", Feeling::Petted),
+            ("Ha ha ha!", Feeling::Amused),
+            ("That was funny", Feeling::Amused),
+            ("Yay, we did it!", Feeling::Cheered),
+            ("Bad Dex!", Feeling::Scolded),
+            ("Shame on you.", Feeling::Scolded),
+            ("Good night.", Feeling::Dismissed),
+            ("Bye, Dex.", Feeling::Dismissed),
+            ("See you later!", Feeling::Dismissed),
+            ("Boo!", Feeling::Spooked),
+            ("Dance, please", Feeling::Danced),
+            // The landing page says these to it.
+            ("Thanks", Feeling::Thanked),
+            ("Cool", Feeling::Praised),
+            ("You\u{2019}re cute", Feeling::Flattered),
+            ("Haha", Feeling::Amused),
+            ("Yay!", Feeling::Cheered),
+            ("Good boy", Feeling::Petted),
+            ("Let\u{2019}s dance", Feeling::Danced),
+            ("Bad Dex", Feeling::Scolded),
+            ("Good night", Feeling::Dismissed),
         ] {
             assert_eq!(order(text), Some(Order::Enjoy(feeling)), "{text}");
         }
@@ -479,7 +653,11 @@ mod tests {
             "play Love You",
             "no thanks to Bob",
             "write thank you",
-            "good night",
+            "write hello",
+            "good night mode",
+            "play dance music",
+            "is this a good one or a bad one",
+            "find a pretty picture",
         ] {
             assert!(matches!(order(text), Some(Order::Task(_))), "{text}");
         }
@@ -492,6 +670,54 @@ mod tests {
             assert_eq!(order(text), None, "{text}");
         }
         assert!(matches!(order("yes"), Some(Order::Task(_))), "it can answer a question");
+    }
+
+    #[test]
+    fn whoever_is_still_thinking_is_not_done() {
+        for text in [
+            "reply to Anna and",
+            "Hey Dex, open the",
+            "write that I am late because",
+            "reply to Anna that...",
+            "open Notes,",
+            "Open.",
+            "search for",
+            "Search YouTube for.",
+            "Go to",
+            "tell Anna that",
+            "um",
+        ] {
+            assert!(is_unfinished(text), "{text}");
+        }
+        for text in [
+            "open Notes",
+            "turn it on",
+            "zoom in",
+            "who is it for",
+            "What is this for?",
+            "close that",
+            "what is that",
+            "stop",
+            "play",
+            "yes",
+            "scroll up",
+            "reply to Anna that I am late.",
+            "",
+        ] {
+            assert!(!is_unfinished(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn half_a_call_is_told_from_talk() {
+        for text in ["", "Hey.", "Hey De", "Hey there", "Tax"] {
+            assert!(may_become_call(text, true), "{text}");
+        }
+        assert!(!may_become_call("I was", true) && !may_become_call("(music)", false));
+        assert!(may_become_call("Love me tender. Hey", false));
+        assert!(has_longer_name("Hey Dexter, are you coming?") && !has_longer_name("Hey Dex."));
+        assert!(!has_longer_name("the index"), "it only ends like the name");
+        assert!(is_name(" Dex,") && !is_name("Dexter") && !is_name("Hey Dex"));
     }
 
     #[test]

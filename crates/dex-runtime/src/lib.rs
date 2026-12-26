@@ -5,6 +5,7 @@
 
 mod actuate;
 mod approvals;
+pub mod apps;
 mod downlink;
 pub mod permissions;
 mod say;
@@ -33,6 +34,7 @@ use dex_core::settings::{
     Connection, InvalidSettings, KeySlot, Listening, Settings, Transcriber, Voice as VoiceSetting,
 };
 use dex_perception::audio::{self, Audio, Heard, Speaker};
+use dex_perception::gate::Start;
 use dex_perception::playback;
 use dex_perception::screen::{Drawings, ScreenCapture};
 use dex_transport::livekit::{JoinError, RoomConfig, join_as_desktop};
@@ -401,8 +403,12 @@ impl Engine {
         let speaks = settings.voice != VoiceSetting::Silent;
 
         let (voice_tx, voice_rx) = mpsc::channel(64);
+        let start = match settings.listening {
+            Listening::ByName => Start::Possible,
+            Listening::Always => Start::Certain,
+        };
         let audio = if hears || speaks {
-            open_audio(hears.then_some(voice_tx), &problems).await
+            open_audio(hears.then_some((voice_tx, start)), &problems).await
         } else {
             None
         };
@@ -593,7 +599,10 @@ impl Problems {
     }
 }
 
-async fn open_audio(heard: Option<mpsc::Sender<Heard>>, problems: &Problems) -> Option<Audio> {
+async fn open_audio(
+    heard: Option<(mpsc::Sender<Heard>, Start)>,
+    problems: &Problems,
+) -> Option<Audio> {
     // Opening a device can block until the user answers the permission prompt.
     let opened = tokio::task::spawn_blocking(move || audio::open(heard)).await;
     match opened {
@@ -681,17 +690,16 @@ async fn hear(
             }
             Some(Heard::Started) => {
                 let mut attention = Attention::Name;
-                if follow_up.is_open() {
-                    follow_up.close();
-                    shared.bus.publish(Event::FollowUp { open: false });
-                    if !others_play().await {
-                        attention = Attention::FollowUp;
-                    }
+                // It stays open, because this may be no more than a noise.
+                if follow_up.is_open() && !others_play().await {
+                    attention = Attention::FollowUp;
                 }
                 let generation = shared.kill.generation();
                 Uplink::Message(ClientMessage::SpeechStarted { generation, attention })
             }
             Some(Heard::Speech(chunk)) => Uplink::Audio(chunk),
+            Some(Heard::Paused) => Uplink::Message(ClientMessage::SpeechPaused),
+            Some(Heard::Resumed) => Uplink::Message(ClientMessage::SpeechResumed),
             Some(Heard::Ended) => Uplink::Message(ClientMessage::SpeechEnded),
         };
         if uplink.send(message).await.is_err() {
@@ -747,6 +755,8 @@ struct FollowUp {
     /// The generation in which Dex began to work, while it does.
     working: Option<Generation>,
     until: Option<tokio::time::Instant>,
+    /// The generation in which it asked.
+    asked: Generation,
 }
 
 impl FollowUp {
@@ -756,11 +766,15 @@ impl FollowUp {
                 self.working.get_or_insert(generation);
                 self.until = None;
             }
-            AgentState::Listening => self.until = None,
+            // A chair that was moved sounds like speech at first.
+            AgentState::Listening => {}
             // Whoever stopped Dex wants it to be quiet.
             AgentState::Idle => {
                 if self.working.take() == Some(generation) && asks {
                     self.until = Some(tokio::time::Instant::now() + FOLLOW_UP);
+                    self.asked = generation;
+                } else if self.asked != generation {
+                    self.until = None;
                 }
             }
         }
@@ -962,6 +976,25 @@ mod tests {
         follow_up.follow(AgentState::Thinking, kill.generation(), true);
         follow_up.follow(AgentState::Idle, kill.trigger(), true);
         assert!(!follow_up.is_open(), "it was stopped");
+    }
+
+    #[test]
+    fn a_noise_does_not_use_up_the_time_for_an_answer() {
+        let kill = KillSwitch::default();
+        let mut follow_up = FollowUp::default();
+        let asked = |follow_up: &mut FollowUp| {
+            follow_up.follow(AgentState::Thinking, kill.generation(), true);
+            follow_up.follow(AgentState::Idle, kill.generation(), true);
+        };
+        asked(&mut follow_up);
+        follow_up.follow(AgentState::Listening, kill.generation(), true);
+        follow_up.follow(AgentState::Idle, kill.generation(), true);
+        assert!(follow_up.is_open(), "nobody has answered");
+        follow_up.follow(AgentState::Thinking, kill.generation(), true);
+        assert!(!follow_up.is_open(), "that was the answer");
+        asked(&mut follow_up);
+        follow_up.follow(AgentState::Idle, kill.trigger(), true);
+        assert!(!follow_up.is_open(), "it was told to stop");
     }
 
     #[test]

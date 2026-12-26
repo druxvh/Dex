@@ -3,6 +3,8 @@
 //! People and models rarely use the full name: "Chrome" is Google Chrome, and "settings" is
 //! System Settings.
 
+use crate::instant::is_command;
+
 /// What people and models call some applications.
 const NICKNAMES: [(&str, &str); 6] = [
     ("preferences", "systemsettings"),
@@ -18,6 +20,36 @@ const FILLERS: [&str; 5] = ["app", "application", "browser", "my", "the"];
 
 /// Names of companies that people leave out.
 const MAKERS: [&str; 4] = ["adobe", "apple", "google", "microsoft"];
+
+/// What many people open, and what they call it.
+const POPULAR: [(&str, &str); 26] = [
+    ("Safari", "Safari"),
+    ("Google Chrome", "Chrome"),
+    ("Notes", "Notes"),
+    ("Mail", "Mail"),
+    ("Calendar", "Calendar"),
+    ("Music", "Music"),
+    ("Messages", "Messages"),
+    ("WhatsApp", "WhatsApp"),
+    ("Slack", "Slack"),
+    ("Spotify", "Spotify"),
+    ("Visual Studio Code", "VS Code"),
+    ("Finder", "Finder"),
+    ("Photos", "Photos"),
+    ("Maps", "Maps"),
+    ("Reminders", "Reminders"),
+    ("Terminal", "Terminal"),
+    ("System Settings", "Settings"),
+    ("FaceTime", "FaceTime"),
+    ("Discord", "Discord"),
+    ("Telegram", "Telegram"),
+    ("zoom.us", "Zoom"),
+    ("Notion", "Notion"),
+    ("Figma", "Figma"),
+    ("Cursor", "Cursor"),
+    ("Firefox", "Firefox"),
+    ("Arc", "Arc"),
+];
 
 /// Applications suggested if there is none by the name.
 const SUGGESTIONS: usize = 5;
@@ -98,6 +130,52 @@ pub fn clear(request: &str, names: &[&str]) -> Option<usize> {
     })
 }
 
+/// Returns the positions of the applications that somebody may be looking for who has typed `text`
+/// so far, the best first: "saf" is Safari, "code" Visual Studio Code, and so is "vsc".
+///
+/// Only a suggestion, which the user picks from. What opens is up to [`clear`] and [`likely`].
+/// Somebody who types "play" wants to hear music and not to open `QuickTime Player`.
+#[must_use]
+pub fn typed(text: &str, names: &[&str], most: usize) -> Vec<usize> {
+    let asked = words(text);
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let called = exact(text, names);
+    if called.is_none() && is_command(text) {
+        return Vec::new();
+    }
+    let mut fitting: Vec<_> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(index, name)| {
+            let rank = if called == Some(index) { 0 } else { rank(&asked, &words(name))? };
+            Some((rank, name.chars().count(), *name, index))
+        })
+        .collect();
+    // The shorter of two names is more of what was typed.
+    fitting.sort_unstable();
+    // One application can be in two places.
+    fitting.dedup_by_key(|(_, _, name, _)| *name);
+    fitting.into_iter().take(most).map(|(.., index)| index).collect()
+}
+
+/// Returns how well what somebody typed begins a name. Less is better.
+fn rank(asked: &[String], own: &[String]) -> Option<u8> {
+    let typed = asked.concat();
+    let begins = |words: &[String]| words.concat().starts_with(&typed);
+    if begins(own) || begins(telling(own)) {
+        return Some(1);
+    }
+    // Each word begins one of the name, in the same order: "vis co".
+    let mut rest = own.iter();
+    if asked.iter().all(|word| rest.any(|own| own.starts_with(word.as_str()))) {
+        return Some(2);
+    }
+    let initials: String = own.iter().filter_map(|word| word.chars().next()).collect();
+    (typed.chars().count() > 1 && initials.starts_with(&typed)).then_some(3)
+}
+
 /// Returns the applications that `text` may be about, because it has a word of their name in it.
 ///
 /// This is what a model needs to know about what is installed. The rest is private.
@@ -113,6 +191,30 @@ pub fn mentioned<'names>(
             && text.contains(word)
     };
     names.into_iter().filter(move |name| words(name).iter().any(&is_hint))
+}
+
+/// Returns up to `most` names that somebody is likely to say, the likeliest first, as they are
+/// said: "VS Code" and not Visual Studio Code.
+///
+/// Speech recognition writes "open nodes" unless it knows that there is an application called
+/// Notes.
+#[must_use]
+pub fn spoken<'names>(
+    names: impl IntoIterator<Item = &'names str>,
+    most: usize,
+) -> Vec<&'names str> {
+    let mut known: Vec<(usize, &str)> = Vec::new();
+    for name in names {
+        let popular = POPULAR.iter().position(|(full, _)| *full == name);
+        let said = popular.map_or(name, |index| POPULAR[index].1);
+        let is_new = !known.iter().any(|(_, other)| *other == said);
+        // What has a sign in it is not said the way it is written.
+        if is_new && said.chars().all(|c| c.is_alphanumeric() || c == ' ') {
+            known.push((popular.unwrap_or(POPULAR.len()), said));
+        }
+    }
+    known.sort_by_key(|(rank, _)| *rank);
+    known.into_iter().take(most).map(|(_, said)| said).collect()
 }
 
 /// Finds the full name, however it is spelled, or a nickname.
@@ -163,6 +265,16 @@ mod tests {
     ];
 
     #[test]
+    fn speech_recognition_expects_what_people_say() {
+        assert_eq!(spoken(INSTALLED, 5), ["Safari", "Chrome", "Notes", "VS Code", "Settings"]);
+        let all = spoken(INSTALLED, usize::MAX);
+        assert_eq!(all.last(), Some(&"Microsoft Excel"), "the others follow as they come");
+        let twice = spoken(["C++ Tools", "Notes", "Notes", "Linear"], 9);
+        assert_eq!(twice, ["Notes", "Linear"], "nobody says a plus sign the way it is written");
+        assert_eq!(spoken([], 9), [""; 0]);
+    }
+
+    #[test]
     fn applications_go_by_the_names_people_use() {
         for (request, name) in [
             ("safari", "Safari"),
@@ -182,6 +294,30 @@ mod tests {
             assert_eq!(likely(request, &INSTALLED).map(|at| INSTALLED[at]), Ok(name), "{request}");
             assert_eq!(clear(request, &INSTALLED).map(|at| INSTALLED[at]), Some(name), "{request}");
         }
+    }
+
+    #[test]
+    fn whoever_types_gets_suggestions() {
+        let found = |text| {
+            let found = typed(text, &INSTALLED, 3);
+            found.into_iter().map(|at| INSTALLED[at]).collect::<Vec<_>>()
+        };
+        assert_eq!(found("saf"), ["Safari"]);
+        assert_eq!(found("chr"), ["Google Chrome", "Google Chrome Dev"]);
+        assert_eq!(found("google chrome d"), ["Google Chrome Dev"]);
+        assert_eq!(found("code"), ["Visual Studio Code"]);
+        assert_eq!(found("vsc"), ["Visual Studio Code"]);
+        assert_eq!(found("vis co"), ["Visual Studio Code"]);
+        assert_eq!(found("preferences"), ["System Settings"], "it was called that once");
+        assert_eq!(found("m").len(), 3, "no more than asked for");
+        for text in ["", " ", "...", "afari", "chrome google", "write a poem", "c v s"] {
+            assert_eq!(found(text), [""; 0], "{text}");
+        }
+        assert_eq!(typed("notes", &["Notes", "Notes"], 3).len(), 1, "it is in two places");
+        let player = ["QuickTime Player", "Paste"];
+        assert_eq!(typed("play", &player, 3), [0; 0], "that is about the music");
+        assert_eq!(typed("player", &player, 3), [0]);
+        assert_eq!(typed("paste", &player, 3), [1], "it is called just that");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useState } from "react";
+import { Icon } from "../lib/Icon";
 import { ipc, type Profile, type Way, type Ways } from "../lib/ipc";
-import { Icon } from "./Icon";
 import { Problem } from "./parts";
 
 const BROWSER: { way: "google" | "github" | "apple"; name: string }[] = [

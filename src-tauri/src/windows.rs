@@ -1,6 +1,8 @@
 //! The three windows: the overlay with the notch, the composer and settings.
 
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use dex_core::settings::Position;
 use tauri::{
@@ -14,10 +16,11 @@ pub(crate) const OVERLAY: &str = "overlay";
 pub(crate) const COMPOSER: &str = "composer";
 pub(crate) const SETTINGS: &str = "settings";
 
-/// Size of the composer window. The text field inside is smaller, to leave room for its shadow.
-const COMPOSER_SIZE: (f64, f64) = (560.0, 120.0);
-/// Distance between the top of the screen and the composer, which leaves room for the notch.
-const COMPOSER_TOP: f64 = 96.0;
+/// Size of the composer window. The box inside grows with what it has to show, and needs room for
+/// its shadow. What is left of the window cannot be seen.
+const COMPOSER_SIZE: (f64, f64) = (720.0, 640.0);
+/// How long the box may take to fold up before its window goes away without it.
+const FOLDING: Duration = Duration::from_millis(400);
 
 /// Creates the overlay: it covers the display that Dex works on, lets every click through and
 /// can never take the focus.
@@ -49,12 +52,12 @@ pub(crate) fn fit_overlay(app: &AppHandle) -> tauri::Result<()> {
     app.get_webview_window(OVERLAY).map_or(Ok(()), |window| float(&window))
 }
 
-/// Shows the text field on the display where the user is, or hides it if it is open.
+/// Shows the text field on the display where the user is, or folds it up if it is open.
 pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(COMPOSER)
         && window.is_visible()?
     {
-        return hide_composer(app);
+        return fold_composer(app, &window);
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -66,38 +69,66 @@ pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Creates the composer without showing it, so that it is there at once when it is wanted.
+pub(crate) fn create_composer(app: &AppHandle) -> tauri::Result<()> {
+    let (width, height) = COMPOSER_SIZE;
+    let window = WebviewWindowBuilder::new(app, COMPOSER, WebviewUrl::App("composer.html".into()))
+        .title("Ask Dex")
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .inner_size(width, height)
+        .focused(false)
+        .visible(false)
+        .build()?;
+    raise(&window)?;
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        // Whoever clicks somewhere else is done with it, and has the focus where they want it.
+        if let WindowEvent::Focused(false) = event
+            && let Some(window) = handle.get_webview_window(COMPOSER)
+            && window.is_visible().unwrap_or(false)
+        {
+            crate::log(window.hide());
+        }
+    });
+    Ok(())
+}
+
 fn show_composer(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window(COMPOSER) {
-        if window.is_visible()? {
-            return window.set_focus();
-        }
-        remember_focus(app);
-        if let Some(place) = composer_place(app) {
-            window.set_position(place)?;
-        }
-        window.show()?;
+    let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
+    if window.is_visible()? {
         return window.set_focus();
     }
     remember_focus(app);
-    let (width, height) = COMPOSER_SIZE;
-    let mut builder =
-        WebviewWindowBuilder::new(app, COMPOSER, WebviewUrl::App("composer.html".into()))
-            .title("Ask Dex")
-            .transparent(true)
-            .decorations(false)
-            .shadow(false)
-            .resizable(false)
-            .skip_taskbar(true)
-            .always_on_top(true)
-            .visible_on_all_workspaces(true)
-            .inner_size(width, height);
     if let Some(place) = composer_place(app) {
-        builder = builder.position(place.x, place.y);
+        window.set_position(place)?;
     }
-    builder.build()?.set_focus()
+    window.show()?;
+    window.set_focus()
 }
 
-/// Returns where the composer goes: under the notch, on the side the user chose.
+/// Lets the box fold up into the notch. Its page then asks to be hidden, and if it does not, it is
+/// hidden anyway.
+fn fold_composer(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+    window.eval("dispatchEvent(new Event('fold'))")?;
+    app.state::<Dex>().folding.store(true, Ordering::Relaxed);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(FOLDING).await;
+        if app.state::<Dex>().folding.load(Ordering::Relaxed) {
+            crate::log(hide_composer(&app));
+        }
+    });
+    Ok(())
+}
+
+/// Returns where the composer goes: to the top of the display, on the side the user chose, because
+/// its box grows out of the notch.
 fn composer_place(app: &AppHandle) -> Option<LogicalPosition<f64>> {
     let (corner, width) = stage(app)?;
     let room = width - COMPOSER_SIZE.0;
@@ -108,8 +139,7 @@ fn composer_place(app: &AppHandle) -> Option<LogicalPosition<f64>> {
         Position::Center => room / 2.0,
         Position::Right => room,
     };
-    let y = COMPOSER_TOP + safe_area_top(app);
-    Some(LogicalPosition::new(corner.x + x, corner.y + y))
+    Some(LogicalPosition::new(corner.x + x, corner.y))
 }
 
 /// Returns the upper left corner and the width of the display that Dex works on.
@@ -147,6 +177,7 @@ fn from_top(bottom: f64, height: f64, main_height: f64) -> f64 {
 
 /// Hides the text field and gives the focus back to the application the user was in.
 pub(crate) fn hide_composer(app: &AppHandle) -> tauri::Result<()> {
+    app.state::<Dex>().folding.store(false, Ordering::Relaxed);
     let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
     window.hide()?;
     release_focus(app)
@@ -295,6 +326,36 @@ fn screen(
         number.map(|number| number.unsignedIntValue()) == wanted.map(|display| display.0)
     };
     screens.iter().find(|screen| is_wanted(screen)).or_else(|| screens.firstObject())
+}
+
+/// Puts the composer above the menu bar, the notch and its handle, on every space.
+#[cfg(target_os = "macos")]
+fn raise(window: &WebviewWindow) -> tauri::Result<()> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
+
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let Ok(pointer) = target.ns_window() else { return };
+        #[expect(unsafe_code, reason = "Tauri hands out the window as a raw pointer")]
+        // SAFETY: `ns_window` returns the live NSWindow behind `target`, which outlives this
+        // closure, and AppKit may only be used on the main thread, which is where this runs.
+        let window = unsafe { &*pointer.cast::<NSWindow>() };
+        window.setLevel(NSStatusWindowLevel + 3);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn raise(_window: &WebviewWindow) -> tauri::Result<()> {
+    Ok(())
 }
 
 /// Covers a whole display with a window, above the menu bar and on every space.

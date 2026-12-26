@@ -53,8 +53,23 @@ rests until someone says its name, and nothing before that reaches the model.
   again at once, so that what people say to each other does not become a task.
 - **The listener** (`dex-agent/src/listener.rs`) looks for the name while the user is still
   speaking. A speech server on the same computer is asked again and again, a paid one only once
-  per utterance. It gets a hint, because without one it hears "decks" or "dax". But a hint also
-  makes it hear the name in noise, so a second look without the hint has to agree.
+  per utterance. It gets a hint, because without one it hears "decks" for the name and "nodes" for
+  Notes. On this computer the hint has the applications that the user is likely to name. A server
+  elsewhere gets a fixed list, so that it does not learn what is installed.
+- **A hint also makes it hear the name in noise.** `whisper.cpp` says how sure it is of each word: 0.81 or
+  more wherever somebody said the name, in noise, music and echo, and 0.44 or less where it made it
+  up. From 0.7 on Dex believes it. Below that, and with servers that don't tell, a second look
+  without the hint has to agree.
+- **A pause and the end are two things.** The voice detector (`dex-perception/src/gate.rs`) reports a
+  pause after 130 ms and the end after 600. It also goes by how loud the user is, because its model
+  takes up to half a second to forget a voice. In the pause, the listener looks at everything that was
+  said. A stop, small talk, and an instant command that harms nobody are passed on right then: opening
+  something, sound and scrolling. All others wait for the end.
+- **Whoever thinks while speaking can go on.** After "open Notes" comes "and Calendar", and only that
+  is still to do. "Reply to Anna and" can't be over, so Dex waits two and a half seconds for the
+  rest. Anything else that follows within a second belongs to the request before it: the model gets
+  both halves as one, unless it has done something already. Later, only "and then" does. Whoever goes
+  on for more than six seconds is singing or speaks to somebody else.
 - **What the words mean** is decided by pure functions (`dex_core::attention`): whether Dex is
   addressed, and whether it is told to stop or given a task.
 - **While someone speaks to Dex, it holds still**, because it may be told to stop. A song does not
@@ -67,9 +82,10 @@ rests until someone says its name, and nothing before that reaches the model.
   longer read. A request wakes both, and waits up to a second for the first picture. A remote agent
   always gets the picture, since it could not tell a rest from a bad connection.
 
-- **Kind words** such as "thanks", "cool" and "love you" are recognised by `dex_core::attention` too.
-  They only show in Dex's face, interrupt nothing and reach no model. In the eight seconds after a task
-  they need no name. If Dex has just asked something, "great" is an answer and goes to the model.
+- **Small talk** such as "hello", "thanks", "love you", "haha" and "good night" is recognised by
+  `dex_core::attention` too. It only shows in Dex's face, interrupts nothing and reaches no model. In
+  the eight seconds after a task it needs no name. If Dex has just asked something, "great" is an
+  answer and goes to the model.
 
 An approval is never given by voice: anyone, or a loudspeaker, could say yes.
 
@@ -111,6 +127,10 @@ Most of the time between a request and the first click is the model's. What Dex 
 - **Waiting for the screen, not the clock.** After an action the agent looks as soon as the screen
   has reacted and been calm for 180 ms, and goes on after 0.7 s if nothing happened.
 - **Open connections** are kept between turns.
+- **No waiting for the end of a pause** if the request is clear (see Attention). With `whisper.cpp` and
+  its small model on an M1, an instant command happens 0.2 to 0.4 s after the last word, and a model
+  is asked after 0.6 s. `cargo run --release -p dex-runtime --example hear` plays recordings to Dex's
+  ears and measures that.
 
 What a request costs in tokens is mostly what is sent again with each step, and the number of steps:
 
@@ -353,15 +373,43 @@ Deleted rows are overwritten in the file. If the database can't be opened, Dex w
 
 `dex_core::settings::Appearance` holds how Dex looks. Saving a new look sends it over the bus, and
 a running session goes on. `ui/src/lib/look.ts` turns it into CSS variables, for the notch, the
-composer and the preview in Settings, which is the real notch with made-up content.
+box and the preview in Settings, which is the real notch with made-up content.
 
-**The eyes** show a mood (`ui/src/overlay/mood.ts`). It follows from the agent's state and from
-what just happened: waking up, working, pointing, asking, happy, startled, worried, and drowsy or
-asleep when nothing goes on. Without moods, only the four states of the agent are left.
+**The notch** hangs from the edge of the screen and has three forms (`ui/src/overlay/Notch.tsx`). At
+rest it is as high as the menu bar and shows only the eyes. For a moment that is all about them, such
+as being called, it is larger. With something to say it opens: the eyes on the left, and next to them
+in words what Dex is doing. It has light only while Dex does something.
+
+**The face** shows a mood (`ui/src/overlay/mood.ts`). It follows from the agent's state, from what
+just happened, from what somebody said to Dex, and from the pointer, which it likes to be stroked with.
+When nothing goes on it winks and hums now and then, and falls asleep. Without moods, only the four
+states of the agent are left.
+
+- `faces.ts` is the table of what each mood looks like, and `glyphs.tsx` has the drawings. Eyes that
+  become something else do so behind closed lids.
+- `face.css` is how each mood moves. The face is on the screen all day, so the browser moves it on its
+  own, with transforms and opacity, and without a script for every frame.
+- `npm run dev` shows all of them side by side on `preview.html#faces`.
 
 **The glass** is a `NSVisualEffectView` behind the page (`src-tauri/src/glass.rs`), because a web
 view can't blur other apps' windows. The page tells it in every frame of an animation where the
 notch is, and nothing once the notch has settled. Other systems get a darker tint instead.
+
+## The box
+
+⌥D, or a click on the notch, opens a field that grows out of the notch (`ui/src/composer`). While
+somebody types, it suggests in this order:
+
+- **An answer.** `answers/` works out sums, percentages, units, dates, times elsewhere, colours, dice,
+  passwords and codes, in the page itself. Nothing of that leaves the Mac, costs a token or gets into
+  the history. A text that could be a request, such as "open 2 tabs", gets no answer. Currencies
+  aren't converted, because rates would have to come from somewhere.
+- **Applications** whose names the text begins. The page may only look for them (`find_apps`). Picking
+  one sends "open Safari" as a request like any other, so it passes the same rules.
+- **Dex**, with the text as a request. ⌘↵ picks that at once.
+
+`useBox.ts` knows what each key does and `Box.tsx` how it looks. Neither knows where it is: the window
+of the app and the landing page each bring a `Host` that finds, copies and asks.
 
 ## Windows and the Dock
 
@@ -372,6 +420,33 @@ session Dex also becomes one whenever settings is not the window in use: its que
 seen. macOS remembers for each window what Dex was when the window was made, so the overlay is made
 before Dex gets its icon in the Dock.
 
+The window of the box is made at the start as well, and only hidden, so that it opens at once. It lies
+on the upper edge of the display, above the menu bar and the notch.
+
+A third, invisible window lies on the notch (`src-tauri/src/handle.rs`), because the overlay lets
+every click through. It is there only while the notch rests, so none of Dex's own clicks can land on
+it, and only in the middle: on the sides, clicks belong to the menus and icons of the system. It never
+gets larger than a notch, whatever a page says. A click on it opens the box, and that
+is all it can do. It doesn't make Dex the active application.
+
+While Dex has nothing to do, the same file tells the overlay where the pointer is, up to 17 times a
+second, so that the eyes can follow it. Nobody else learns of it, and it stops with a plain face.
+
+## The landing page
+
+`site` shows what the app does with the app's own parts. The notch, the box, the marks around the
+pointer and the answers come from `ui/src`, so the page can't get out of step with them. They share
+`ui/src/style.css`. What only the settings window needs is in `ui/src/settings/settings.css`.
+
+- **The screen under the headline** plays four scenes (`site/src/stage/scenes.ts`). A scene is a list of
+  beats: the same events that the bus sends in the app, and changes to a few plain windows. A test
+  plays each of them to the end, and checks that Dex asks there whenever the app would.
+- **The picture in the hero** is drawn dot by dot with WebGL (`site/src/hero`). Its land and its clouds are
+  pictures from `site/art`, and its sky, water and colours are worked out while the page is open. It
+  rests out of sight, stands still for whoever prefers less motion, and is a plain picture where
+  there is no WebGL.
+- **Light and dark** are up to the visitor (`site/src/theme.ts`). The page starts light.
+
 ## Decisions
 
 - **Black by default.** It matches the camera housing, is readable on anything, and needs no
@@ -380,5 +455,6 @@ before Dex gets its icon in the Dock.
   and problems show even without captions.
 - **The notch is a full-screen transparent window** that lets every click through, because it
   also draws highlights anywhere on the screen.
-- **Approval is a shortcut, not a button.** The overlay never takes clicks, and ⌥Y and ⌥N are
+- **Approval is a shortcut, not a button.** Nothing on the screen can be clicked to allow
+  something, by a person or by Dex: the overlay takes no clicks, and ⌥Y and ⌥N are
   registered only while a question is open.

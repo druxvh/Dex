@@ -26,6 +26,12 @@ pub struct WebAddress(Url);
 pub struct NotAWebsite;
 
 impl WebAddress {
+    /// Returns whether it asks the website for something, such as the results of a search.
+    #[must_use]
+    pub fn has_query(&self) -> bool {
+        self.0.query().is_some()
+    }
+
     /// Reads an address. Without a scheme it gets `https`.
     ///
     /// # Errors

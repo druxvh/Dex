@@ -3,12 +3,19 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { Event } from "../bindings/Event";
 import type { KeySlot } from "../bindings/KeySlot";
 import type { ModelChoice } from "../bindings/ModelChoice";
+import type { Point } from "../bindings/Point";
 import type { Rect } from "../bindings/Rect";
 import type { Settings } from "../bindings/Settings";
 import type { Look } from "./look";
 
 /** What the overlay needs for its first frame. */
 export type OverlayStart = { active: boolean; inset: number; look: Look };
+
+/** What the box needs each time it opens. `active` says whether the notch is there. */
+export type ComposerStart = { active: boolean; inset: number; look: Look };
+
+/** An application on this computer, with its icon as a `data:` address. */
+export type App = { name: string; icon: string | null };
 
 /** Everything the settings window shows. */
 export type SettingsView = {
@@ -54,11 +61,17 @@ export type Ways = { google: boolean; github: boolean; apple: boolean; email: bo
 /** Calls into the Rust side. Every function rejects with a message meant for the user. */
 export const ipc = {
   overlayReady: () => invoke<OverlayStart>("overlay_ready"),
-  notchBounds: (area: Rect | null) => invoke<void>("notch_bounds", { area }),
-  loadAppearance: () => invoke<Look>("load_appearance"),
+  /**
+   * `area` is what the notch and its light cover, `rest` where it can be clicked, and `watches`
+   * whether it wants to know where the pointer is.
+   */
+  notchBounds: (area: Rect | null, rest: Rect | null, watches: boolean) =>
+    invoke<void>("notch_bounds", { area, rest, watches }),
   setGlass: (pane: Pane | null) => invoke<void>("set_glass", { pane }),
   sendText: (text: string) => invoke<void>("send_text", { text }),
   closeComposer: () => invoke<void>("close_composer"),
+  composerReady: () => invoke<ComposerStart>("composer_ready"),
+  findApps: (text: string) => invoke<App[]>("find_apps", { text }),
   loadSettings: () => invoke<SettingsView>("load_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   /** Whether a key is stored. The key itself is never sent here. */
@@ -81,6 +94,21 @@ export const ipc = {
 /** Subscribes to what Dex tells this window. Returns the function that unsubscribes. */
 export function onEvent(handle: (event: Event) => void): () => void {
   const listening = getCurrentWebviewWindow().listen<Event>("dex", ({ payload }) =>
+    handle(payload),
+  );
+  return () => {
+    void listening.then((stop) => stop());
+  };
+}
+
+/** Tells when the pointer comes to the notch or leaves it. Returns the function that unsubscribes. */
+export const onHover = (handle: (isNear: boolean) => void) => listen("hover", handle);
+
+/** Tells where the pointer is, as a fraction of the screen, while Dex has time to watch it. */
+export const onPointer = (handle: (at: Point) => void) => listen("pointer", handle);
+
+function listen<Payload>(channel: string, handle: (payload: Payload) => void): () => void {
+  const listening = getCurrentWebviewWindow().listen<Payload>(channel, ({ payload }) =>
     handle(payload),
   );
   return () => {

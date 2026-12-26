@@ -5,13 +5,16 @@
 mod account;
 mod commands;
 mod glass;
+mod handle;
 mod history;
 mod speed;
 mod store;
+mod suggest;
 mod windows;
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dex_core::action::ActionId;
@@ -31,6 +34,7 @@ use crate::account::Account;
 use crate::commands::Permission;
 use crate::history::{History, Recorder};
 use crate::store::Store;
+use crate::suggest::Suggestions;
 
 /// Event name on which windows receive everything from the bus.
 const CHANNEL: &str = "dex";
@@ -59,6 +63,10 @@ struct Dex {
     renewed: Mutex<HashSet<Permission>>,
     /// Process the user was working in when the composer opened.
     previous_app: Mutex<Option<i32>>,
+    /// The composer was told to fold up and has not done so yet.
+    folding: AtomicBool,
+    /// Finds applications while somebody types.
+    suggestions: Arc<Mutex<Suggestions>>,
 }
 
 fn main() {
@@ -69,7 +77,8 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::overlay_ready,
-            commands::load_appearance,
+            commands::composer_ready,
+            commands::find_apps,
             commands::set_glass,
             commands::notch_bounds,
             commands::send_text,
@@ -119,6 +128,8 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
         appearance: Mutex::new(settings.appearance),
         renewed: Mutex::default(),
         previous_app: Mutex::default(),
+        folding: AtomicBool::default(),
+        suggestions: Arc::default(),
     });
 
     let app = app.handle();
@@ -127,6 +138,7 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
     spawn(await_control(app.clone()));
     spawn(account::renew(app.clone()));
     windows::create_overlay(app)?;
+    windows::create_composer(app)?;
     let toggle_item = create_tray(app)?;
     spawn(follow_session(app.clone(), toggle_item));
 

@@ -33,7 +33,7 @@ The app is then in `target/release/bundle/macos`.
 
 | Shortcut                      |                                      |
 | ----------------------------- | ------------------------------------ |
-| <kbd>⌥D</kbd>                 | Ask Dex something                    |
+| <kbd>⌥D</kbd>                 | Open the box, like a click on Dex    |
 | <kbd>⌥⇧D</kbd>                | Start or stop a session              |
 | <kbd>Esc</kbd> <kbd>Esc</kbd> | Stop Dex at once                     |
 | <kbd>⌥Y</kbd> / <kbd>⌥N</kbd> | Allow or refuse, while Dex is asking |
@@ -44,10 +44,31 @@ The app is then in `target/release/bundle/macos`.
 other people until then. When it asks you something, you can answer without the name. Ask for
 several things in a row, and it does one after the other. "Dex, stop" stops it.
 
-It perks up when you call it. Say "thanks", "cool" or "love you" and see what happens. That costs no
-tokens.
+Take your time. Simple things happen a third of a second after your last word, and if you stop to think
+in the middle of a sentence, you can just go on.
+
+Talk to it like you would to a pet: "hello", "thanks", "you're so cute", "haha", "boo", "let's dance",
+"good night". It follows your pointer with its eyes, and it likes to be stroked. None of that costs a
+token.
 
 If you'd rather have it react to every word, choose **Always** in **Settings → Voice**.
+
+### Or type
+
+<kbd>⌥D</kbd> opens a box out of the notch. Ask for something, or type the first letters of an app and
+press <kbd>↵</kbd>. Much of what you type is worked out while you type, on your Mac and without tokens:
+
+| Type                                 | And get                                 |
+| ------------------------------------ | --------------------------------------- |
+| `15% of 240`, `₹1,200 + 18%`         | the sum                                 |
+| `10 km in miles`, `5'11 in cm`       | lengths, weights, data and much more    |
+| `3pm London in Tokyo`                | times elsewhere                         |
+| `45 days from today`                 | dates                                   |
+| `#ff7d9c`                            | a colour, in every notation             |
+| `password 24`, `uuid`, `roll a dice` | something that nobody could have picked |
+
+<kbd>↵</kbd> copies the answer, <kbd>⌘K</kbd> shows what else can be done with it, and
+<kbd>⌘↵</kbd> asks Dex whatever you typed.
 
 ### Simple things happen at once
 
@@ -113,9 +134,12 @@ Then choose **LiveKit room** in Settings.
 
 ## The landing page
 
-`site` has it, with the real notch and photos of the app's own window. `npm run site` shows it on
-http://localhost:1430, and `npm run site:build` puts it into `site/dist`, ready for any web host.
-Once there is a signed disk image, put its address into `DOWNLOAD` in `site/src/Page.tsx`.
+`site` has it, with the real notch, the real box and photos of the app's own window. `npm run site`
+shows it on http://localhost:1430, and `npm run site:build` puts it into `site/dist`, ready for any
+web host. Once there is a signed disk image, put its address into `DOWNLOAD` in `site/src/links.tsx`.
+
+The valley is no photo: `site/art/valley.glsl` draws it, by day and by night. `site/art/render.html`
+says how to draw the pictures again after a change.
 
 ## Develop
 

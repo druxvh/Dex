@@ -20,5 +20,10 @@ export default defineConfig({
       input: ["overlay", "composer", "settings"].map((page) => resolve(root, `${page}.html`)),
     },
   },
-  test: { environment: "jsdom", restoreMocks: true },
+  test: {
+    environment: "jsdom",
+    restoreMocks: true,
+    dir: import.meta.dirname,
+    include: ["{ui,site}/src/**/*.test.{ts,tsx}"],
+  },
 });

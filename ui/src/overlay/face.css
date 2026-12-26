@@ -1,0 +1,649 @@
+/*
+ * Dex's face. Everything in it is placed around the middle of `.eyes`, in points (`--u`) at medium
+ * size. Only transforms and opacity move, so that the browser needs no script for it.
+ */
+.eyes {
+  --u: calc(1px * var(--size) * var(--zoom, 1));
+  --gaze-x: 0;
+  --gaze-y: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(26 * var(--u));
+  height: calc(20 * var(--u));
+  color: #fff;
+}
+
+.eye-body {
+  position: relative;
+  display: flex;
+  flex: none;
+}
+
+/* What is nearer moves further, so it looks as if the head turns. */
+.eye-gaze,
+.cheek,
+.mouth {
+  --near: 1;
+  transform: translate(
+    calc(var(--gaze-x) * var(--near) * var(--u)),
+    calc((var(--drop, 0) + var(--gaze-y) * var(--near)) * var(--u))
+  );
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.eye-gaze {
+  position: relative;
+  display: flex;
+  gap: calc(3 * var(--u));
+}
+
+.eye {
+  position: relative;
+  display: block;
+  width: calc(15 * var(--u));
+  height: calc(15 * var(--u));
+  transition: transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.eye-lid {
+  position: absolute;
+  inset: 0;
+}
+
+.eye-open {
+  --w: 8;
+  --h: 13;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(var(--w) * var(--u));
+  height: calc(var(--h) * var(--u));
+  margin: calc(var(--h) / -2 * var(--u)) 0 0 calc(var(--w) / -2 * var(--u));
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fff 45%, color-mix(in srgb, var(--accent) 30%, #fff));
+}
+
+.eye-open[data-shape="round"] {
+  --w: 11;
+  --h: 11;
+}
+
+.eye-open[data-shape="block"] {
+  --w: 10;
+  --h: 12;
+  border-radius: calc(3.2 * var(--u));
+}
+
+/* Drawings are 20 points wide, and an eye is 15. */
+.eye-drawing {
+  position: absolute;
+  inset: calc(-2.5 * var(--u));
+  width: calc(20 * var(--u));
+  height: calc(20 * var(--u));
+  overflow: visible;
+}
+
+.eye[data-side="right"] .eye-drawing[data-glyph="squint"] {
+  transform: scaleX(-1);
+}
+
+.eye-drawing[data-glyph="spiral"] {
+  animation: face-turn 1.1s linear infinite;
+}
+
+.eye-iris {
+  fill: var(--accent);
+  opacity: 0.75;
+}
+
+.eye-glow {
+  position: absolute;
+  inset: calc(-5 * var(--u));
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--accent) 38%, transparent),
+    transparent
+  );
+  transition: opacity 0.4s;
+}
+
+.eye-shades {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(42 * var(--u));
+  height: calc(16 * var(--u));
+  margin: calc(-8 * var(--u)) 0 0 calc(-21 * var(--u));
+  overflow: visible;
+  animation: face-put-on 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.eye-glint {
+  fill: #fff;
+  opacity: 0.6;
+  animation: face-shine 1.1s 0.55s cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+
+.eye-drip {
+  position: absolute;
+  top: calc(1 * var(--u));
+  right: calc(-5 * var(--u));
+  width: calc(4 * var(--u));
+  height: calc(4 * var(--u));
+  border-radius: 0 50% 50% 50%;
+  background: linear-gradient(225deg, #d9f3ff, #7fd0ff);
+  animation: face-drip 1.9s 0.3s ease-in infinite both;
+}
+
+.eye-drip[data-kind="tear"] {
+  top: calc(12 * var(--u));
+  right: calc(3 * var(--u));
+}
+
+.cheek {
+  --near: 0.8;
+  position: absolute;
+  top: calc(50% + 2.6 * var(--u));
+  width: calc(8 * var(--u));
+  height: calc(5 * var(--u));
+  border-radius: 50%;
+  background: radial-gradient(closest-side, #ff7793 50%, rgb(255 119 147 / 0));
+  animation: face-blush 0.5s ease-out backwards;
+}
+
+.cheek[data-side="left"] {
+  left: calc(-3.5 * var(--u));
+}
+
+.cheek[data-side="right"] {
+  right: calc(-3.5 * var(--u));
+}
+
+.mouth {
+  --near: 0.65;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+}
+
+.mouth-lips {
+  position: absolute;
+  display: block;
+  width: calc(12 * var(--u));
+  height: calc(12 * var(--u));
+  margin: calc(-6 * var(--u));
+  animation: face-appear 0.32s 0.04s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+}
+
+.mouth-lips[data-glyph="talk"] {
+  transition: transform 0.11s ease-in-out;
+}
+
+.mouth-lips[data-glyph="yawn"] {
+  animation: face-yawn 1.5s ease-in-out both;
+}
+
+.mouth-drawing {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* How the whole face moves. Each movement begins and ends at rest, so another can cut in. */
+.eyes[data-mood="listening"] .eye-body {
+  animation: face-lean 2s ease-in-out infinite;
+}
+
+.eyes[data-mood="thinking"] .eye-body {
+  animation: face-sway 3.4s ease-in-out infinite;
+}
+
+.eyes[data-mood="humming"] .eye-body {
+  animation: face-sway 1.4s ease-in-out 2;
+}
+
+.eyes[data-mood="asleep"] .eye-body {
+  animation: face-breathe 4.4s ease-in-out infinite;
+}
+
+.eyes[data-mood="drowsy"] .eye-body {
+  animation: face-nod 5s ease-in-out infinite;
+}
+
+.eyes:is([data-mood="asking"], [data-mood="curious"], [data-mood="winking"]) .eye-body {
+  animation: face-tilt 2.6s ease-in-out;
+}
+
+.eyes:is([data-mood="worried"], [data-mood="spooked"]) .eye-body {
+  animation: face-shiver 0.5s ease-in-out;
+}
+
+.eyes[data-mood="waking"] .eye-body {
+  animation: face-stretch 1.2s ease-in-out;
+}
+
+.eyes:is([data-mood="happy"], [data-mood="greeted"]) .eye-body {
+  animation: face-hop 0.9s ease-in-out;
+}
+
+.eyes[data-mood="cheered"] .eye-body {
+  animation: face-hop 0.8s ease-in-out 3;
+}
+
+.eyes:is([data-mood="startled"], [data-mood="called"]) .eye-body {
+  animation: face-jump 0.5s ease-out;
+}
+
+.eyes[data-mood="thanked"] .eye-body {
+  animation: face-bow 1.3s ease-in-out;
+}
+
+.eyes[data-mood="praised"] .eye-body {
+  animation: face-cool 2.4s ease-in-out;
+}
+
+.eyes[data-mood="loved"] .eye-body {
+  animation: face-beat 0.85s ease-in-out 3;
+}
+
+.eyes[data-mood="flattered"] .eye-body {
+  animation: face-shy 2.6s ease-in-out;
+}
+
+.eyes[data-mood="petted"] .eye-body {
+  animation: face-cuddle 1.1s ease-in-out infinite;
+}
+
+.eyes[data-mood="amused"] .eye-body {
+  animation: face-giggle 0.24s ease-in-out 8;
+}
+
+.eyes[data-mood="scolded"] .eye-body {
+  animation: face-shrink 3s ease-in-out;
+}
+
+.eyes[data-mood="dismissed"] .eye-body {
+  animation: face-doze 2.8s ease-in-out both;
+}
+
+.eyes[data-mood="danced"] .eye-body {
+  animation: face-dance 1s ease-in-out infinite;
+}
+
+.eyes[data-mood="dizzy"] .eye-body {
+  animation: face-reel 1.3s ease-in-out 2;
+}
+
+/*
+ * What a mood sets free. It leaves the lower edge of the notch, and moves over whatever is there.
+ * One element goes sideways and the other down, which together makes a curve.
+ */
+.sparks {
+  --seconds: 1.7s;
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.35));
+}
+
+.spark {
+  position: absolute;
+  animation: spark-aside var(--seconds) var(--delay) cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.spark svg {
+  position: absolute;
+  width: calc(var(--s) * 1px * var(--size));
+  height: calc(var(--s) * 1px * var(--size));
+  margin: calc(var(--s) / -2 * 1px * var(--size));
+  overflow: visible;
+  fill: currentColor;
+  animation: spark-down var(--seconds) var(--delay) cubic-bezier(0.3, 0.7, 0.4, 1) both;
+}
+
+/* Paper falls faster and faster. */
+.sparks[data-mood="cheered"] svg {
+  animation-name: spark-fall;
+  animation-timing-function: cubic-bezier(0.45, 0.1, 0.8, 0.8);
+}
+
+.sparks:is([data-mood="asleep"], [data-mood="dismissed"]) {
+  --seconds: 3s;
+}
+
+.sparks[data-mood="spooked"] {
+  --seconds: 0.6s;
+}
+
+.notch-called {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  border-radius: inherit;
+  animation: pulse-out 0.65s ease-out both;
+}
+
+@keyframes spark-aside {
+  from {
+    transform: translateX(calc(var(--x) * 0.3px * var(--size)));
+  }
+  to {
+    transform: translateX(calc(var(--x) * 1px * var(--size)));
+  }
+}
+
+@keyframes spark-down {
+  0% {
+    opacity: 0;
+    transform: translateY(calc(-6px * var(--size))) scale(0.2);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(calc(var(--y) * 0.45px * var(--size))) rotate(calc(var(--turn) * 0.3))
+      scale(1.1);
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(calc(var(--y) * 1px * var(--size))) rotate(var(--turn)) scale(0.75);
+  }
+}
+
+@keyframes spark-fall {
+  0% {
+    opacity: 0;
+    transform: translateY(calc(-8px * var(--size))) scale(0.4);
+  }
+  12% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(calc(var(--y) * 1px * var(--size))) rotate(var(--turn)) rotateY(540deg);
+  }
+}
+
+@keyframes face-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes face-put-on {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-16 * var(--u))) rotate(-6deg);
+  }
+}
+
+@keyframes face-shine {
+  from {
+    transform: translateX(-17px);
+  }
+}
+
+@keyframes face-drip {
+  0% {
+    opacity: 0;
+    transform: rotate(45deg) scale(0.3);
+  }
+  30% {
+    opacity: 1;
+    transform: rotate(45deg) scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translateY(calc(7 * var(--u))) rotate(45deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(calc(11 * var(--u))) rotate(45deg) scale(0.8);
+  }
+}
+
+@keyframes face-blush {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes face-appear {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}
+
+@keyframes face-yawn {
+  0% {
+    transform: scale(0.3, 0.2);
+  }
+  35%,
+  65% {
+    transform: scale(1.15);
+  }
+  100% {
+    transform: scale(0.5, 0.35);
+  }
+}
+
+@keyframes face-lean {
+  50% {
+    transform: translateY(calc(0.6 * var(--u))) scale(1.05);
+  }
+}
+
+@keyframes face-sway {
+  25% {
+    transform: rotate(4deg);
+  }
+  75% {
+    transform: rotate(-4deg);
+  }
+}
+
+@keyframes face-breathe {
+  50% {
+    transform: translateY(calc(1.4 * var(--u))) scale(0.97);
+  }
+}
+
+/* Nods off, and catches itself. */
+@keyframes face-nod {
+  0%,
+  30% {
+    transform: none;
+  }
+  78% {
+    transform: translateY(calc(2.4 * var(--u))) rotate(5deg);
+  }
+  84% {
+    transform: translateY(calc(-1 * var(--u))) rotate(-2deg);
+  }
+}
+
+@keyframes face-tilt {
+  14%,
+  80% {
+    transform: rotate(8deg);
+  }
+}
+
+@keyframes face-shiver {
+  20%,
+  60% {
+    transform: translateX(calc(-1.6 * var(--u)));
+  }
+  40%,
+  80% {
+    transform: translateX(calc(1.6 * var(--u)));
+  }
+}
+
+@keyframes face-stretch {
+  0% {
+    transform: translateY(calc(3 * var(--u))) scale(1.06, 0.9);
+  }
+  45% {
+    transform: translateY(calc(-2 * var(--u))) rotate(-5deg) scale(0.96, 1.08);
+  }
+  70% {
+    transform: rotate(4deg);
+  }
+}
+
+@keyframes face-hop {
+  12%,
+  56% {
+    transform: translateY(calc(0.8 * var(--u))) scale(1.07, 0.93);
+  }
+  30% {
+    transform: translateY(calc(-4 * var(--u))) rotate(-5deg) scale(0.97, 1.04);
+  }
+  74% {
+    transform: translateY(calc(-2.4 * var(--u))) rotate(5deg);
+  }
+}
+
+/* Crouches and jumps. */
+@keyframes face-jump {
+  20% {
+    transform: translateY(calc(1.6 * var(--u))) scale(1.1, 0.88);
+  }
+  50% {
+    transform: translateY(calc(-4 * var(--u))) scale(0.94, 1.1);
+  }
+  75% {
+    transform: translateY(calc(0.6 * var(--u))) scale(1.03, 0.97);
+  }
+}
+
+@keyframes face-bow {
+  25%,
+  55% {
+    transform: translateY(calc(4 * var(--u))) scale(1.03, 0.92);
+  }
+  80% {
+    transform: translateY(calc(-1.6 * var(--u)));
+  }
+}
+
+/* The slow nod of somebody who knows. */
+@keyframes face-cool {
+  20% {
+    transform: translateY(calc(-1.4 * var(--u))) rotate(-6deg);
+  }
+  40%,
+  75% {
+    transform: translateY(calc(0.8 * var(--u))) rotate(5deg);
+  }
+}
+
+@keyframes face-beat {
+  20%,
+  60% {
+    transform: scale(1.14);
+  }
+  40% {
+    transform: scale(1.02);
+  }
+}
+
+@keyframes face-shy {
+  20% {
+    transform: translate(calc(-2 * var(--u)), calc(2 * var(--u))) rotate(-5deg);
+  }
+  50% {
+    transform: translate(calc(2 * var(--u)), calc(2 * var(--u))) rotate(5deg);
+  }
+  80% {
+    transform: translate(calc(-1 * var(--u)), calc(1 * var(--u))) rotate(-3deg);
+  }
+}
+
+@keyframes face-cuddle {
+  25% {
+    transform: translateX(calc(1.6 * var(--u))) rotate(5deg);
+  }
+  75% {
+    transform: translateX(calc(-1.6 * var(--u))) rotate(-5deg);
+  }
+}
+
+@keyframes face-giggle {
+  50% {
+    transform: translateY(calc(-1.8 * var(--u))) scale(1.03, 0.97);
+  }
+}
+
+@keyframes face-shrink {
+  15%,
+  85% {
+    transform: translateY(calc(2.4 * var(--u))) scale(0.9);
+  }
+  40% {
+    transform: translate(calc(-0.8 * var(--u)), calc(2.4 * var(--u))) scale(0.9);
+  }
+  60% {
+    transform: translate(calc(0.8 * var(--u)), calc(2.4 * var(--u))) scale(0.9);
+  }
+}
+
+@keyframes face-doze {
+  40% {
+    transform: translateY(calc(-1.6 * var(--u))) scale(1.03, 1.06);
+  }
+  100% {
+    transform: translateY(calc(2.4 * var(--u))) scale(0.96);
+  }
+}
+
+@keyframes face-dance {
+  12.5% {
+    transform: translate(calc(-3 * var(--u)), calc(-2.6 * var(--u))) rotate(-9deg);
+  }
+  25% {
+    transform: translate(calc(-4 * var(--u)), 0) rotate(-5deg) scale(1.05, 0.94);
+  }
+  50% {
+    transform: translateY(calc(-1 * var(--u)));
+  }
+  62.5% {
+    transform: translate(calc(3 * var(--u)), calc(-2.6 * var(--u))) rotate(9deg);
+  }
+  75% {
+    transform: translate(calc(4 * var(--u)), 0) rotate(5deg) scale(1.05, 0.94);
+  }
+}
+
+@keyframes face-reel {
+  25% {
+    transform: translate(calc(2.4 * var(--u)), calc(-1.2 * var(--u))) rotate(7deg);
+  }
+  50% {
+    transform: translate(0, calc(1.6 * var(--u)));
+  }
+  75% {
+    transform: translate(calc(-2.4 * var(--u)), calc(-1.2 * var(--u))) rotate(-7deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eyes[data-mood] :is(.eye-body, .eye, .eye-gaze, .eye-glow, .eye-shades, .cheek, .mouth) {
+    animation: none;
+    transition: none;
+  }
+
+  .eyes[data-mood] :is(.eye-drawing, .eye-glint, .eye-drip, .mouth-lips) {
+    animation: none;
+  }
+}
