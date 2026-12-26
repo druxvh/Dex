@@ -25,7 +25,9 @@ export function Page() {
         <Facts />
         <Begin />
       </main>
-      <Foot />
+      <footer>
+        <Wordmark />
+      </footer>
       <Corner />
       <Perch other={kind} />
     </>
@@ -142,23 +144,5 @@ function Begin() {
         </nav>
       </Reveal>
     </section>
-  );
-}
-
-function Foot() {
-  return (
-    <footer>
-      <div className="foot-line">
-        <p>
-          The valley is no photo.{" "}
-          <a href={`${CODE}/blob/main/site/art/valley.glsl`}>A few hundred lines of code</a> draw
-          it.
-        </p>
-        <p>
-          <a href={CODE}>GitHub</a>
-        </p>
-      </div>
-      <Wordmark />
-    </footer>
   );
 }
