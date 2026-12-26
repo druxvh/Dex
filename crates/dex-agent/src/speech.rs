@@ -2,12 +2,12 @@
 //!
 //! OpenAI, Groq and local servers such as `whisper.cpp` and Kokoro all speak it.
 
+use dex_core::attention;
 use dex_core::media::{AudioChunk, MIC_SAMPLE_RATE};
 use dex_core::settings::is_local;
 use reqwest::multipart::{Form, Part};
 use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::listener::Hear;
 use crate::{ServiceError, check, http};
@@ -16,6 +16,71 @@ const SERVICE: &str = "The speech server";
 
 /// Sample rate of the protocol's raw PCM format.
 pub const SPEECH_SAMPLE_RATE: u32 = 24_000;
+
+/// From here on a server is sure of a word.
+///
+/// Whisper gave Dex's name 0.81 or more wherever somebody said it, with noise, music and echo
+/// around it, and 0.44 or less where it only made it up.
+const SURE: f64 = 0.7;
+
+/// What somebody said.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Transcript {
+    /// All of it.
+    pub text: String,
+    /// How sure the server is of each word, from 0 to 1. Empty if it does not tell.
+    words: Vec<(String, f64)>,
+}
+
+impl Transcript {
+    /// Reads an answer. Only the text is in every one.
+    fn read(answer: &Value) -> Option<Self> {
+        // Some servers put long speech on several lines.
+        let text = answer["text"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ");
+        let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        let mut words: Vec<(String, f64)> = Vec::new();
+        for piece in list(&answer["segments"]).iter().flat_map(|segment| list(&segment["words"])) {
+            let (Some(text), Some(sure)) = (piece["word"].as_str(), piece["probability"].as_f64())
+            else {
+                continue;
+            };
+            if !text.contains(char::is_alphanumeric) {
+                continue;
+            }
+            // A long word comes in pieces, and only the first begins with a space.
+            match words.last_mut() {
+                Some((word, least)) if !text.starts_with(' ') => {
+                    word.push_str(text);
+                    *least = least.min(sure);
+                }
+                _ => words.push((text.trim().to_owned(), sure)),
+            }
+        }
+        Some(Self { text, words })
+    }
+
+    /// Returns whether Dex's name was said beyond doubt, and `with_rest` also what follows it.
+    pub(crate) fn is_sure(&self, with_rest: bool) -> bool {
+        let Some(name) = self.words.iter().position(|(word, _)| attention::is_name(word)) else {
+            return false;
+        };
+        let count = if with_rest { usize::MAX } else { 1 };
+        self.words.iter().skip(name).take(count).all(|(_, sure)| *sure >= SURE)
+    }
+
+    /// A transcript in which the server is as sure as this of every word.
+    #[cfg(test)]
+    pub(crate) fn with(text: &str, sure: f64) -> Self {
+        let words = text.split_whitespace().map(|word| (word.to_owned(), sure)).collect();
+        Self { text: text.to_owned(), words }
+    }
+}
+
+impl From<&str> for Transcript {
+    fn from(text: &str) -> Self {
+        Self { text: text.to_owned(), words: Vec::new() }
+    }
+}
 
 /// Turns recordings into text.
 #[derive(Debug, Clone)]
@@ -52,33 +117,34 @@ impl Ears {
     pub async fn transcribe(
         &self,
         samples: &[i16],
-        hint: Option<&'static str>,
-    ) -> Result<String, ServiceError> {
-        #[derive(Deserialize)]
-        struct Transcript {
-            text: String,
-        }
+        hint: Option<&str>,
+    ) -> Result<Transcript, ServiceError> {
         let mut form = Form::new()
             .text("model", self.model.clone())
             .part("file", Part::bytes(wav(samples)).file_name("speech.wav"));
         if let Some(hint) = hint {
-            form = form.text("prompt", hint);
+            form = form.text("prompt", hint.to_owned());
         }
         if self.is_local {
             // `whisper.cpp` works through half a minute of silence otherwise, and starts over if
-            // it is not sure of itself. Other servers ignore what they do not know, but only
-            // those on this computer were tried.
+            // it is not sure of itself. It says how sure it is, and need not work out the language
+            // for that. Other servers ignore what they do not know, but only those on this
+            // computer were tried.
             form = form
                 .text("audio_ctx", audio_context(samples.len()).to_string())
-                .text("temperature_inc", "0");
+                .text("temperature_inc", "0")
+                .text("response_format", "verbose_json")
+                .text("no_language_probabilities", "true");
         }
         let request =
             self.http.post(format!("{}/audio/transcriptions", self.base_url)).multipart(form);
         let response = check(SERVICE, authorize(request, self.key.as_ref()).send().await).await?;
-        let transcript: Transcript =
+        let answer: Value =
             response.json().await.map_err(|error| ServiceError::unreachable(SERVICE, &error))?;
-        // Some servers put long speech on several lines.
-        Ok(transcript.text.split_whitespace().collect::<Vec<_>>().join(" "))
+        Transcript::read(&answer).ok_or_else(|| ServiceError::Rejected {
+            service: SERVICE,
+            detail: "its answer has no text".to_owned(),
+        })
     }
 }
 
@@ -90,8 +156,8 @@ impl Hear for Ears {
     fn transcribe(
         &self,
         samples: &[i16],
-        hint: Option<&'static str>,
-    ) -> impl Future<Output = Result<String, ServiceError>> + Send {
+        hint: Option<&str>,
+    ) -> impl Future<Output = Result<Transcript, ServiceError>> + Send {
         Self::transcribe(self, samples, hint)
     }
 }
@@ -204,7 +270,7 @@ mod tests {
             .await;
         let mut ears = Ears::new(&server.uri(), "small", None);
         let silence = vec![0; 16_000];
-        assert_eq!(ears.transcribe(&silence, Some("Hey Dex.")).await.unwrap(), "Hey Dex.");
+        assert_eq!(ears.transcribe(&silence, Some("Hey Dex.")).await.unwrap().text, "Hey Dex.");
         ears.is_local = false;
         ears.transcribe(&silence, None).await.unwrap();
 
@@ -212,11 +278,46 @@ mod tests {
         let has = |index: usize, name: &str| {
             String::from_utf8_lossy(&requests[index].body).contains(&format!("name=\"{name}\""))
         };
-        assert!(has(0, "prompt") && has(0, "audio_ctx") && has(0, "temperature_inc"));
-        assert!(!has(1, "prompt") && !has(1, "audio_ctx") && !has(1, "temperature_inc"));
+        assert!(has(0, "prompt"));
+        assert!(!has(1, "prompt"));
+        for name in ["audio_ctx", "temperature_inc", "response_format", "no_language_probabilities"]
+        {
+            assert!(has(0, name) && !has(1, name), "{name}");
+        }
         assert_eq!(audio_context(0), 256);
         assert_eq!(audio_context(16_000 * 10), 628);
         assert_eq!(audio_context(16_000 * 60), 1_500);
+    }
+
+    #[test]
+    fn a_name_that_was_made_up_is_told_from_one_that_was_said() {
+        let read = |pieces: &[(&str, f64)]| {
+            let word = |(word, sure): &(&str, f64)| json!({ "word": word, "probability": sure });
+            let words: Vec<_> = pieces.iter().map(word).collect();
+            Transcript::read(&json!({ "text": "", "segments": [{ "words": words }] })).unwrap()
+        };
+        let said = read(&[(" Hey", 0.9), (" De", 0.95), ("x", 1.0), (",", 0.3), (" open", 0.4)]);
+        assert!(said.is_sure(false) && !said.is_sure(true));
+        assert!(read(&[(" Dex", 0.9), (",", 0.2), (" mute", 0.8), (".", 0.1)]).is_sure(true));
+        assert!(!read(&[(" De", 0.44), ("x", 0.9), (" mute", 0.9)]).is_sure(false));
+        assert!(!read(&[(" in", 0.9), ("-", 0.9), ("dex", 0.9)]).is_sure(false), "another word");
+        assert!(!read(&[(" De", 0.9), ("x", 0.9), ("ter", 0.9)]).is_sure(false), "another name");
+    }
+
+    #[test]
+    fn a_server_that_only_sends_the_text_is_never_sure() {
+        for answer in [
+            json!({ "text": " Hey\n Dex. " }),
+            json!({ "text": "Hey Dex.", "segments": null }),
+            json!({ "text": "Hey Dex.", "segments": [{ "words": null }, { "id": 1 }] }),
+            json!({ "text": "Hey Dex.", "segments": [{ "words": [{ "word": " Dex" }] }] }),
+        ] {
+            let transcript = Transcript::read(&answer).unwrap();
+            assert_eq!(transcript.text, "Hey Dex.", "{answer}");
+            assert!(!transcript.is_sure(false), "{answer}");
+        }
+        assert_eq!(Transcript::read(&json!({ "error": "no" })), None);
+        assert_eq!(Transcript::read(&json!([1])), None);
     }
 
     #[tokio::test]

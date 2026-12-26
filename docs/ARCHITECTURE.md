@@ -53,8 +53,22 @@ rests until someone says its name, and nothing before that reaches the model.
   again at once, so that what people say to each other does not become a task.
 - **The listener** (`dex-agent/src/listener.rs`) looks for the name while the user is still
   speaking. A speech server on the same computer is asked again and again, a paid one only once
-  per utterance. It gets a hint, because without one it hears "decks" or "dax". But a hint also
-  makes it hear the name in noise, so a second look without the hint has to agree.
+  per utterance. It gets a hint, because without one it hears "decks" for the name and "nodes" for
+  Notes. On this computer the hint has the applications that the user is likely to name. A server
+  elsewhere gets a fixed list, so that it does not learn what is installed.
+- **A hint also makes it hear the name in noise.** `whisper.cpp` says how sure it is of each word: 0.81 or
+  more wherever somebody said the name, in noise, music and echo, and 0.44 or less where it made it
+  up. From 0.7 on Dex believes it. Below that, and with servers that don't tell, a second look
+  without the hint has to agree.
+- **A pause and the end are two things.** The voice detector (`dex-perception/src/gate.rs`) reports a
+  pause after 130 ms and the end after 600. It also goes by how loud the user is, because its model
+  takes up to half a second to forget a voice. In the pause, the listener looks at everything that was
+  said. A stop, small talk, and an instant command that harms nobody are passed on right then: opening
+  something, sound and scrolling. All others wait for the end.
+- **Whoever thinks while speaking can go on.** After "open Notes" comes "and Calendar", and only that
+  is still to do. "Reply to Anna and" can't be over, so Dex waits two and a half seconds for the
+  rest. Anything else that follows within a second belongs to the request before it: the model gets
+  both halves as one, unless it has done something already. Later, only "and then" does.
 - **What the words mean** is decided by pure functions (`dex_core::attention`): whether Dex is
   addressed, and whether it is told to stop or given a task.
 - **While someone speaks to Dex, it holds still**, because it may be told to stop. A song does not
@@ -112,6 +126,10 @@ Most of the time between a request and the first click is the model's. What Dex 
 - **Waiting for the screen, not the clock.** After an action the agent looks as soon as the screen
   has reacted and been calm for 180 ms, and goes on after 0.7 s if nothing happened.
 - **Open connections** are kept between turns.
+- **No waiting for the end of a pause** if the request is clear (see Attention). With `whisper.cpp` and
+  its small model on an M1, an instant command happens 0.2 to 0.4 s after the last word, and a model
+  is asked after 0.6 s. `cargo run --release -p dex-runtime --example hear` plays recordings to Dex's
+  ears and measures that.
 
 What a request costs in tokens is mostly what is sent again with each step, and the number of steps:
 

@@ -26,7 +26,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, info};
 
 use crate::ServiceError;
-use crate::listener::{Listener, Noticed, SHORTEST};
+use crate::listener::{Addition, Listener, Noticed, SHORTEST};
 use crate::model::{Exchange, Model, Next, Observation, Report, ToolCall, ToolResult};
 use crate::speech::{Ears, Mouth};
 
@@ -76,8 +76,22 @@ pub struct Agent {
 /// What a turn is about.
 enum Request {
     /// Already in words.
-    Said(String),
+    Said(Task),
     Spoken(Vec<i16>),
+}
+
+/// Something to do.
+struct Task {
+    text: String,
+    generation: Generation,
+    /// How many of the actions that it consists of are done already, if it needs no model.
+    done: usize,
+}
+
+impl Task {
+    const fn new(text: String, generation: Generation) -> Self {
+        Self { text, generation, done: 0 }
+    }
 }
 
 /// The part of a turn that must survive if the turn is cancelled.
@@ -85,6 +99,8 @@ enum Request {
 struct Progress {
     user: String,
     said: String,
+    /// It has carried out something, or tried to.
+    acted: bool,
 }
 
 /// A turn that is running, and what must survive of it.
@@ -139,6 +155,7 @@ impl Agent {
                 } => match noticed {
                     Noticed::Speaking(text) => desk.send(AgentMessage::Hearing { text }).await,
                     Noticed::Asked(order, generation) => desk.obey(order, generation).await,
+                    Noticed::Added(addition) => desk.extend(addition).await,
                     Noticed::Nothing => {}
                     Noticed::Failed(error) => {
                         desk.send(AgentMessage::Problem { message: error.to_string() }).await;
@@ -182,7 +199,7 @@ struct Desk {
     recording: Option<(Generation, Vec<i16>)>,
     running: Option<Running>,
     /// Tasks for later, in the order they were asked for.
-    waiting: VecDeque<(String, Generation)>,
+    waiting: VecDeque<Task>,
     /// What is installed on the desktop.
     apps: Arc<[String]>,
     /// The user lets Dex run commands.
@@ -200,11 +217,18 @@ impl Desk {
                 _ => {}
             },
             Uplink::Message(ClientMessage::Context(now)) => {
-                self.context_tx.send_replace(now);
+                let before = self.context_tx.send_replace(now);
+                let running = &self.context_tx.borrow().running;
+                if let Some(listener) = listener.filter(|_| before.running != *running) {
+                    listener.know(running, &self.apps);
+                }
             }
             Uplink::Message(ClientMessage::Abilities { apps, commands }) => {
                 self.apps = apps.into();
                 self.commands = commands;
+                if let Some(listener) = listener {
+                    listener.know(&self.context_tx.borrow().running, &self.apps);
+                }
             }
             Uplink::Message(ClientMessage::ActionResult { id, status, output }) => {
                 // Full only if a turn stopped reading, and then nobody needs it.
@@ -235,6 +259,14 @@ impl Desk {
                     listener.begin(generation, attention);
                 }
             }
+            // Someone who is recorded as a whole ends it with a longer pause.
+            Uplink::Message(
+                message @ (ClientMessage::SpeechPaused | ClientMessage::SpeechResumed),
+            ) => match (listener.filter(|_| self.recording.is_none()), message) {
+                (Some(listener), ClientMessage::SpeechPaused) => listener.pause(),
+                (Some(listener), _) => listener.resume(),
+                (None, _) => {}
+            },
             Uplink::Message(ClientMessage::SpeechEnded) => {
                 match (self.recording.take(), listener) {
                     (Some((generation, samples)), _) if samples.len() >= SHORTEST => {
@@ -278,7 +310,7 @@ impl Desk {
     }
 
     async fn show_waiting(&mut self) {
-        let tasks = self.waiting.iter().map(|(task, _)| task.clone()).collect();
+        let tasks = self.waiting.iter().map(|task| task.text.clone()).collect();
         self.send(AgentMessage::Queue { tasks }).await;
     }
 
@@ -286,23 +318,16 @@ impl Desk {
     async fn obey(&mut self, order: Order, generation: Generation) {
         match order {
             // Nothing is there to be stopped, so only the rest matters.
-            Order::Task(task) | Order::Stop { then: Some(task) } if self.running.is_none() => {
-                self.start(Request::Said(task), generation).await;
+            Order::Stop { then: Some(task) } if self.running.is_none() => {
+                self.take_on(Task::new(task, generation)).await;
             }
+            Order::Task(task) => self.take_on(Task::new(task, generation)).await,
             // Whatever is going on goes on. No model has to hear of it.
             Order::Enjoy(feeling) => {
                 self.send(AgentMessage::Feeling { feeling }).await;
                 if self.running.is_none() {
                     self.show(AgentState::Idle).await;
                 }
-            }
-            Order::Task(_) if self.waiting.len() >= MAX_WAITING => {
-                let message = "Dex has enough to do for now. Ask again when it is done".into();
-                self.send(AgentMessage::Problem { message }).await;
-            }
-            Order::Task(task) => {
-                self.waiting.push_back((task, generation));
-                self.show_waiting().await;
             }
             Order::Stop { then } => {
                 self.drop_everything().await;
@@ -313,11 +338,52 @@ impl Desk {
         }
     }
 
+    /// Begins with a task, or puts it behind the others.
+    async fn take_on(&mut self, task: Task) {
+        if self.running.is_none() {
+            let generation = task.generation;
+            self.start(Request::Said(task), generation).await;
+        } else if self.waiting.len() >= MAX_WAITING {
+            let message = "Dex has enough to do for now. Ask again when it is done".into();
+            self.send(AgentMessage::Problem { message }).await;
+        } else {
+            self.waiting.push_back(task);
+            self.show_waiting().await;
+        }
+    }
+
+    /// Does all of a request whose second half came later. What is done of it stays done.
+    async fn extend(&mut self, addition: Addition) {
+        let Addition { before, rest, whole, generation } = addition;
+        if let Some(task) = self.waiting.iter_mut().find(|task| task.text == before) {
+            task.text = whole;
+            return self.show_waiting().await;
+        }
+        if self.running.as_ref().is_some_and(|running| running.has_only_heard(&before)) {
+            // The model hears the whole request instead, and never of the half one.
+            self.running = None;
+            return self.take_on(Task::new(whole, generation)).await;
+        }
+        if let Some(all) = instant::read(&whole, &self.apps) {
+            let before = instant::read(&before, &self.apps).unwrap_or_default();
+            let done = if all.starts_with(&before) { before.len() } else { 0 };
+            if done < all.len() {
+                self.take_on(Task { text: whole, generation, done }).await;
+            }
+        } else if let Some(order) = attention::order(&rest) {
+            self.obey(order, generation).await;
+        }
+    }
+
     async fn start(&mut self, request: Request, generation: Generation) {
         self.interrupt().await;
         // Ids stay unique even if the interrupted turn used some of its range.
         self.next_action += 1_000;
-        let progress = Arc::new(Mutex::new(Progress::default()));
+        let user = match &request {
+            Request::Said(task) => task.text.clone(),
+            Request::Spoken(_) => String::new(),
+        };
+        let progress = Arc::new(Mutex::new(Progress { user, ..Progress::default() }));
         let turn = Turn {
             agent: Arc::clone(&self.agent),
             history: self.history.clone(),
@@ -346,11 +412,11 @@ impl Desk {
         if let Some(Running { progress, .. }) = self.running.take() {
             remember(&mut self.history, &progress);
         }
-        let Some((task, generation)) = self.waiting.pop_front() else {
+        let Some(task) = self.waiting.pop_front() else {
             return self.show(AgentState::Idle).await;
         };
         self.show_waiting().await;
-        self.start(Request::Said(task), generation).await;
+        self.take_on(task).await;
     }
 
     /// Stops the running turn, keeping what was said so far.
@@ -371,9 +437,17 @@ impl Desk {
     }
 }
 
+impl Running {
+    /// Returns whether nothing has come of the request `text` yet that the user could notice.
+    fn has_only_heard(&self, text: &str) -> bool {
+        let progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        progress.user == text && progress.said.is_empty() && !progress.acted
+    }
+}
+
 fn remember(history: &mut Vec<Exchange>, progress: &Mutex<Progress>) {
     let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
-    let Progress { user, said } = std::mem::take(&mut *progress);
+    let Progress { user, said, .. } = std::mem::take(&mut *progress);
     if user.is_empty() {
         return;
     }
@@ -465,14 +539,14 @@ impl Turn {
     }
 
     async fn fulfil(&mut self, request: Request) -> Result<(), ServiceError> {
-        let user = match request {
-            Request::Said(text) => text,
+        let (user, done) = match request {
+            Request::Said(task) => (task.text, task.done),
             Request::Spoken(samples) => match &self.agent.ears {
                 Some(ears) => {
                     let from = Instant::now();
-                    let text = ears.transcribe(&samples, None).await?;
+                    let text = ears.transcribe(&samples, None).await?.text;
                     info!(ms = millis(from), "transcribed");
-                    text
+                    (text, 0)
                 }
                 None => return Ok(()),
             },
@@ -486,9 +560,7 @@ impl Turn {
         // Whatever is spoken while a key is held arrives here as it is.
         let told = match attention::order(attention::without_name(&user)) {
             Some(Order::Stop { then: None }) => return Ok(()),
-            Some(Order::Enjoy(feeling))
-                if !feeling.can_answer() || !is_asked(&self.history) =>
-            {
+            Some(Order::Enjoy(feeling)) if !feeling.can_answer() || !is_asked(&self.history) => {
                 let _ = self.messages.send(AgentMessage::Feeling { feeling }).await;
                 return Ok(());
             }
@@ -496,8 +568,8 @@ impl Turn {
             Some(Order::Task(_) | Order::Enjoy(_)) | None => user.clone(),
         };
         if let Some(actions) = instant::read(&told, &self.apps) {
-            info!(actions = actions.len(), "understood without the model");
-            self.do_at_once(actions).await;
+            info!(actions = actions.len(), done, "understood without the model");
+            self.do_at_once(actions.into_iter().skip(done)).await;
             return Ok(());
         }
         if let Some(answer) = sums::answer(&told) {
@@ -613,7 +685,7 @@ impl Turn {
     ///
     /// The parts of it are independent, so if one fails the others still happen, unless they are
     /// about what it should have opened.
-    async fn do_at_once(&mut self, actions: Vec<Action>) {
+    async fn do_at_once(&mut self, actions: impl IntoIterator<Item = Action>) {
         let mut problems = Vec::new();
         // What the user knows already, but the model does not.
         let mut declined = Vec::new();
@@ -873,6 +945,7 @@ impl Turn {
         let id = ActionId(self.next_action);
         let generation = self.generation.max(*self.renewed.borrow());
         let after_output = self.printed == Printed::Read;
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner).acted = true;
         let mut results = self.results.lock().await;
         let display = self.display;
         let act = AgentMessage::Act { id, action, after_output, generation, display };
@@ -1229,6 +1302,10 @@ mod tests {
 
     /// An agent whose model is behind a server that counts what it is asked.
     async fn start_with_model() -> (DesktopEnd, wiremock::MockServer) {
+        start_with_model_and(None).await
+    }
+
+    async fn start_with_model_and(ears: Option<Ears>) -> (DesktopEnd, wiremock::MockServer) {
         let server = wiremock::MockServer::start().await;
         let reply = "data: {\"choices\":[{\"delta\":{\"content\":\"Sure.\"}}]}\n\ndata: [DONE]\n\n";
         let answer = wiremock::ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream");
@@ -1242,11 +1319,79 @@ mod tests {
         };
         let (desktop, agent) = dex_transport::local();
         let model = Model::new(&choice, None).unwrap();
-        tokio::spawn(Agent { model, ears: None, mouth: None }.run(agent));
+        tokio::spawn(Agent { model, ears, mouth: None }.run(agent));
         let apps = ["Safari", "Notes", "Spotify", "Secret Project"].map(str::to_owned).to_vec();
         let abilities = ClientMessage::Abilities { apps, commands: true };
         desktop.uplink.send(Uplink::Message(abilities)).await.unwrap();
         (desktop, server)
+    }
+
+    /// An agent that hears the first text in a sound of one second, and the second in one of two
+    /// seconds. Its model is behind a server as well.
+    async fn start_with_voice(heard: [&'static str; 2]) -> (DesktopEnd, wiremock::MockServer) {
+        let voices = wiremock::MockServer::start().await;
+        let answer = move |request: &wiremock::Request| {
+            let text = heard[usize::from(request.body.len() > MIC_SAMPLE_RATE as usize * 3)];
+            let word = |word| serde_json::json!({ "word": format!(" {word}"), "probability": 0.9 });
+            let words: Vec<_> = text.split(' ').map(word).collect();
+            wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "text": text, "segments": [{ "words": words }] }),
+            )
+        };
+        wiremock::Mock::given(wiremock::matchers::any()).respond_with(answer).mount(&voices).await;
+        let ears = Some(Ears::new(&voices.uri(), "small", None));
+        // It listens as long as the test does.
+        std::mem::forget(voices);
+        start_with_model_and(ears).await
+    }
+
+    /// Someone speaks for so many seconds, and may be done.
+    async fn speak(desktop: &DesktopEnd, seconds: usize, is_done: bool) {
+        let (generation, attention) = (Generation::default(), Attention::Name);
+        let samples = vec![1; MIC_SAMPLE_RATE as usize * seconds].into();
+        for message in [
+            Uplink::Message(ClientMessage::SpeechStarted { generation, attention }),
+            Uplink::Audio(AudioChunk { sample_rate: MIC_SAMPLE_RATE, samples }),
+            Uplink::Message(ClientMessage::SpeechPaused),
+        ] {
+            desktop.uplink.send(message).await.unwrap();
+        }
+        if is_done {
+            desktop.uplink.send(Uplink::Message(ClientMessage::SpeechEnded)).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_half_adds_what_is_missing_and_repeats_nothing() {
+        let (mut desktop, server) = start_with_voice(["Hey Dex, open Notes.", "And Safari."]).await;
+        speak(&desktop, 1, false).await;
+        // This does not wait for the end.
+        let messages = until(&mut desktop, is_idle).await;
+        assert_eq!(acted(&messages), [open("Notes")]);
+        desktop.uplink.send(Uplink::Message(ClientMessage::SpeechEnded)).await.unwrap();
+        speak(&desktop, 2, true).await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert_eq!(acted(&messages), [open("Safari")], "{messages:?}");
+        assert!(sent(&server).await.is_empty(), "the model is not needed for that");
+    }
+
+    #[tokio::test]
+    async fn the_model_hears_both_halves_of_a_request_as_one() {
+        let halves = ["Hey Dex, reply to Anna.", "That I am late."];
+        let (mut desktop, server) = start_with_voice(halves).await;
+        let never = wiremock::ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
+        reply_with(&server, [never]).await;
+        speak(&desktop, 1, true).await;
+        while sent(&server).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        speak(&desktop, 2, true).await;
+        let messages = until(&mut desktop, is_idle).await;
+        let whole = "reply to Anna That I am late.";
+        assert_eq!(asked(&messages).last(), Some(&whole), "{messages:?}");
+        let sent = sent(&server).await;
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].contains(whole) && !sent[1].contains("no reply"), "{}", sent[1]);
     }
 
     fn acted(messages: &[AgentMessage]) -> Vec<Action> {
@@ -1882,14 +2027,15 @@ mod tests {
         remember(&mut history, &Mutex::default());
         assert!(history.is_empty(), "nothing was asked");
         for index in 0..MAX_HISTORY + 3 {
-            let progress = Progress { user: format!("q{index}"), said: String::new() };
+            let progress = Progress { user: format!("q{index}"), ..Progress::default() };
             remember(&mut history, &Mutex::new(progress));
         }
         assert_eq!(history.len(), MAX_HISTORY);
         assert_eq!(history[0].user, "q3");
         assert!(history.iter().all(|exchange| !exchange.agent.is_empty()));
 
-        let progress = Progress { user: "\u{e9}".repeat(5_000), said: "Sure. ".repeat(5_000) };
+        let (user, said) = ("\u{e9}".repeat(5_000), "Sure. ".repeat(5_000));
+        let progress = Progress { user, said, acted: true };
         remember(&mut history, &Mutex::new(progress));
         let Exchange { user, agent } = history.last().unwrap();
         for text in [user, agent] {

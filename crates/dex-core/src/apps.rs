@@ -21,6 +21,36 @@ const FILLERS: [&str; 5] = ["app", "application", "browser", "my", "the"];
 /// Names of companies that people leave out.
 const MAKERS: [&str; 4] = ["adobe", "apple", "google", "microsoft"];
 
+/// What many people open, and what they call it.
+const POPULAR: [(&str, &str); 26] = [
+    ("Safari", "Safari"),
+    ("Google Chrome", "Chrome"),
+    ("Notes", "Notes"),
+    ("Mail", "Mail"),
+    ("Calendar", "Calendar"),
+    ("Music", "Music"),
+    ("Messages", "Messages"),
+    ("WhatsApp", "WhatsApp"),
+    ("Slack", "Slack"),
+    ("Spotify", "Spotify"),
+    ("Visual Studio Code", "VS Code"),
+    ("Finder", "Finder"),
+    ("Photos", "Photos"),
+    ("Maps", "Maps"),
+    ("Reminders", "Reminders"),
+    ("Terminal", "Terminal"),
+    ("System Settings", "Settings"),
+    ("FaceTime", "FaceTime"),
+    ("Discord", "Discord"),
+    ("Telegram", "Telegram"),
+    ("zoom.us", "Zoom"),
+    ("Notion", "Notion"),
+    ("Figma", "Figma"),
+    ("Cursor", "Cursor"),
+    ("Firefox", "Firefox"),
+    ("Arc", "Arc"),
+];
+
 /// Applications suggested if there is none by the name.
 const SUGGESTIONS: usize = 5;
 
@@ -163,6 +193,30 @@ pub fn mentioned<'names>(
     names.into_iter().filter(move |name| words(name).iter().any(&is_hint))
 }
 
+/// Returns up to `most` names that somebody is likely to say, the likeliest first, as they are
+/// said: "VS Code" and not Visual Studio Code.
+///
+/// Speech recognition writes "open nodes" unless it knows that there is an application called
+/// Notes.
+#[must_use]
+pub fn spoken<'names>(
+    names: impl IntoIterator<Item = &'names str>,
+    most: usize,
+) -> Vec<&'names str> {
+    let mut known: Vec<(usize, &str)> = Vec::new();
+    for name in names {
+        let popular = POPULAR.iter().position(|(full, _)| *full == name);
+        let said = popular.map_or(name, |index| POPULAR[index].1);
+        let is_new = !known.iter().any(|(_, other)| *other == said);
+        // What has a sign in it is not said the way it is written.
+        if is_new && said.chars().all(|c| c.is_alphanumeric() || c == ' ') {
+            known.push((popular.unwrap_or(POPULAR.len()), said));
+        }
+    }
+    known.sort_by_key(|(rank, _)| *rank);
+    known.into_iter().take(most).map(|(_, said)| said).collect()
+}
+
 /// Finds the full name, however it is spelled, or a nickname.
 fn exact(request: &str, names: &[&str]) -> Option<usize> {
     let joined = words(request).concat();
@@ -209,6 +263,16 @@ mod tests {
         "Microsoft Word",
         "Microsoft Excel",
     ];
+
+    #[test]
+    fn speech_recognition_expects_what_people_say() {
+        assert_eq!(spoken(INSTALLED, 5), ["Safari", "Chrome", "Notes", "VS Code", "Settings"]);
+        let all = spoken(INSTALLED, usize::MAX);
+        assert_eq!(all.last(), Some(&"Microsoft Excel"), "the others follow as they come");
+        let twice = spoken(["C++ Tools", "Notes", "Notes", "Linear"], 9);
+        assert_eq!(twice, ["Notes", "Linear"], "nobody says a plus sign the way it is written");
+        assert_eq!(spoken([], 9), [""; 0]);
+    }
 
     #[test]
     fn applications_go_by_the_names_people_use() {

@@ -11,7 +11,13 @@ pub const MIC_SAMPLE_RATE: u32 = 16_000;
 ///
 /// Long enough for a pause between words. Every reply waits for it, but whoever transcribes can
 /// use the time: nothing new is said in it.
-pub const SPEECH_PAUSE: usize = 8_192;
+pub const SPEECH_PAUSE: usize = 9_728;
+
+/// Silence, in samples at [`MIC_SAMPLE_RATE`], after which they may be done.
+///
+/// Longer than the gaps inside of words. It is the moment to look at what was said: what is clear
+/// by then need not wait for the rest of [`SPEECH_PAUSE`].
+pub const SHORT_PAUSE: usize = 2_048;
 
 /// Limits that keep a frame at the size every supported model sees it at.
 ///

@@ -267,6 +267,22 @@ pub fn is_command(text: &str) -> bool {
     read(text, &[]).is_some_and(|actions| actions.iter().all(is_plain))
 }
 
+/// Returns whether `actions` may be done before it is certain that the user has said everything.
+///
+/// Nobody minds an application that opens although more was to follow. A closed window is another
+/// matter, and a search would look for the first half only.
+#[must_use]
+pub fn is_harmless(actions: &[Action]) -> bool {
+    actions.iter().all(|action| match action {
+        Action::OpenWebsite { address } => !address.has_query(),
+        Action::OpenApp { .. }
+        | Action::Volume { .. }
+        | Action::Playback { .. }
+        | Action::Scroll { .. } => true,
+        _ => false,
+    })
+}
+
 /// Returns whether `text` consists of words and ordinary punctuation. Any other sign can mean
 /// something, and [`words`] would leave it out: "volume +10", "open ~/Music".
 fn has_only_words(text: &str, installed: &[String]) -> bool {
@@ -686,6 +702,18 @@ mod tests {
         for text in ["copy the link", "press the red button", "close all tabs", "save"] {
             assert_eq!(read(text, &installed()), None, "{text}");
         }
+    }
+
+    #[test]
+    fn only_what_harms_nobody_may_come_early() {
+        let is_harmless = |text| is_harmless(&read(text, &installed()).unwrap());
+        for text in ["open Notes and Safari", "go to github.com", "mute", "pause", "scroll down"] {
+            assert!(is_harmless(text), "{text}");
+        }
+        for text in ["quit Notes", "close the tab", "undo", "search YouTube for lofi"] {
+            assert!(!is_harmless(text), "{text}");
+        }
+        assert!(!is_harmless("open Notes and quit Mail"), "one is enough");
     }
 
     #[test]

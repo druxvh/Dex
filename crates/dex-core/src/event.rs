@@ -293,6 +293,10 @@ pub enum ClientMessage {
         #[serde(default)]
         attention: Attention,
     },
+    /// They have not said anything for a moment, and may be done.
+    SpeechPaused,
+    /// They were not, and go on.
+    SpeechResumed,
     /// The user stopped speaking. The audio since [`Self::SpeechStarted`] is one request.
     SpeechEnded,
     /// The desktop changed.

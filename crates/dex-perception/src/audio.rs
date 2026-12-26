@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use tracing::{error, warn};
 use voice_activity_detector::VoiceActivityDetector;
 
-use crate::gate::{Edge, START_AFTER, SpeechGate, VAD_CHUNK};
+use crate::gate::{Edge, START_AFTER, SpeechGate, Start, VAD_CHUNK};
 
 /// Samples per 10 ms block, the unit WebRTC's audio code works in.
 const BLOCK: usize = MIC_SAMPLE_RATE as usize / 100;
@@ -59,8 +59,12 @@ pub enum AudioError {
 pub enum Heard {
     /// The user started speaking.
     Started,
-    /// Cleaned-up speech at [`MIC_SAMPLE_RATE`]. Only sent between the other two.
+    /// Cleaned-up speech at [`MIC_SAMPLE_RATE`]. Only sent until it ends.
     Speech(AudioChunk),
+    /// The user has not said anything for a moment, and may be done.
+    Paused,
+    /// The user goes on.
+    Resumed,
     /// The user stopped speaking.
     Ended,
 }
@@ -142,27 +146,23 @@ struct Rates {
     output: u32,
 }
 
-/// Opens the default speakers, and the default microphone if `heard` is given.
+/// Opens the default speakers, and the default microphone if somebody is there to hear it.
 ///
 /// Blocks until the devices are running, which can take a moment.
 ///
 /// # Errors
 ///
 /// Fails if a device is missing, refused by the operating system or unsupported.
-pub fn open(heard: Option<mpsc::Sender<Heard>>) -> Result<Audio, AudioError> {
+pub fn open(heard: Option<(mpsc::Sender<Heard>, Start)>) -> Result<Audio, AudioError> {
     let host = cpal::default_host();
     let out = host.default_output_device().ok_or(AudioError::NoSpeaker)?;
     let out_config = out.default_output_config()?;
     let input = match heard {
         None => None,
-        Some(heard) => {
+        Some((heard, start)) => {
             let mic = host.default_input_device().ok_or(AudioError::NoMicrophone)?;
             let config = mic.default_input_config()?;
-            let vad = VoiceActivityDetector::builder()
-                .sample_rate(MIC_SAMPLE_RATE)
-                .chunk_size(VAD_CHUNK)
-                .build()?;
-            Some((mic, config, vad, heard))
+            Some((mic, config, Detector::new(start)?, heard))
         }
     };
 
@@ -198,9 +198,9 @@ pub fn open(heard: Option<mpsc::Sender<Heard>>) -> Result<Audio, AudioError> {
             }
         };
         match input {
-            Some((_, config, vad, heard)) => {
+            Some((_, config, detector, heard)) => {
                 let rates = Rates { input: config.sample_rate(), output: out_config.sample_rate() };
-                listen(&blocks_rx, &heard, &stopped, vad, rates);
+                listen(&blocks_rx, &heard, &stopped, detector, rates);
             }
             None => {
                 while !stopped.load(Ordering::Relaxed) {
@@ -303,53 +303,103 @@ fn listen(
     blocks: &Receiver<Block>,
     heard: &mpsc::Sender<Heard>,
     stop: &AtomicBool,
-    mut vad: VoiceActivityDetector,
+    mut detector: Detector,
     rates: Rates,
 ) {
-    let mut processing = AudioProcessingModule::new(true, true, true, true);
     let (mut from_mic, mut from_speaker) = (AudioResampler::default(), AudioResampler::default());
-    let mut segmenter = Segmenter::default();
-    let mut pending = Vec::with_capacity(VAD_CHUNK + BLOCK);
 
     while !stop.load(Ordering::Relaxed) {
         // The timeout only exists to notice `stop` when a device stalls.
         let Ok(block) = blocks.recv_timeout(STOP_POLL) else { continue };
         match block {
             Block::Played(samples) => {
-                let mut samples = to_mic_rate(&mut from_speaker, &samples, rates.output);
-                if let Err(error) = processing.process_reverse_stream(
-                    &mut samples,
-                    MIC_SAMPLE_RATE.cast_signed(),
-                    1,
-                ) {
-                    warn!(%error, "echo cancellation skipped a block");
-                }
+                detector.played(to_mic_rate(&mut from_speaker, &samples, rates.output));
             }
             Block::Recorded(samples) => {
-                let mut samples = to_mic_rate(&mut from_mic, &samples, rates.input);
-                if let Err(error) =
-                    processing.process_stream(&mut samples, MIC_SAMPLE_RATE.cast_signed(), 1)
-                {
-                    warn!(%error, "audio processing skipped a block");
-                }
-                pending.extend_from_slice(&samples);
-            }
-        }
-        while pending.len() >= VAD_CHUNK {
-            let rest = pending.split_off(VAD_CHUNK);
-            let chunk = std::mem::replace(&mut pending, rest);
-            let probability = vad.predict(chunk.iter().copied());
-            for event in segmenter.push(chunk, probability) {
-                if heard.blocking_send(event).is_err() {
-                    return; // the session is over
+                let samples = to_mic_rate(&mut from_mic, &samples, rates.input);
+                for event in detector.recorded(samples) {
+                    if heard.blocking_send(event).is_err() {
+                        return; // the session is over
+                    }
                 }
             }
         }
     }
 }
 
+/// Finds speech in what a microphone records.
+pub struct Detector {
+    processing: AudioProcessingModule,
+    vad: VoiceActivityDetector,
+    segmenter: Segmenter,
+    pending: Vec<i16>,
+}
+
+impl fmt::Debug for Detector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Detector").finish_non_exhaustive()
+    }
+}
+
+impl Detector {
+    /// Samples that [`Detector::recorded`] and [`Detector::played`] take at once: 10 ms at
+    /// [`MIC_SAMPLE_RATE`].
+    pub const BLOCK: usize = BLOCK;
+
+    /// Loads the model that tells speech from other sounds.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be loaded.
+    pub fn new(start: Start) -> Result<Self, AudioError> {
+        let vad = VoiceActivityDetector::builder()
+            .sample_rate(MIC_SAMPLE_RATE)
+            .chunk_size(VAD_CHUNK)
+            .build()?;
+        Ok(Self {
+            processing: AudioProcessingModule::new(true, true, true, true),
+            vad,
+            segmenter: Segmenter { gate: SpeechGate::new(start), ..Segmenter::default() },
+            pending: Vec::with_capacity(VAD_CHUNK + BLOCK),
+        })
+    }
+
+    /// Takes in what the speakers play, so that it is not mistaken for the user.
+    pub fn played(&mut self, mut samples: Vec<i16>) {
+        let rate = MIC_SAMPLE_RATE.cast_signed();
+        if let Err(error) = self.processing.process_reverse_stream(&mut samples, rate, 1) {
+            warn!(%error, "echo cancellation skipped a block");
+        }
+    }
+
+    /// Takes in what the microphone has recorded, and returns what is new.
+    pub fn recorded(&mut self, mut samples: Vec<i16>) -> Vec<Heard> {
+        let rate = MIC_SAMPLE_RATE.cast_signed();
+        if let Err(error) = self.processing.process_stream(&mut samples, rate, 1) {
+            warn!(%error, "audio processing skipped a block");
+        }
+        self.pending.extend_from_slice(&samples);
+        let mut events = Vec::new();
+        while self.pending.len() >= VAD_CHUNK {
+            let rest = self.pending.split_off(VAD_CHUNK);
+            let chunk = std::mem::replace(&mut self.pending, rest);
+            let probability = self.vad.predict(chunk.iter().copied());
+            events.extend(self.segmenter.push(chunk, probability));
+        }
+        events
+    }
+}
+
 fn to_mic_rate(resampler: &mut AudioResampler, block: &[i16], rate: u32) -> Vec<i16> {
     resampler.remix_and_resample(block, rate / 100, 1, rate, 1, MIC_SAMPLE_RATE).to_vec()
+}
+
+/// Returns how loud a chunk is: the root of the mean of the squares.
+fn level(chunk: &[i16]) -> f32 {
+    let squares: f32 = chunk.iter().map(|sample| f32::from(*sample).powi(2)).sum();
+    #[expect(clippy::cast_precision_loss, reason = "a chunk is short")]
+    let length = chunk.len().max(1) as f32;
+    (squares / length).sqrt()
 }
 
 /// Cuts a stream of chunks into utterances.
@@ -361,14 +411,17 @@ struct Segmenter {
 
 impl Segmenter {
     fn push(&mut self, samples: Vec<i16>, probability: f32) -> Vec<Heard> {
+        let level = level(&samples);
         let chunk = AudioChunk { sample_rate: MIC_SAMPLE_RATE, samples: samples.into() };
-        match self.gate.push(probability) {
+        match self.gate.push(probability, level) {
             Some(Edge::Started) => {
                 let mut events = vec![Heard::Started];
                 events.extend(self.recent.drain(..).map(Heard::Speech));
                 events.push(Heard::Speech(chunk));
                 events
             }
+            Some(Edge::Paused) => vec![Heard::Speech(chunk), Heard::Paused],
+            Some(Edge::Resumed) => vec![Heard::Resumed, Heard::Speech(chunk)],
             Some(Edge::Ended) => vec![Heard::Speech(chunk), Heard::Ended],
             None if self.gate.is_speaking() => vec![Heard::Speech(chunk)],
             None => {
@@ -411,12 +464,12 @@ mod tests {
         let quiet = 20;
         for index in 0..quiet + 10 {
             let probability = if index < quiet { 0.0 } else { 0.9 };
-            events.extend(segmenter.push(vec![index; VAD_CHUNK], probability));
+            events.extend(segmenter.push(vec![index + 100; VAD_CHUNK], probability));
         }
         assert_eq!(events[0], Heard::Started);
         let Heard::Speech(first) = &events[1] else { panic!("expected audio after the start") };
         // Detection takes a few loud chunks. The recording must reach back before them.
-        assert!(first.samples[0] < quiet, "starts at chunk {}", first.samples[0]);
+        assert!(first.samples[0] < quiet + 100, "starts at chunk {}", first.samples[0]);
         // Everything from there on arrives exactly once and in order.
         let order: Vec<i16> = events[1..]
             .iter()

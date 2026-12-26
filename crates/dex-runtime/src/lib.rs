@@ -34,6 +34,7 @@ use dex_core::settings::{
     Connection, InvalidSettings, KeySlot, Listening, Settings, Transcriber, Voice as VoiceSetting,
 };
 use dex_perception::audio::{self, Audio, Heard, Speaker};
+use dex_perception::gate::Start;
 use dex_perception::playback;
 use dex_perception::screen::{Drawings, ScreenCapture};
 use dex_transport::livekit::{JoinError, RoomConfig, join_as_desktop};
@@ -402,8 +403,12 @@ impl Engine {
         let speaks = settings.voice != VoiceSetting::Silent;
 
         let (voice_tx, voice_rx) = mpsc::channel(64);
+        let start = match settings.listening {
+            Listening::ByName => Start::Possible,
+            Listening::Always => Start::Certain,
+        };
         let audio = if hears || speaks {
-            open_audio(hears.then_some(voice_tx), &problems).await
+            open_audio(hears.then_some((voice_tx, start)), &problems).await
         } else {
             None
         };
@@ -594,7 +599,10 @@ impl Problems {
     }
 }
 
-async fn open_audio(heard: Option<mpsc::Sender<Heard>>, problems: &Problems) -> Option<Audio> {
+async fn open_audio(
+    heard: Option<(mpsc::Sender<Heard>, Start)>,
+    problems: &Problems,
+) -> Option<Audio> {
     // Opening a device can block until the user answers the permission prompt.
     let opened = tokio::task::spawn_blocking(move || audio::open(heard)).await;
     match opened {
@@ -693,6 +701,8 @@ async fn hear(
                 Uplink::Message(ClientMessage::SpeechStarted { generation, attention })
             }
             Some(Heard::Speech(chunk)) => Uplink::Audio(chunk),
+            Some(Heard::Paused) => Uplink::Message(ClientMessage::SpeechPaused),
+            Some(Heard::Resumed) => Uplink::Message(ClientMessage::SpeechResumed),
             Some(Heard::Ended) => Uplink::Message(ClientMessage::SpeechEnded),
         };
         if uplink.send(message).await.is_err() {

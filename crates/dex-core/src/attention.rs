@@ -55,6 +55,20 @@ const FILLERS: [&str; 10] =
 /// Words that link a sentence to the one before.
 const LINKS: [&str; 5] = ["and", "then", "also", "plus", "or"];
 
+/// Words after which something has to follow.
+const OPEN_ENDS: [&str; 24] = [
+    "and", "or", "but", "plus", "the", "a", "an", "my", "your", "our", "their", "because", "if",
+    "than", "with", "into", "called", "named", "saying", "um", "uh", "uhm", "erm", "hmm",
+];
+/// Commands that nobody leaves at the verb. They are not over after "for" and "to" either, as in
+/// "search the web for". A question can be: "what is it for".
+const VERBS: [&str; 20] = [
+    "open", "launch", "start", "quit", "close", "search", "google", "look", "find", "show",
+    "write", "type", "send", "click", "go", "turn", "switch", "set", "add", "move",
+];
+/// The same for what somebody wants to have said, which comes after "that".
+const SAYING: [&str; 8] = ["reply", "write", "tell", "say", "answer", "message", "text", "remind"];
+
 /// What speech recognition makes of silence, and politeness that needs no answer.
 const IDLE_TALK: [&str; 2] = ["you", "bye"];
 
@@ -277,6 +291,52 @@ fn feeling(words: &[Word]) -> Option<Feeling> {
 #[must_use]
 pub fn continues(text: &str) -> bool {
     words(text).first().is_some_and(|word| LINKS.contains(&word.text.as_str()))
+}
+
+/// Returns whether something has to follow, as after "reply to Anna and". Whoever speaks that way
+/// is thinking, and not done.
+#[must_use]
+pub fn is_unfinished(text: &str) -> bool {
+    let text = text.trim_end();
+    // This is how speech recognition writes down that somebody trails off.
+    if text.ends_with(['\u{2026}', ',', '-']) || text.ends_with("...") {
+        return true;
+    }
+    let words = words(without_name(text));
+    let is = |word: &Word, list: &[&str]| list.contains(&word.text.as_str());
+    match &words[..] {
+        [] => false,
+        _ if text.ends_with('?') => false,
+        [only] => is(only, &VERBS) || is(only, &SAYING) || is(only, &OPEN_ENDS),
+        [first, .., last] if is(last, &["for", "to"]) => is(first, &VERBS) || is(first, &SAYING),
+        [first, .., last] if last.text == "that" => is(first, &SAYING),
+        [.., last] => is(last, &OPEN_ENDS),
+    }
+}
+
+/// Returns whether `text` can end in the middle of a call, such as "Hey" or "Hey De".
+///
+/// `from_start` tells whether it begins where somebody began to speak, and just did so. One word
+/// can be half a call then.
+#[must_use]
+pub fn may_become_call(text: &str, from_start: bool) -> bool {
+    let words = words(text);
+    let is_greeting = |word: &Word| GREETINGS.contains(&word.text.as_str());
+    words.last().is_some_and(is_greeting)
+        || (from_start && (words.len() < 2 || is_greeting(&words[0])))
+}
+
+/// Returns whether `text` has a longer word in it that begins like the name, such as "Dexter".
+/// The first half of that sounds like a call.
+#[must_use]
+pub fn has_longer_name(text: &str) -> bool {
+    words(text).iter().any(|word| word.text.len() > NAME.len() && word.text.starts_with(NAME))
+}
+
+/// Returns whether `word` is Dex's name.
+#[must_use]
+pub fn is_name(word: &str) -> bool {
+    matches!(&words(word)[..], [only] if only.text == NAME)
 }
 
 /// Returns whether `text` is about a window or what is open in it, so that its title matters.
@@ -610,6 +670,54 @@ mod tests {
             assert_eq!(order(text), None, "{text}");
         }
         assert!(matches!(order("yes"), Some(Order::Task(_))), "it can answer a question");
+    }
+
+    #[test]
+    fn whoever_is_still_thinking_is_not_done() {
+        for text in [
+            "reply to Anna and",
+            "Hey Dex, open the",
+            "write that I am late because",
+            "reply to Anna that...",
+            "open Notes,",
+            "Open.",
+            "search for",
+            "Search YouTube for.",
+            "Go to",
+            "tell Anna that",
+            "um",
+        ] {
+            assert!(is_unfinished(text), "{text}");
+        }
+        for text in [
+            "open Notes",
+            "turn it on",
+            "zoom in",
+            "who is it for",
+            "What is this for?",
+            "close that",
+            "what is that",
+            "stop",
+            "play",
+            "yes",
+            "scroll up",
+            "reply to Anna that I am late.",
+            "",
+        ] {
+            assert!(!is_unfinished(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn half_a_call_is_told_from_talk() {
+        for text in ["", "Hey.", "Hey De", "Hey there", "Tax"] {
+            assert!(may_become_call(text, true), "{text}");
+        }
+        assert!(!may_become_call("I was", true) && !may_become_call("(music)", false));
+        assert!(may_become_call("Love me tender. Hey", false));
+        assert!(has_longer_name("Hey Dexter, are you coming?") && !has_longer_name("Hey Dex."));
+        assert!(!has_longer_name("the index"), "it only ends like the name");
+        assert!(is_name(" Dex,") && !is_name("Dexter") && !is_name("Hey Dex"));
     }
 
     #[test]
