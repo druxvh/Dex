@@ -68,7 +68,8 @@ rests until someone says its name, and nothing before that reaches the model.
 - **Whoever thinks while speaking can go on.** After "open Notes" comes "and Calendar", and only that
   is still to do. "Reply to Anna and" can't be over, so Dex waits two and a half seconds for the
   rest. Anything else that follows within a second belongs to the request before it: the model gets
-  both halves as one, unless it has done something already. Later, only "and then" does.
+  both halves as one, unless it has done something already. Later, only "and then" does. Whoever goes
+  on for more than six seconds is singing or speaks to somebody else.
 - **What the words mean** is decided by pure functions (`dex_core::attention`): whether Dex is
   addressed, and whether it is told to stop or given a task.
 - **While someone speaks to Dex, it holds still**, because it may be told to stop. A song does not

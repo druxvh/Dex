@@ -54,6 +54,9 @@ const INVITATION: Duration = Duration::from_secs(8);
 const CONTINUATION: Duration = Duration::from_millis(2_500);
 /// How soon anything else has to follow a request to belong to it.
 const AFTERTHOUGHT: Duration = Duration::from_millis(900);
+/// Longest second half that needs no name. Whoever goes on for longer sings, or speaks to somebody
+/// else.
+const LONGEST_REST: usize = SECOND * 6;
 /// How long Dex waits for the rest of a request that cannot be over.
 const PATIENCE: Duration = Duration::from_millis(2_500);
 /// How long after hearing others Dex does not take an unnamed word for a request.
@@ -200,6 +203,12 @@ impl Utterance {
     /// Returns whether nothing was said after the part that has been dealt with.
     fn is_empty(&self) -> bool {
         self.is_quiet_after(self.done)
+    }
+
+    /// Returns whether it goes on for too long to be the rest of a request.
+    fn is_talk(&self) -> bool {
+        let end = self.quiet.unwrap_or(self.length());
+        self.call == Call::More && end.saturating_sub(self.done) > LONGEST_REST
     }
 
     /// Returns whether it is time to look at it.
@@ -490,6 +499,12 @@ impl<H: Hear> Listener<H> {
         if look.named {
             first.call = Call::Named;
         }
+        if first.is_talk() {
+            first.call = Call::No;
+            first.said.clear();
+            self.company = Some(Instant::now());
+            return Some(Noticed::Nothing);
+        }
         let is_belated = first.call == Call::No;
         if !attention::same_words(&first.said, &said) || first.changed == 0 {
             first.said = said;
@@ -572,6 +587,9 @@ impl<H: Hear> Listener<H> {
         if first.is_empty() {
             return Noticed::Nothing;
         }
+        if first.is_talk() {
+            first.call = Call::No;
+        }
         // Whoever says the name again starts over.
         let last = self.last.take().filter(|_| first.call != Call::Named);
         if let Some(last) = last {
@@ -584,6 +602,9 @@ impl<H: Hear> Listener<H> {
                 first.said = last.with(" ", &first.said);
             } else if first.call == Call::More || is_link {
                 return self.add(last, first);
+            } else {
+                // A cough in between changes nothing.
+                self.last = Some(last);
             }
         }
         let is_thanked = self.thanked.is_some_and(|until| first.began < until);
@@ -660,6 +681,7 @@ impl<H: Hear> Listener<H> {
             return Noticed::Asked(order, generation);
         }
         self.company = Some(at);
+        self.last = Some(last);
         Noticed::Nothing
     }
 
@@ -1078,6 +1100,33 @@ mod tests {
         room.say(Attention::Name, "hey dex what is that", false).await;
         room.go_on(AFTERTHOUGHT / 2, "music").await;
         assert_eq!(room.orders(), ["do what is that"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_goes_on_and_on_is_not_speaking_to_dex() {
+        let song = ["love me tender"; 8].join(" ");
+        let mut room = Room::with_apps(FakeEars::default());
+        // The music pauses for a moment, and the command is done then.
+        room.say(Attention::Name, &format!("hey dex open mail - {song}"), false).await;
+        assert_eq!(room.orders(), ["do open mail"], "nobody asks for the rest of the song");
+
+        let mut room = Room::with_apps(FakeEars::default());
+        room.say(Attention::Name, "hey dex what is that", false).await;
+        room.wait(AFTERTHOUGHT / 2).await;
+        room.listener.begin(Generation::default(), Attention::Name);
+        room.words(&["love me tender"; 7].join(" ")).await;
+        assert!(!room.listener.is_engaged(), "Dex goes on with its work");
+        room.fall_silent().await;
+        assert_eq!(room.orders(), ["do what is that"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cough_does_not_end_a_request() {
+        let mut room = Room::with_apps(FakeEars::default());
+        room.say(Attention::Name, "hey dex open mail", false).await;
+        room.go_on(AFTERTHOUGHT, "(music)").await;
+        room.go_on(Duration::ZERO, "and maps").await;
+        assert_eq!(room.orders(), ["do open mail", "open mail + and maps = open mail and maps"]);
     }
 
     #[tokio::test(start_paused = true)]

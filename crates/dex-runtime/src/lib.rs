@@ -690,12 +690,9 @@ async fn hear(
             }
             Some(Heard::Started) => {
                 let mut attention = Attention::Name;
-                if follow_up.is_open() {
-                    follow_up.close();
-                    shared.bus.publish(Event::FollowUp { open: false });
-                    if !others_play().await {
-                        attention = Attention::FollowUp;
-                    }
+                // It stays open, because this may be no more than a noise.
+                if follow_up.is_open() && !others_play().await {
+                    attention = Attention::FollowUp;
                 }
                 let generation = shared.kill.generation();
                 Uplink::Message(ClientMessage::SpeechStarted { generation, attention })
@@ -758,6 +755,8 @@ struct FollowUp {
     /// The generation in which Dex began to work, while it does.
     working: Option<Generation>,
     until: Option<tokio::time::Instant>,
+    /// The generation in which it asked.
+    asked: Generation,
 }
 
 impl FollowUp {
@@ -767,11 +766,15 @@ impl FollowUp {
                 self.working.get_or_insert(generation);
                 self.until = None;
             }
-            AgentState::Listening => self.until = None,
+            // A chair that was moved sounds like speech at first.
+            AgentState::Listening => {}
             // Whoever stopped Dex wants it to be quiet.
             AgentState::Idle => {
                 if self.working.take() == Some(generation) && asks {
                     self.until = Some(tokio::time::Instant::now() + FOLLOW_UP);
+                    self.asked = generation;
+                } else if self.asked != generation {
+                    self.until = None;
                 }
             }
         }
@@ -973,6 +976,25 @@ mod tests {
         follow_up.follow(AgentState::Thinking, kill.generation(), true);
         follow_up.follow(AgentState::Idle, kill.trigger(), true);
         assert!(!follow_up.is_open(), "it was stopped");
+    }
+
+    #[test]
+    fn a_noise_does_not_use_up_the_time_for_an_answer() {
+        let kill = KillSwitch::default();
+        let mut follow_up = FollowUp::default();
+        let asked = |follow_up: &mut FollowUp| {
+            follow_up.follow(AgentState::Thinking, kill.generation(), true);
+            follow_up.follow(AgentState::Idle, kill.generation(), true);
+        };
+        asked(&mut follow_up);
+        follow_up.follow(AgentState::Listening, kill.generation(), true);
+        follow_up.follow(AgentState::Idle, kill.generation(), true);
+        assert!(follow_up.is_open(), "nobody has answered");
+        follow_up.follow(AgentState::Thinking, kill.generation(), true);
+        assert!(!follow_up.is_open(), "that was the answer");
+        asked(&mut follow_up);
+        follow_up.follow(AgentState::Idle, kill.trigger(), true);
+        assert!(!follow_up.is_open(), "it was told to stop");
     }
 
     #[test]
