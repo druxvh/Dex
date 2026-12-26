@@ -144,11 +144,11 @@ export function date(text: string, moment: Moment): Answer | null {
   if (TODAY.test(said)) {
     const start = count({ year: now.year, month: 0, day: 1 });
     const answer = card("Today", now, now, moment, LONG);
-    return { ...answer, note: `Week ${weekOf(now)}, day ${count(now) - start + 1} of the year` };
+    return { ...answer, note: `Week ${weekOf(now)}, day ${count(now) - start + 1}` };
   }
   if (said === "tomorrow" || said === "yesterday") {
     const day = readDay(said, now);
-    return day && card(asked, day, now, moment, LONG);
+    return day && { ...card(asked, day, now, moment), note: `Week ${weekOf(day)}` };
   }
   const weekday = WEEKDAY.exec(said);
   if (weekday) {

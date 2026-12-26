@@ -116,11 +116,8 @@ describe("dates", () => {
       "days since friday": "4 days",
     });
     expect(ask("days until dec 25")?.note).toBe("Fri, Dec 25, 2026, 5 weeks and 3 days");
-    expect(ask("tomorrow")).toMatchObject({
-      value: "Wednesday, November 18, 2026",
-      note: "Tomorrow",
-    });
-    expect(ask("what day is it?")).toMatchObject({ note: "Week 47, day 321 of the year" });
+    expect(ask("tomorrow")).toMatchObject({ value: "Wed, Nov 18, 2026", note: "Week 47" });
+    expect(ask("what day is it?")).toMatchObject({ note: "Week 47, day 321" });
     expect(ask("days until feb 29")?.note).toContain("2028");
   });
 
@@ -139,7 +136,7 @@ describe("times", () => {
       time: "5:30 PM",
       "time in são paulo": "9:00 AM",
     });
-    expect(ask("time in tokyo")?.note).toBe("Tuesday, November 17, 3 h 30 min ahead of you");
+    expect(ask("time in tokyo")?.note).toBe("Tue, Nov 17, 3 h 30 min ahead");
   });
 
   it("are moved between places", () => {

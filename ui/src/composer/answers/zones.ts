@@ -121,17 +121,17 @@ const clock = (at: Date, zone: string, locale: string | undefined) =>
 const weekday = (at: Date, zone: string, locale: string | undefined) =>
   new Intl.DateTimeFormat(locale, {
     timeZone: zone,
-    weekday: "long",
+    weekday: "short",
     day: "numeric",
-    month: "long",
+    month: "short",
   }).format(at);
 
-/** "3 h 30 min ahead of you" */
+/** "3 h 30 min ahead" of the user. */
 function difference(minutes: number): string {
-  if (minutes === 0) return "same time as you";
+  if (minutes === 0) return "same time as here";
   const [hours, rest] = [Math.floor(Math.abs(minutes) / 60), Math.abs(minutes) % 60];
   const length = [hours && `${hours} h`, rest && `${rest} min`].filter(Boolean).join(" ");
-  return `${length} ${minutes > 0 ? "ahead of" : "behind"} you`;
+  return `${length} ${minutes > 0 ? "ahead" : "behind"}`;
 }
 
 const HERE =

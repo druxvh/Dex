@@ -73,7 +73,8 @@ function toOklch({ red, green, blue }: Colour): [number, number, number] {
   return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, chroma, hue];
 }
 
-/** How well text in one of two brightnesses can be read on the other, from 1 to 21. */
+/** How well text in one of two brightnesses can be read on the other, from 1 to 21. From 4.5 on
+ * it is fine. */
 const contrast = (one: number, other: number) =>
   (Math.max(one, other) + 0.05) / (Math.min(one, other) + 0.05);
 
@@ -100,7 +101,7 @@ export function colour(text: string): Answer | null {
     value: `#${hex.toUpperCase()}`,
     copy: `#${hex}`,
     swatch: rgb,
-    note: `Contrast ${onWhite.toFixed(1)} on white, ${onBlack.toFixed(1)} on black`,
+    note: `${onWhite.toFixed(1)} on white, ${onBlack.toFixed(1)} on black`,
     details: [
       { label: "RGB", value: rgb },
       { label: "HSL", value: hsl },
