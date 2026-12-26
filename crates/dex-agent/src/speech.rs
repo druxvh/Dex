@@ -2,6 +2,9 @@
 //!
 //! OpenAI, Groq and local servers such as `whisper.cpp` and Kokoro all speak it.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use dex_core::attention;
 use dex_core::media::{AudioChunk, MIC_SAMPLE_RATE};
 use dex_core::settings::is_local;
@@ -91,6 +94,8 @@ pub struct Ears {
     is_local: bool,
     model: String,
     key: Option<SecretString>,
+    /// The server has refused to say how sure it is.
+    is_curt: Arc<AtomicBool>,
 }
 
 impl Ears {
@@ -103,6 +108,7 @@ impl Ears {
             is_local: is_local(base_url),
             model: model.to_owned(),
             key,
+            is_curt: Arc::default(),
         }
     }
 
@@ -119,6 +125,25 @@ impl Ears {
         samples: &[i16],
         hint: Option<&str>,
     ) -> Result<Transcript, ServiceError> {
+        let in_detail = self.is_local && !self.is_curt.load(Ordering::Relaxed);
+        let heard = self.ask(samples, hint, in_detail).await;
+        if !in_detail
+            || !matches!(heard, Err(ServiceError::Invalid { .. } | ServiceError::Rejected { .. }))
+        {
+            return heard;
+        }
+        // Not every server knows that format.
+        let transcript = self.ask(samples, hint, false).await?;
+        self.is_curt.store(true, Ordering::Relaxed);
+        Ok(transcript)
+    }
+
+    async fn ask(
+        &self,
+        samples: &[i16],
+        hint: Option<&str>,
+        in_detail: bool,
+    ) -> Result<Transcript, ServiceError> {
         let mut form = Form::new()
             .text("model", self.model.clone())
             .part("file", Part::bytes(wav(samples)).file_name("speech.wav"));
@@ -127,12 +152,15 @@ impl Ears {
         }
         if self.is_local {
             // `whisper.cpp` works through half a minute of silence otherwise, and starts over if
-            // it is not sure of itself. It says how sure it is, and need not work out the language
-            // for that. Other servers ignore what they do not know, but only those on this
-            // computer were tried.
+            // it is not sure of itself. Other servers ignore what they do not know, but only those
+            // on this computer were tried.
             form = form
                 .text("audio_ctx", audio_context(samples.len()).to_string())
-                .text("temperature_inc", "0")
+                .text("temperature_inc", "0");
+        }
+        if in_detail {
+            // It says how sure it is then, and need not work out the language for that.
+            form = form
                 .text("response_format", "verbose_json")
                 .text("no_language_probabilities", "true");
         }
@@ -287,6 +315,24 @@ mod tests {
         assert_eq!(audio_context(0), 256);
         assert_eq!(audio_context(16_000 * 10), 628);
         assert_eq!(audio_context(16_000 * 60), 1_500);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_know_the_format_is_asked_without_it() {
+        let server = MockServer::start().await;
+        let answer = |request: &wiremock::Request| {
+            if String::from_utf8_lossy(&request.body).contains("verbose_json") {
+                return ResponseTemplate::new(400).set_body_string("unknown response_format");
+            }
+            ResponseTemplate::new(200).set_body_json(json!({ "text": "Hey Dex." }))
+        };
+        Mock::given(path("/audio/transcriptions")).respond_with(answer).mount(&server).await;
+        let ears = Ears::new(&server.uri(), "small", None);
+        let silence = vec![0; 16_000];
+        for asked in [2, 3] {
+            assert_eq!(ears.transcribe(&silence, None).await.unwrap().text, "Hey Dex.");
+            assert_eq!(server.received_requests().await.unwrap().len(), asked, "it remembers");
+        }
     }
 
     #[test]
