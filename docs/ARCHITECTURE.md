@@ -405,7 +405,8 @@ is all it can do. It doesn't make Dex the active application.
 ## The landing page
 
 `site` shows what the app does with the app's own parts. The notch, the box, the marks around the
-pointer and the answers come from `ui/src`, so the page can't get out of step with them.
+pointer and the answers come from `ui/src`, so the page can't get out of step with them. They share
+`ui/src/style.css`. What only the settings window needs is in `ui/src/settings/settings.css`.
 
 - **The screen under the headline** plays four scenes (`site/src/stage/scenes.ts`). A scene is a list of
   beats: the same events that the bus sends in the app, and changes to a few plain windows. A test

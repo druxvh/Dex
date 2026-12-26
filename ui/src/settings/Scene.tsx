@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { blur, HEIGHT, painter, WIDTH } from "./landscape";
 
-/** The moments of a round, side by side and one below the other. style.css has the same. */
+/** The moments of a round, side by side and one below the other. settings.css has the same. */
 const COLUMNS = 8;
 const ROWS = 6;
 /** Moments that are worked out at once, so that the window stays quick while it opens. */

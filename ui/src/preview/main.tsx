@@ -3,6 +3,7 @@
  * `#signin`, `#settings`, `#welcome` and `#composer`. Development only: not part of the build.
  */
 import "../style.css";
+import "../settings/settings.css";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { Event } from "../bindings/Event";
