@@ -32,6 +32,11 @@ describe("sums", () => {
       "7 % 3": "1",
       "12,50,000 / 2": "625,000",
       "-3 + 1": "−2",
+      "5!": "120",
+      "3!+5!": "126",
+      "what is 47 x 19!?": "893",
+      "0x10 + 0x20": "48",
+      "0 x 5": "0",
     });
   });
 
@@ -121,6 +126,27 @@ describe("dates", () => {
     expect(ask("days until feb 29")?.note).toContain("2028");
   });
 
+  it("can be long ago", () => {
+    expect(ask("2000 years ago")?.details?.[0]?.value).toBe("0026-11-17");
+    expect(ask("2000 years ago")?.value).toContain("26");
+    expect(ask("2000 years ago")?.value).not.toContain("1926");
+    expect(ask("2000 years ago")?.note).toBe("730485 days ago");
+  });
+
+  it("are the last ones if somebody asks what was", () => {
+    values({
+      "what day was halloween": "Saturday, October 31, 2026",
+      "what day is halloween": "Sunday, October 31, 2027",
+    });
+  });
+
+  it("are no words that JavaScript has for itself", () => {
+    for (const word of ["constructor", "__proto__", "toString"]) {
+      expect(ask(`days until ${word}`), word).toBeNull();
+      expect(ask(`what day is ${word}`), word).toBeNull();
+    }
+  });
+
   it("are those of the user, not of Greenwich", () => {
     const late = { ...moment, now: new Date("2026-11-17T20:00:00Z") };
     expect(answer("today", late)?.value).toBe("Wednesday, November 18, 2026");
@@ -194,6 +220,9 @@ it("translates codes", () => {
     "base64 héllo ✓": "aMOpbGxvIOKckw==",
     "base64 decode aGVsbG8=": "hello",
     "url encode a b&c": "a%20b%26c",
+    "base64 hello!": "aGVsbG8h",
+    "url encode why?": "why%3F",
+    "255 in hex?": "0xFF",
     "url decode a%20b": "a b",
     "255 in hex": "0xFF",
     "0xff to decimal": "255",

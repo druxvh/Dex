@@ -34,6 +34,8 @@ export function sum(text: string, { locale }: Moment): Answer | null {
   const money = new Set(said.match(MONEY));
   if (money.size > 1) return null;
   said = said.replace(MONEY, "");
+  // Before an "x" between two numbers means times.
+  said = said.replace(/\b0x[\da-f]+\b/g, (hex) => String(Number(hex)));
   for (const [words, sign] of SPOKEN) said = said.replace(words, sign);
   // Inside of a function, a comma separates two numbers.
   if (!said.includes("(") || !/[a-z]/.test(said)) {

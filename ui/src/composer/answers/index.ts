@@ -14,8 +14,8 @@ const BEFORE =
   /^(?:(?:hey |ok )?dex[, ]+|please |can you |could you |tell me |calculate |compute |work out )/i;
 const QUESTION = /^(?:what(?:'|’)?s |what is |what are |how much is |how much are )/i;
 
-/** The most particular ones come first. A sum can be made of almost anything. */
-const READERS = [chance, code, colour, time, date, unit, sum];
+/** The most particular ones come first. Sums are the last, as almost anything can be one. */
+const READERS = [chance, code, colour, time, date, unit];
 /** Nobody types more into a small box, and it is read again with every letter. */
 const LONGEST = 500;
 
@@ -31,16 +31,20 @@ export const here = (): Moment => ({
  */
 export function answer(text: string, moment: Moment = here()): Answer | null {
   if (text.length > LONGEST) return null;
-  let said = text.trim().replace(/[?!.\s]+$/, "");
-  while (BEFORE.test(said)) said = said.replace(BEFORE, "");
+  let exact = text.trim();
+  while (BEFORE.test(exact)) exact = exact.replace(BEFORE, "");
+  // Who translates a text wants all of it, and "5!" is not 5.
+  const translated = code(exact);
+  if (translated) return translated;
+  const said = exact.replace(/[?!.\s]+$/, "");
   if (said === "") return null;
-  const bare = said.replace(QUESTION, "").trim();
+  const bare = (words: string) => words.replace(QUESTION, "").trim();
   // Some of them need the question: "what day is it".
-  for (const words of new Set([said, bare])) {
+  for (const words of new Set([said, bare(said)])) {
     for (const read of READERS) {
       const found = read(words, moment);
       if (found) return found;
     }
   }
-  return null;
+  return sum(bare(exact), moment) ?? sum(bare(said), moment);
 }

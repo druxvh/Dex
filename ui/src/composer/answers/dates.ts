@@ -9,20 +9,31 @@ const MONTHS =
   );
 const WEEKDAYS = "sunday monday tuesday wednesday thursday friday saturday".split(" ");
 /** Days with a name that are on the same date every year. */
-const HOLIDAYS: Record<string, [month: number, day: number]> = {
-  "new year": [0, 1],
-  "new years day": [0, 1],
-  "valentines day": [1, 14],
-  halloween: [9, 31],
-  "christmas eve": [11, 24],
-  christmas: [11, 25],
-  xmas: [11, 25],
-  "new years eve": [11, 31],
-};
+const HOLIDAYS = new Map<string, [month: number, day: number]>([
+  ["new year", [0, 1]],
+  ["new years day", [0, 1]],
+  ["valentines day", [1, 14]],
+  ["halloween", [9, 31]],
+  ["christmas eve", [11, 24]],
+  ["christmas", [11, 25]],
+  ["xmas", [11, 25]],
+  ["new years eve", [11, 31]],
+]);
+/** Days with a name that depends on today. */
+const NEAR = new Map([
+  ["today", 0],
+  ["now", 0],
+  ["tomorrow", 1],
+  ["yesterday", -1],
+]);
 const LENGTH_MS = 86_400_000;
 
 /** Days since 1970. Counting with them, no change to summer time can get in the way. */
-const count = ({ year, month, day }: Day) => Math.round(Date.UTC(year, month, day) / LENGTH_MS);
+const count = ({ year, month, day }: Day) => {
+  // `Date.UTC` would take the year 26 for 1926.
+  const date = new Date(0);
+  return Math.round(date.setUTCFullYear(year, month, day) / LENGTH_MS);
+};
 const fromCount = (days: number): Day => {
   const date = new Date(days * LENGTH_MS);
   return { year: date.getUTCFullYear(), month: date.getUTCMonth(), day: date.getUTCDate() };
@@ -66,10 +77,10 @@ export function readDay(text: string, now: Day, looksBack = false): Day | null {
     .replace(/\bvalentine s\b/, "valentines")
     .replace(/\s+/g, " ")
     .trim();
-  const near = { today: 0, now: 0, tomorrow: 1, yesterday: -1 }[said];
+  const near = NEAR.get(said);
   if (near !== undefined) return fromCount(count(now) + near);
 
-  const holiday = HOLIDAYS[said] ?? HOLIDAYS[`${said} day`];
+  const holiday = HOLIDAYS.get(said) ?? HOLIDAYS.get(`${said} day`);
   if (holiday) return resolve(holiday[0], holiday[1], undefined, now, looksBack);
 
   const written = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(said);
@@ -121,7 +132,7 @@ function add(day: Day, number: number, unit: string): Day {
   const months = day.year * 12 + day.month + number * (unit.startsWith("year") ? 12 : 1);
   const [year, month] = [Math.floor(months / 12), ((months % 12) + 12) % 12];
   // A month after 31 January is the last day of February.
-  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const last = fromCount(count({ year, month: month + 1, day: 0 })).day;
   return { year, month, day: Math.min(day.day, last) };
 }
 
@@ -152,7 +163,7 @@ export function date(text: string, moment: Moment): Answer | null {
   }
   const weekday = WEEKDAY.exec(said);
   if (weekday) {
-    const day = readDay(weekday[1] ?? "", now);
+    const day = readDay(weekday[1] ?? "", now, / was /.test(said));
     return day && card(asked, day, now, moment, LONG);
   }
   const between = BETWEEN.exec(said);
