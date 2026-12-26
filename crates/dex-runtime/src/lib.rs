@@ -5,6 +5,7 @@
 
 mod actuate;
 mod approvals;
+pub mod apps;
 mod downlink;
 pub mod permissions;
 mod say;

@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use dex_core::apps::{NoneSuch, is_any_browser, likely};
+use dex_core::apps::{NoneSuch, is_any_browser, likely, typed};
 use dex_core::safety::{Place, Target};
 use dex_core::web::WebAddress;
 
@@ -118,6 +118,30 @@ impl Catalog {
         let process =
             running(&app.path).ok_or_else(|| ActuationError::NotOpen(app.name.clone()))?;
         Ok(Running { app, process })
+    }
+}
+
+/// An application that somebody may be looking for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundApp {
+    /// Its name, in the user's language.
+    pub name: String,
+    /// Where it is installed.
+    pub path: PathBuf,
+}
+
+/// Looks through the installed applications while somebody types. That needs no permission, and
+/// it opens nothing: that is up to [`crate::Desktop`].
+#[derive(Debug, Default)]
+pub struct AppSearch(Catalog);
+
+impl AppSearch {
+    /// Returns up to `most` applications whose names `text` begins, the best first.
+    pub fn find(&mut self, text: &str, most: usize) -> Vec<FoundApp> {
+        let apps = self.0.apps();
+        let names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();
+        let found = typed(text, &names, most).into_iter().map(|index| &apps[index]);
+        found.map(|app| FoundApp { name: app.name.clone(), path: app.path.clone() }).collect()
     }
 }
 

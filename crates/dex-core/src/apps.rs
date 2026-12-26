@@ -98,6 +98,48 @@ pub fn clear(request: &str, names: &[&str]) -> Option<usize> {
     })
 }
 
+/// Returns the positions of the applications that somebody may be looking for who has typed `text`
+/// so far, the best first: "saf" is Safari, "code" Visual Studio Code, and so is "vsc".
+///
+/// Only a suggestion, which the user picks from. What opens is up to [`clear`] and [`likely`].
+#[must_use]
+pub fn typed(text: &str, names: &[&str], most: usize) -> Vec<usize> {
+    let asked = words(text);
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let called = exact(text, names);
+    let mut fitting: Vec<_> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(index, name)| {
+            let rank = if called == Some(index) { 0 } else { rank(&asked, &words(name))? };
+            Some((rank, name.chars().count(), *name, index))
+        })
+        .collect();
+    // The shorter of two names is more of what was typed.
+    fitting.sort_unstable();
+    // One application can be in two places.
+    fitting.dedup_by_key(|(_, _, name, _)| *name);
+    fitting.into_iter().take(most).map(|(.., index)| index).collect()
+}
+
+/// Returns how well what somebody typed begins a name. Less is better.
+fn rank(asked: &[String], own: &[String]) -> Option<u8> {
+    let typed = asked.concat();
+    let begins = |words: &[String]| words.concat().starts_with(&typed);
+    if begins(own) || begins(telling(own)) {
+        return Some(1);
+    }
+    // Each word begins one of the name, in the same order: "vis co".
+    let mut rest = own.iter();
+    if asked.iter().all(|word| rest.any(|own| own.starts_with(word.as_str()))) {
+        return Some(2);
+    }
+    let initials: String = own.iter().filter_map(|word| word.chars().next()).collect();
+    (typed.chars().count() > 1 && initials.starts_with(&typed)).then_some(3)
+}
+
 /// Returns the applications that `text` may be about, because it has a word of their name in it.
 ///
 /// This is what a model needs to know about what is installed. The rest is private.
@@ -182,6 +224,26 @@ mod tests {
             assert_eq!(likely(request, &INSTALLED).map(|at| INSTALLED[at]), Ok(name), "{request}");
             assert_eq!(clear(request, &INSTALLED).map(|at| INSTALLED[at]), Some(name), "{request}");
         }
+    }
+
+    #[test]
+    fn whoever_types_gets_suggestions() {
+        let found = |text| {
+            let found = typed(text, &INSTALLED, 3);
+            found.into_iter().map(|at| INSTALLED[at]).collect::<Vec<_>>()
+        };
+        assert_eq!(found("saf"), ["Safari"]);
+        assert_eq!(found("chr"), ["Google Chrome", "Google Chrome Dev"]);
+        assert_eq!(found("google chrome d"), ["Google Chrome Dev"]);
+        assert_eq!(found("code"), ["Visual Studio Code"]);
+        assert_eq!(found("vsc"), ["Visual Studio Code"]);
+        assert_eq!(found("vis co"), ["Visual Studio Code"]);
+        assert_eq!(found("preferences"), ["System Settings"], "it was called that once");
+        assert_eq!(found("m").len(), 3, "no more than asked for");
+        for text in ["", " ", "...", "afari", "chrome google", "write a poem", "c v s"] {
+            assert_eq!(found(text), [""; 0], "{text}");
+        }
+        assert_eq!(typed("notes", &["Notes", "Notes"], 3).len(), 1, "it is in two places");
     }
 
     #[test]
