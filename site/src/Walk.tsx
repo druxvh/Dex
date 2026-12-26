@@ -79,7 +79,7 @@ function Photo({ name, title }: PhotoProps) {
     <div className="frame" ref={frame}>
       <Dither field={silk} ramps={MIXTURES[theme][name]} moving={isSeen} />
       <img
-        src={`./${name}.png`}
+        src={`./${name}.webp`}
         alt={`Dex’s settings: ${title}`}
         width={1760}
         height={1282}
