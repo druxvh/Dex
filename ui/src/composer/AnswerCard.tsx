@@ -5,7 +5,8 @@ import type { LineProps } from "./Box";
 
 /** From here on, an answer has to be smaller to fit into a line. */
 const WIDE = 13;
-/** And from here on, it is a code and not something to read at a glance. */
+/** And from here on, it gets a line of its own. A code does so sooner, as nobody reads it at a
+ * glance. */
 const LONG = 26;
 
 type Props = Omit<LineProps, "result"> & {
@@ -19,7 +20,9 @@ export function AnswerCard({ id, result, answer, isPicked, copied, onPick, onRun
   const { asked, value, note, swatch, details = [] } = answer;
   const [copy] = result.actions;
   const again = result.actions.find(({ type }) => type === "again");
-  const size = value.length > LONG ? "long" : value.length > WIDE ? "wide" : "short";
+  const isCode = answer.kind === "code" || answer.kind === "chance";
+  const size =
+    value.length > (isCode ? WIDE : LONG) ? "long" : value.length > WIDE ? "wide" : "short";
   return (
     // The keyboard is with the field, which says what is picked.
     <motion.div

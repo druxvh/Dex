@@ -15,6 +15,9 @@
     --accent-trail: #93a4ff;
     --size: 1;
     --tint: 45%;
+    /* Width of the text in the notch, and of the box. A small web page has less room. */
+    --words: 312px;
+    --box: 640px;
 
     /* Corners stay tight: 4 px for small marks, 6 for controls, 8 for cards. The notch and the
        box that opens out of it have their own (see RADIUS in Notch.tsx and Box.tsx). */
@@ -173,7 +176,7 @@
   .notch-status {
     display: flex;
     align-items: center;
-    max-width: calc(312px * var(--size));
+    max-width: calc(var(--words) * var(--size));
     font-weight: 500;
     color: #fff;
   }
@@ -483,7 +486,7 @@
 
   .notch-problem,
   .notch-pause {
-    width: calc(312px * var(--size));
+    width: calc(var(--words) * var(--size));
     color: #fde68a;
     white-space: pre-line;
   }
@@ -495,7 +498,7 @@
   .notch-next {
     display: flex;
     gap: calc(6px * var(--size));
-    max-width: calc(312px * var(--size));
+    max-width: calc(var(--words) * var(--size));
     margin-top: calc(6px * var(--size));
     padding-top: calc(6px * var(--size));
     border-top: 1px solid rgb(255 255 255 / 0.1);
@@ -522,7 +525,7 @@
   }
 
   .question {
-    width: calc(312px * var(--size));
+    width: calc(var(--words) * var(--size));
   }
 
   .question-what {
@@ -554,7 +557,7 @@
   }
 
   .transcript {
-    width: calc(312px * var(--size));
+    width: calc(var(--words) * var(--size));
     max-height: calc(100px * var(--size));
     overflow: hidden;
     text-wrap: pretty;
@@ -731,7 +734,7 @@
   /* The box that opens out of the notch. */
   .box {
     position: relative;
-    width: 640px;
+    width: var(--box);
     max-width: 100%;
     text-align: left;
     color: #fff;
@@ -748,8 +751,8 @@
   .box[data-hangs="true"] .box-inside {
     position: relative;
     left: 50%;
-    width: 640px;
-    margin-left: -320px;
+    width: var(--box);
+    margin-left: calc(var(--box) / -2);
   }
 
   .box-field {
