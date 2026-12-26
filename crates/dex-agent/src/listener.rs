@@ -9,7 +9,7 @@ use std::fmt;
 use std::time::Duration;
 
 use dex_core::attention::{self, Order};
-use dex_core::event::{Attention, Feeling};
+use dex_core::event::Attention;
 use dex_core::kill::Generation;
 use dex_core::media::{MIC_SAMPLE_RATE, SPEECH_PAUSE};
 use futures_util::future::BoxFuture;
@@ -375,7 +375,9 @@ impl<H: Hear> Listener<H> {
             && attention::continues(&first.said);
         let is_thanked = self.thanked.is_some_and(|until| first.began < until);
         match (first.call, attention::order(&first.said)) {
-            (Call::Expected, Some(Order::Enjoy(Feeling::Praised))) if first.answers => {
+            (Call::Expected, Some(Order::Enjoy(feeling)))
+                if first.answers && feeling.can_answer() =>
+            {
                 Noticed::Asked(Order::Task(first.said), first.generation)
             }
             (Call::No, Some(order @ Order::Enjoy(_))) if is_thanked => {

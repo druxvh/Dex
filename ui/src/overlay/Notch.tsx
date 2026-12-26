@@ -32,7 +32,23 @@ export type Form = "rest" | "face" | "open";
 /** How large the eyes are in each. */
 const ZOOM: Record<Form, number> = { rest: 1, face: 1.75, open: 1.12 };
 /** Moods that are worth a larger face. */
-const LARGE: Mood[] = ["waking", "called", "thanked", "praised", "loved"];
+const LARGE: Mood[] = [
+  "waking",
+  "called",
+  "thanked",
+  "praised",
+  "loved",
+  "greeted",
+  "flattered",
+  "petted",
+  "amused",
+  "cheered",
+  "scolded",
+  "dismissed",
+  "spooked",
+  "danced",
+  "dizzy",
+];
 
 type Props = {
   overlay: Overlay;
@@ -46,6 +62,8 @@ type Props = {
   near?: boolean;
   /** Height of the camera housing that it goes around. */
   inset?: number;
+  /** Another size than those in the settings. `--size` has to say the same. */
+  scale?: number;
 };
 
 /** The notch at the top of the screen: Dex's face, and what it is doing. */
@@ -55,11 +73,12 @@ export function Notch(props: Props) {
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const { appearance, can_blur } = look;
   const { background, beam, position } = appearance;
-  const followed = useMood(overlay, appearance.expressive);
+  const followed = useMood(overlay, appearance.expressive, near);
   const mood = forced ?? followed;
   const target = lookedAt(overlay, mood);
-  const scale = SCALE[appearance.size];
-  const content = contentOf(overlay, appearance.show_captions, near);
+  const scale = props.scale ?? SCALE[appearance.size];
+  // A face that needs the room gets it before the hint does.
+  const content = contentOf(overlay, appearance.show_captions, near && !LARGE.includes(mood));
   const form: Form = content ? "open" : LARGE.includes(mood) ? "face" : "rest";
   const radius = RADIUS[form] * scale;
   // Also renders when the notch starts to leave, so the glass leaves with it.
@@ -101,7 +120,7 @@ export function Notch(props: Props) {
           <Ears size={EAR * scale} background={background} />
           <span className="glass" data-background={background} data-preview={preview} />
           {beam !== "off" && <Beam {...size} radius={radius} state={lightOf(overlay) ?? "off"} />}
-          <Sparks mood={mood} scale={scale} />
+          <Sparks mood={mood} />
           <div className="notch-clip" style={{ paddingTop: inset }}>
             <motion.div layout="position" transition={GROW} className="notch-row">
               <div className="notch-face">
@@ -109,8 +128,8 @@ export function Notch(props: Props) {
                   <Eyes
                     mood={mood}
                     shape={appearance.eyes}
-                    scale={scale}
                     toward={target && directionTo(target, position)}
+                    watches={appearance.expressive}
                   />
                 </motion.div>
                 {form === "rest" && appearance.show_name && <span className="wordmark">dex</span>}
@@ -164,10 +183,14 @@ function lightOf({ state, asking, followUp }: Overlay): AgentState | undefined {
   return state !== "idle" || asking !== null || followUp ? state : undefined;
 }
 
-/** The direction from the notch to a spot on the screen, from -1 to 1 each way. */
+/**
+ * The direction from the notch to a spot on the screen, from -1 to 1 each way. What is close by is
+ * worth turning the eyes for, and from there on it is only a little more.
+ */
 export function directionTo({ x, y }: Point, position: Position): Point {
   const from = { left: 0.1, center: 0.5, right: 0.9 }[position];
-  return { x: Math.max(-1, Math.min(1, (x - from) * 2)), y: Math.min(1, y * 1.3) };
+  const way = x - from;
+  return { x: way / (Math.abs(way) + 0.12), y: y / (y + 0.3) };
 }
 
 type Content = { key: string; body: ReactNode };

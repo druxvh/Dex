@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Accent } from "../bindings/Accent";
 import type { Appearance } from "../bindings/Appearance";
 import { ACCENTS, lookStyle } from "../lib/look";
+import { usePagePointer } from "../lib/pointer";
 import { initial, type Overlay } from "../overlay/model";
 import type { Mood } from "../overlay/mood";
 import { Notch } from "../overlay/Notch";
@@ -27,7 +28,7 @@ export function AppearanceSection({ appearance, onChange }: Props) {
           <EyeShapes appearance={appearance} onChange={onChange} />
           <Toggle
             title="Moods"
-            hint="Gets sleepy, smiles, frowns and looks at what it does."
+            hint="Smiles, blushes, gets sleepy, and follows the pointer with its eyes."
             value={appearance.expressive}
             onChange={(expressive) => change({ expressive })}
           />
@@ -188,39 +189,77 @@ function Swatches({ value, onChange }: { value: Accent; onChange: (accent: Accen
 const says = (text: string): Overlay["lines"] => [{ id: 1, speaker: "agent", text, done: true }];
 const running: Overlay = { ...initial, active: true };
 
+type Scene = { title: string; mood: Mood; overlay: Overlay };
+const plain = (title: string, mood: Mood): Scene => ({ title, mood, overlay: running });
+
 /** What the preview can show: a mood, and what is in the notch meanwhile. */
-const SCENES: { title: string; mood: Mood; overlay: Overlay }[] = [
-  { title: "Idle", mood: "idle", overlay: running },
-  { title: "Listening", mood: "listening", overlay: { ...running, state: "listening" } },
-  { title: "Thinking", mood: "thinking", overlay: { ...running, state: "thinking" } },
+const SCENES: { label: string; scenes: Scene[] }[] = [
   {
-    title: "Speaking",
-    mood: "speaking",
-    overlay: { ...running, state: "speaking", lines: says("It’s in the menu, right up there.") },
+    label: "What it does",
+    scenes: [
+      plain("Idle", "idle"),
+      { title: "Listening", mood: "listening", overlay: { ...running, state: "listening" } },
+      { title: "Thinking", mood: "thinking", overlay: { ...running, state: "thinking" } },
+      {
+        title: "Speaking",
+        mood: "speaking",
+        overlay: {
+          ...running,
+          state: "speaking",
+          lines: says("It’s in the menu, right up there."),
+        },
+      },
+      { title: "Working", mood: "focused", overlay: { ...running, state: "thinking" } },
+      plain("Done", "happy"),
+      plain("Asking", "asking"),
+      {
+        title: "Worried",
+        mood: "worried",
+        overlay: { ...running, problem: "The server did not answer. Try again" },
+      },
+      plain("Stopped", "startled"),
+      plain("Drowsy", "drowsy"),
+      plain("Asleep", "asleep"),
+      plain("Waking up", "waking"),
+    ],
   },
-  { title: "Working", mood: "focused", overlay: { ...running, state: "thinking" } },
-  { title: "Happy", mood: "happy", overlay: running },
-  { title: "Called", mood: "called", overlay: { ...running, state: "listening" } },
-  { title: "Thanked", mood: "thanked", overlay: running },
-  { title: "Cool", mood: "praised", overlay: running },
-  { title: "Loved", mood: "loved", overlay: running },
-  { title: "Curious", mood: "asking", overlay: running },
-  { title: "Startled", mood: "startled", overlay: running },
   {
-    title: "Worried",
-    mood: "worried",
-    overlay: { ...running, problem: "The server did not answer. Try again" },
+    label: "What you say to it",
+    scenes: [
+      { title: "Hey Dex", mood: "called", overlay: { ...running, state: "listening" } },
+      plain("Hello", "greeted"),
+      plain("Thanks", "thanked"),
+      plain("Cool", "praised"),
+      plain("Love you", "loved"),
+      plain("You’re cute", "flattered"),
+      plain("Good boy", "petted"),
+      plain("Haha", "amused"),
+      plain("Yay", "cheered"),
+      plain("Let’s dance", "danced"),
+      plain("Boo", "spooked"),
+      plain("Bad Dex", "scolded"),
+      plain("Good night", "dismissed"),
+    ],
   },
-  { title: "Drowsy", mood: "drowsy", overlay: running },
-  { title: "Asleep", mood: "asleep", overlay: running },
-  { title: "Waking up", mood: "waking", overlay: running },
 ];
 const JUSTIFY = { left: "justify-start", center: "justify-center", right: "justify-end" };
 
+/** How long the face is still before it shows the same mood once more. */
+const AGAIN_MS = 160;
+
 function Preview({ appearance }: { appearance: Appearance }) {
-  const [shown, setShown] = useState(0);
-  const scene = SCENES[shown] ?? SCENES[0];
-  if (!scene) return null;
+  const [shown, setShown] = useState<Scene | null>(null);
+  const timer = useRef(0);
+  usePagePointer();
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const play = (scene: Scene) => {
+    window.clearTimeout(timer.current);
+    if (scene === shown) {
+      setShown(null);
+      timer.current = window.setTimeout(() => setShown(scene), AGAIN_MS);
+    } else setShown(scene);
+  };
+  const { mood, overlay } = shown ?? plain("", "idle");
   const look = { appearance, can_blur: true };
   return (
     <>
@@ -230,25 +269,28 @@ function Preview({ appearance }: { appearance: Appearance }) {
         style={lookStyle(look)}
       >
         <Notch
-          overlay={scene.overlay}
+          overlay={overlay}
           look={look}
-          mood={appearance.expressive ? scene.mood : undefined}
+          mood={appearance.expressive ? mood : undefined}
           preview
         />
       </div>
-      <div className="flex flex-wrap gap-1.5">
-        {SCENES.map(({ title }, index) => (
-          <button
-            key={title}
-            type="button"
-            className="chip"
-            aria-pressed={index === shown}
-            onClick={() => setShown(index)}
-          >
-            {title}
-          </button>
-        ))}
-      </div>
+      {SCENES.map(({ label, scenes }) => (
+        <fieldset key={label} className="scenes">
+          <legend className="sr-only">{label}</legend>
+          {scenes.map((scene) => (
+            <button
+              key={scene.title}
+              type="button"
+              className="chip"
+              aria-pressed={scene === shown}
+              onClick={() => play(scene)}
+            >
+              {scene.title}
+            </button>
+          ))}
+        </fieldset>
+      ))}
     </>
   );
 }

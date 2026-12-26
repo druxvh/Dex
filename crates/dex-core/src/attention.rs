@@ -58,14 +58,19 @@ const LINKS: [&str; 5] = ["and", "then", "also", "plus", "or"];
 /// What speech recognition makes of silence, and politeness that needs no answer.
 const IDLE_TALK: [&str; 2] = ["you", "bye"];
 
-/// Kind words. Whoever says nothing else wants nothing.
+/// Kind words, and other small talk. Whoever says nothing else wants nothing.
 const KIND: &[(&[&str], Feeling)] = &[
-    (&["thanks", "thank you", "thank u", "thx", "many thanks"], Feeling::Thanked),
+    (&["thanks", "thank you", "thank u", "thx", "many thanks", "appreciate it"], Feeling::Thanked),
     (
         &[
             "cool",
+            "good",
             "nice",
             "great",
+            "excellent",
+            "fantastic",
+            "impressive",
+            "bravo",
             "awesome",
             "amazing",
             "perfect",
@@ -87,11 +92,95 @@ const KIND: &[(&[&str], Feeling)] = &[
         &["love you", "i love you", "we love you", "love ya", "love it", "i love it", "love this"],
         Feeling::Loved,
     ),
+    (
+        &[
+            "hello",
+            "hi",
+            "hey",
+            "hi there",
+            "hey there",
+            "hello there",
+            "good morning",
+            "good afternoon",
+            "good evening",
+            "whats up",
+            "nice to meet",
+        ],
+        Feeling::Greeted,
+    ),
+    (
+        &["cute", "adorable", "sweet", "lovely", "pretty", "beautiful", "gorgeous", "handsome"],
+        Feeling::Flattered,
+    ),
+    (
+        &["good boy", "good girl", "good bot", "good robot", "pat pat", "sorry", "im sorry"],
+        Feeling::Petted,
+    ),
+    (
+        &["ha", "haha", "hahaha", "hehe", "lol", "lmao", "funny", "hilarious", "good one"],
+        Feeling::Amused,
+    ),
+    (
+        &[
+            "yay",
+            "hooray",
+            "hurray",
+            "woohoo",
+            "woo hoo",
+            "yippee",
+            "cheers",
+            "congrats",
+            "congratulations",
+            "high five",
+            "we did it",
+            "happy birthday",
+            "happy new year",
+            "merry christmas",
+        ],
+        Feeling::Cheered,
+    ),
+    (
+        &[
+            "bad",
+            "bad boy",
+            "bad girl",
+            "bad bot",
+            "stupid",
+            "dumb",
+            "useless",
+            "terrible",
+            "suck",
+            "hate you",
+            "i hate you",
+            "shame on",
+        ],
+        Feeling::Scolded,
+    ),
+    (
+        &[
+            "good night",
+            "goodnight",
+            "bye",
+            "bye bye",
+            "goodbye",
+            "good bye",
+            "see you",
+            "see ya",
+            "see you later",
+            "see you tomorrow",
+            "sleep well",
+            "sweet dreams",
+        ],
+        Feeling::Dismissed,
+    ),
+    (&["boo"], Feeling::Spooked),
+    (&["dance", "lets dance", "dance for me", "dance with me", "do a dance"], Feeling::Danced),
 ];
 /// Words around those that change nothing.
-const WARMTH: [&str; 24] = [
-    "oh", "wow", "ok", "okay", "yeah", "yes", "aw", "that", "thats", "was", "you", "youre", "are",
-    "so", "very", "really", "much", "a", "lot", "too", "and", "man", "buddy", "dex",
+const WARMTH: [&str; 27] = [
+    "oh", "wow", "ok", "okay", "yeah", "yes", "aw", "aww", "that", "thats", "was", "im", "you",
+    "youre", "are", "so", "very", "really", "much", "a", "lot", "too", "and", "man", "buddy",
+    "please", "dex",
 ];
 
 /// Returns what follows Dex's name, if `text` calls it. That can be nothing.
@@ -154,13 +243,13 @@ pub fn order(text: &str) -> Option<Order> {
     Some(Order::Task(text.trim().to_owned()))
 }
 
-/// Returns whether `text` is nothing but kind words.
+/// Returns whether `text` is nothing but small talk.
 #[must_use]
 pub fn is_kind(text: &str) -> bool {
     feeling(&words(text)).is_some()
 }
 
-/// Returns what kind words do to Dex, or `None` if anything else is said with them. The last of
+/// Returns what small talk does to Dex, or `None` if anything else is said with it. The last of
 /// several counts: "cool, thanks".
 fn feeling(words: &[Word]) -> Option<Feeling> {
     let mut rest = words;
@@ -468,6 +557,31 @@ mod tests {
             ("You're the best", Feeling::Praised),
             ("love you", Feeling::Loved),
             ("Aw, I love you so much!", Feeling::Loved),
+            ("Hello!", Feeling::Greeted),
+            ("Good morning, Dex.", Feeling::Greeted),
+            ("You're so cute", Feeling::Flattered),
+            ("Good boy.", Feeling::Petted),
+            ("I'm so sorry", Feeling::Petted),
+            ("Ha ha ha!", Feeling::Amused),
+            ("That was funny", Feeling::Amused),
+            ("Yay, we did it!", Feeling::Cheered),
+            ("Bad Dex!", Feeling::Scolded),
+            ("Shame on you.", Feeling::Scolded),
+            ("Good night.", Feeling::Dismissed),
+            ("Bye, Dex.", Feeling::Dismissed),
+            ("See you later!", Feeling::Dismissed),
+            ("Boo!", Feeling::Spooked),
+            ("Dance, please", Feeling::Danced),
+            // The landing page says these to it.
+            ("Thanks", Feeling::Thanked),
+            ("Cool", Feeling::Praised),
+            ("You\u{2019}re cute", Feeling::Flattered),
+            ("Haha", Feeling::Amused),
+            ("Yay!", Feeling::Cheered),
+            ("Good boy", Feeling::Petted),
+            ("Let\u{2019}s dance", Feeling::Danced),
+            ("Bad Dex", Feeling::Scolded),
+            ("Good night", Feeling::Dismissed),
         ] {
             assert_eq!(order(text), Some(Order::Enjoy(feeling)), "{text}");
         }
@@ -479,7 +593,11 @@ mod tests {
             "play Love You",
             "no thanks to Bob",
             "write thank you",
-            "good night",
+            "write hello",
+            "good night mode",
+            "play dance music",
+            "is this a good one or a bad one",
+            "find a pretty picture",
         ] {
             assert!(matches!(order(text), Some(Order::Task(_))), "{text}");
         }

@@ -44,8 +44,9 @@ The app is then in `target/release/bundle/macos`.
 other people until then. When it asks you something, you can answer without the name. Ask for
 several things in a row, and it does one after the other. "Dex, stop" stops it.
 
-It perks up when you call it. Say "thanks", "cool" or "love you" and see what happens. That costs no
-tokens.
+Talk to it like you would to a pet: "hello", "thanks", "you're so cute", "haha", "boo", "let's dance",
+"good night". It follows your pointer with its eyes, and it likes to be stroked. None of that costs a
+token.
 
 If you'd rather have it react to every word, choose **Always** in **Settings → Voice**.
 

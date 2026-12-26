@@ -77,7 +77,7 @@ export function Box(props: Props) {
             animate={{ opacity: open ? 1 : 0 }}
           >
             <div className="box-field">
-              <Eyes mood={mood} shape={appearance.eyes} scale={1.25} toward={toward} />
+              <Eyes mood={mood} shape={appearance.eyes} toward={toward} />
               <input
                 ref={field}
                 value={text}

@@ -113,7 +113,7 @@ pub enum Cue {
     Rest,
 }
 
-/// A kind word for Dex, which shows in its face. It asks for nothing.
+/// What small talk does to Dex, which shows in its face. It asks for nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Feeling {
@@ -123,6 +123,33 @@ pub enum Feeling {
     Praised,
     /// "Love you."
     Loved,
+    /// "Hello", "good morning".
+    Greeted,
+    /// "You're so cute."
+    Flattered,
+    /// "Good boy", "sorry".
+    Petted,
+    /// "Haha."
+    Amused,
+    /// "Yay", "congratulations".
+    Cheered,
+    /// "Bad Dex."
+    Scolded,
+    /// "Good night", "see you later".
+    Dismissed,
+    /// "Boo!"
+    Spooked,
+    /// "Let's dance."
+    Danced,
+}
+
+impl Feeling {
+    /// Returns whether the words for it can be the answer to a question: "Great" is a yes, and
+    /// "hello" may be what Dex should write. Nobody answers with thanks.
+    #[must_use]
+    pub const fn can_answer(self) -> bool {
+        !matches!(self, Self::Thanked | Self::Loved)
+    }
 }
 
 /// Something that happened, for any loop or window that cares.

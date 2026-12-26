@@ -24,15 +24,15 @@
 
   .brand-eyes {
     display: inline-flex;
-    gap: 4px;
+    gap: 4.5px;
   }
 
   .brand-eyes::before,
   .brand-eyes::after {
     content: "";
-    width: 4px;
-    height: 11px;
-    border-radius: 1.5px;
+    width: 5px;
+    height: 9px;
+    border-radius: 99px;
     background: linear-gradient(180deg, #fff, color-mix(in srgb, var(--accent) 60%, #fff));
   }
 
@@ -379,6 +379,13 @@
     background: var(--color-ink);
   }
 
+  .scenes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 1px;
+    margin: 0 -8px;
+  }
+
   /* The top of a small screen, with its menu bar. */
   .stage {
     position: relative;
@@ -713,15 +720,14 @@
   }
 
   .welcome-eyes {
-    gap: 11px;
+    gap: 18px;
     margin-bottom: 26px;
   }
 
   .welcome-eyes::before,
   .welcome-eyes::after {
-    width: 12px;
-    height: 32px;
-    border-radius: 4px;
+    width: 19px;
+    height: 31px;
     box-shadow: 0 0 26px color-mix(in srgb, var(--accent) 50%, transparent);
   }
 

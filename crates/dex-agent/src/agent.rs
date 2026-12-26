@@ -11,7 +11,7 @@ use dex_core::attention::{self, Order};
 use dex_core::command::Output;
 use dex_core::event::{
     ActionStatus, AgentMessage, AgentState, Attention, Caption, ClientMessage, DesktopContext,
-    Feeling, Speaker,
+    Speaker,
 };
 use dex_core::geometry::DisplayId;
 use dex_core::instant;
@@ -255,7 +255,7 @@ impl Desk {
     async fn read(&mut self, text: &str, generation: Generation) {
         // The name is not needed here, but people type it all the same.
         match attention::order(attention::without_name(text)) {
-            Some(Order::Enjoy(Feeling::Praised)) if is_asked(&self.history) => {
+            Some(Order::Enjoy(feeling)) if feeling.can_answer() && is_asked(&self.history) => {
                 self.obey(Order::Task(text.to_owned()), generation).await;
             }
             Some(order) => self.obey(order, generation).await,
@@ -386,7 +386,7 @@ fn remember(history: &mut Vec<Exchange>, progress: &Mutex<Progress>) {
     history.push(Exchange { user, agent });
 }
 
-/// Returns whether Dex has asked something last. Then "great" is a yes, and not a kind word.
+/// Returns whether Dex has asked something last. Then "great" is a yes, and not small talk.
 fn is_asked(history: &[Exchange]) -> bool {
     history.last().is_some_and(|last| last.agent.contains('?'))
 }
@@ -487,7 +487,7 @@ impl Turn {
         let told = match attention::order(attention::without_name(&user)) {
             Some(Order::Stop { then: None }) => return Ok(()),
             Some(Order::Enjoy(feeling))
-                if feeling != Feeling::Praised || !is_asked(&self.history) =>
+                if !feeling.can_answer() || !is_asked(&self.history) =>
             {
                 let _ = self.messages.send(AgentMessage::Feeling { feeling }).await;
                 return Ok(());
@@ -984,7 +984,7 @@ fn millis(from: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use dex_core::action::{Key, Loudness};
-    use dex_core::event::Control;
+    use dex_core::event::{Control, Feeling};
     use dex_core::geometry::Point;
     use dex_core::settings::{ModelChoice, Pace, Provider};
     use dex_transport::DesktopEnd;

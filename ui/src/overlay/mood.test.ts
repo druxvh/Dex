@@ -50,6 +50,37 @@ it("wakes up, gets bored, falls asleep, and is back at once", () => {
   expect(result.current).toBe("idle");
 });
 
+it("goes to sleep after a good night, and wakes up when it is called", () => {
+  const { result, rerender } = follow(initial);
+  let overlay = play([{ type: "feeling", feeling: "dismissed" }]);
+  rerender({ overlay });
+  expect(result.current).toBe("dismissed");
+  pass(FLASH_MS.dismissed);
+  expect(result.current).toBe("asleep");
+  overlay = play([{ type: "hearing", text: "" }], overlay);
+  rerender({ overlay });
+  expect(result.current).toBe("called");
+  pass(FLASH_MS.called);
+  expect(result.current, "it is awake again").toBe("idle");
+});
+
+it("has little habits while nothing is going on", () => {
+  const { result } = follow(initial);
+  const seen = new Set<string>();
+  for (let second = 0; second < 44; second++) {
+    seen.add(result.current);
+    pass(1000);
+  }
+  seen.delete("idle");
+  expect(seen.size).toBeGreaterThan(0);
+  for (const mood of seen) expect(["winking", "humming"]).toContain(mood);
+});
+
+it("looks up when the pointer comes, unless it is busy", () => {
+  expect(moodOf(initial, null, true)).toBe("curious");
+  expect(moodOf(play([{ type: "state", state: "thinking" }]), null, true)).toBe("thinking");
+});
+
 it("perks up at its name, and enjoys kind words whatever it is doing", () => {
   const { result, rerender } = follow(initial);
   const called = play([
@@ -64,7 +95,7 @@ it("perks up at its name, and enjoys kind words whatever it is doing", () => {
   expect(play([{ type: "hearing", text: "open" }], called).flash).toEqual(called.flash);
 
   let overlay = play([{ type: "state", state: "thinking" }], called);
-  for (const feeling of ["thanked", "praised", "loved"] as const) {
+  for (const feeling of ["thanked", "praised", "loved", "amused", "scolded", "danced"] as const) {
     overlay = play([{ type: "feeling", feeling }], overlay);
     rerender({ overlay });
     expect(result.current).toBe(feeling);

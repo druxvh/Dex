@@ -67,9 +67,10 @@ rests until someone says its name, and nothing before that reaches the model.
   longer read. A request wakes both, and waits up to a second for the first picture. A remote agent
   always gets the picture, since it could not tell a rest from a bad connection.
 
-- **Kind words** such as "thanks", "cool" and "love you" are recognised by `dex_core::attention` too.
-  They only show in Dex's face, interrupt nothing and reach no model. In the eight seconds after a task
-  they need no name. If Dex has just asked something, "great" is an answer and goes to the model.
+- **Small talk** such as "hello", "thanks", "love you", "haha" and "good night" is recognised by
+  `dex_core::attention` too. It only shows in Dex's face, interrupts nothing and reaches no model. In
+  the eight seconds after a task it needs no name. If Dex has just asked something, "great" is an
+  answer and goes to the model.
 
 An approval is never given by voice: anyone, or a loudspeaker, could say yes.
 
@@ -360,9 +361,16 @@ rest it is as high as the menu bar and shows only the eyes. For a moment that is
 as being called, it is larger. With something to say it opens: the eyes on the left, and next to them
 in words what Dex is doing. It has light only while Dex does something.
 
-**The eyes** show a mood (`ui/src/overlay/mood.ts`). It follows from the agent's state and from
-what just happened: waking up, working, pointing, asking, happy, startled, worried, and drowsy or
-asleep when nothing goes on. Without moods, only the four states of the agent are left.
+**The face** shows a mood (`ui/src/overlay/mood.ts`). It follows from the agent's state, from what
+just happened, from what somebody said to Dex, and from the pointer, which it likes to be stroked with.
+When nothing goes on it winks and hums now and then, and falls asleep. Without moods, only the four
+states of the agent are left.
+
+- `faces.ts` is the table of what each mood looks like, and `glyphs.tsx` has the drawings. Eyes that
+  become something else do so behind closed lids.
+- `face.css` is how each mood moves. The face is on the screen all day, so the browser moves it on its
+  own, with transforms and opacity, and without a script for every frame.
+- `npm run dev` shows all of them side by side on `preview.html#faces`.
 
 **The glass** is a `NSVisualEffectView` behind the page (`src-tauri/src/glass.rs`), because a web
 view can't blur other apps' windows. The page tells it in every frame of an animation where the
@@ -401,6 +409,9 @@ every click through. It is there only while the notch rests, so none of Dex's ow
 it, and only in the middle: on the sides, clicks belong to the menus and icons of the system. It never
 gets larger than a notch, whatever a page says. A click on it opens the box, and that
 is all it can do. It doesn't make Dex the active application.
+
+While Dex has nothing to do, the same file tells the overlay where the pointer is, up to 17 times a
+second, so that the eyes can follow it. Nobody else learns of it, and it stops with a plain face.
 
 ## The landing page
 

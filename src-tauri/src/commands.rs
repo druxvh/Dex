@@ -116,8 +116,8 @@ pub(crate) fn set_glass(window: WebviewWindow, pane: Option<Pane>) -> Result<()>
     Ok(glass::place(&window, pane)?)
 }
 
-/// Tells which part of the display the notch and its light cover, and where the notch itself is
-/// while it rests and can be clicked.
+/// Tells which part of the display the notch and its light cover, where the notch itself is while it
+/// rests and can be clicked, and whether Dex has time to watch the pointer.
 #[tauri::command]
 #[expect(clippy::needless_pass_by_value, reason = "Tauri passes state by value")]
 pub(crate) fn notch_bounds(
@@ -125,8 +125,10 @@ pub(crate) fn notch_bounds(
     dex: State<'_, Dex>,
     area: Option<Rect>,
     rest: Option<Rect>,
+    watches: bool,
 ) -> Result<()> {
     dex.engine.set_notch(area);
+    handle::watch_pointer(&app, watches)?;
     Ok(handle::place(&app, rest)?)
 }
 

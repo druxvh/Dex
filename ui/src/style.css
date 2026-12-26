@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@fontsource/exo-2/latin-300-italic.css";
+@import "./overlay/face.css" layer(components);
 
 @theme {
   --color-ink: #0a0b0d;
@@ -157,6 +158,11 @@
     align-items: center;
     gap: calc(8px * var(--size));
     height: calc(20px * var(--size));
+  }
+
+  /* The cheeks need some room. */
+  .notch[data-form="open"] .notch-face {
+    margin-right: calc(3px * var(--size));
   }
 
   .wordmark {
@@ -360,128 +366,6 @@
   .light-tail,
   .light-counter {
     background: radial-gradient(closest-side, var(--accent-trail) 0, transparent);
-  }
-
-  .eyes {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: calc(20px * var(--size));
-  }
-
-  .eye-gaze {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: calc(8px * var(--size));
-  }
-
-  .eye {
-    --round: 999px;
-    position: relative;
-    display: block;
-    width: calc(6.5px * var(--size));
-    height: calc(15px * var(--size));
-  }
-
-  .eye[data-shape="round"] {
-    width: calc(11px * var(--size));
-    height: calc(11px * var(--size));
-  }
-
-  .eye[data-shape="block"] {
-    --round: calc(2.5px * var(--size));
-    width: calc(10px * var(--size));
-    height: calc(12px * var(--size));
-  }
-
-  .eye-lid {
-    position: absolute;
-    inset: 0;
-    border-radius: var(--round);
-    background: linear-gradient(180deg, #fff, color-mix(in srgb, var(--accent) 24%, #fff));
-  }
-
-  /* The upper half of a ring: an eye that smiles. */
-  .eye-smile {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: calc(13px * var(--size));
-    height: calc(13px * var(--size));
-    margin: calc(-4px * var(--size)) 0 0 calc(-6.5px * var(--size));
-    border: calc(2.8px * var(--size)) solid #fff;
-    border-radius: 50%;
-    clip-path: inset(0 0 52% 0);
-    opacity: 0;
-  }
-
-  .eye-heart {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: calc(14px * var(--size));
-    height: calc(12.6px * var(--size));
-    margin: calc(-6px * var(--size)) 0 0 calc(-7px * var(--size));
-    fill: #ff7d9c;
-    opacity: 0;
-  }
-
-  .eye-shades {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: calc(37px * var(--size));
-    height: calc(13px * var(--size));
-    margin: calc(-7px * var(--size)) 0 0 calc(-18.5px * var(--size));
-    fill: #fff;
-    opacity: 0;
-  }
-
-  .eye-glint {
-    fill: none;
-    stroke: #0a0b0d;
-    stroke-width: 1.6;
-    stroke-linecap: round;
-  }
-
-  /* From the lower edge of the notch, over whatever is below it. */
-  .sparks {
-    position: absolute;
-    bottom: 0;
-    left: 50%;
-    fill: var(--accent);
-    filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.45));
-  }
-
-  .sparks[data-kind="loved"] {
-    fill: #ff7d9c;
-  }
-
-  .sparks svg {
-    position: absolute;
-    top: 0;
-    left: 0;
-  }
-
-  .notch-called {
-    position: absolute;
-    inset: 0;
-    border: 2px solid var(--accent);
-    border-radius: inherit;
-    animation: pulse-out 0.65s ease-out both;
-  }
-
-  .eye-glow {
-    position: absolute;
-    inset: calc(-6px * var(--size)) calc(-7px * var(--size));
-    border-radius: 50%;
-    background: radial-gradient(
-      closest-side,
-      color-mix(in srgb, var(--accent) 55%, transparent),
-      transparent
-    );
-    opacity: 0.35;
   }
 
   .notch-problem,
@@ -756,6 +640,7 @@
   }
 
   .box-field {
+    --zoom: 1.25;
     display: flex;
     align-items: center;
     gap: 15px;

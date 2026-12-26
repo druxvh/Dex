@@ -14,7 +14,7 @@ export type Highlight = { id: number; area: Rect; label: string | null };
 export type Flash = {
   /** Grows with every flash, so two of the same kind in a row are two. */
   id: number;
-  mood: "waking" | "happy" | "startled" | "focused" | "called" | Feeling;
+  mood: "waking" | "happy" | "startled" | "focused" | "called" | "dizzy" | Feeling;
   /** Where on the screen it happened. */
   at: Point | null;
 };
@@ -56,7 +56,8 @@ export type Overlay = {
   interrupted: boolean;
 };
 
-export type Change = Event | { type: "quiet" };
+/** Also what happens to Dex in the window itself. */
+export type Change = Event | { type: "quiet" } | { type: "dizzy" };
 
 export const initial: Overlay = {
   active: false,
@@ -122,6 +123,8 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
     }
     case "feeling":
       return flashed(overlay, change.feeling);
+    case "dizzy":
+      return flashed(overlay, "dizzy");
     case "queue":
       return { ...overlay, tasks: change.tasks };
     case "follow_up":

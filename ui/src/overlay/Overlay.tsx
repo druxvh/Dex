@@ -2,8 +2,9 @@ import { AnimatePresence } from "motion/react";
 import { useEffect, useReducer, useState } from "react";
 import type { Position } from "../bindings/Position";
 import type { Rect } from "../bindings/Rect";
-import { ipc, onEvent, onHover } from "../lib/ipc";
+import { ipc, onEvent, onHover, onPointer } from "../lib/ipc";
 import { type Look, lookStyle, PLAIN_LOOK } from "../lib/look";
+import { movePointer, useStrokes } from "../lib/pointer";
 import { Hands } from "./Hands";
 import { Highlights } from "./Highlights";
 import { initial, reduce } from "./model";
@@ -73,14 +74,24 @@ export function Overlay() {
   const visible = active || problem !== null;
   // While Dex works, clicks have to go through: some of them are its own. And on the left and the
   // right, they belong to the menus and icons of the system under the notch.
-  const rests = active && isQuiet(overlay) && position === "center";
+  const hasTime = active && isQuiet(overlay);
+  const rests = hasTime && position === "center";
+  const watches = hasTime && look.appearance.expressive;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the bounds are those on this display
   useEffect(() => {
     const area = visible && size ? covered(size, position, screen, GLOW) : null;
     const rest = rests && size ? covered(size, position, screen, 0) : null;
-    ipc.notchBounds(area, rest).catch(console.error);
-  }, [visible, rests, size, position, screen, moves]);
+    ipc.notchBounds(area, rest, watches).catch(console.error);
+  }, [visible, rests, watches, size, position, screen, moves]);
   useEffect(() => onHover(setNear), []);
+  useEffect(
+    () =>
+      onPointer(({ x, y }) => movePointer({ x: x * window.innerWidth, y: y * window.innerHeight })),
+    [],
+  );
+  useStrokes(near && watches, (kind) =>
+    change(kind === "rub" ? { type: "dizzy" } : { type: "feeling", feeling: "petted" }),
+  );
   // What says that the pointer has left is gone when Dex gets busy.
   useEffect(() => {
     if (!rests) setNear(false);

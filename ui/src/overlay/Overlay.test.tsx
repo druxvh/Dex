@@ -3,13 +3,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Event } from "../bindings/Event";
 import type { Position } from "../bindings/Position";
 import { PLAIN_LOOK } from "../lib/look";
+import { FLASH_MS } from "./mood";
 import { Overlay } from "./Overlay";
 
 const app = vi.hoisted(() => ({
-  bounds: vi.fn(async (_area: unknown, _rest: unknown) => {}),
+  bounds: vi.fn(async (_area: unknown, _rest: unknown, _watches: boolean) => {}),
   send: (_: unknown) => {},
   hover: (_: boolean) => {},
+  point: (_: { x: number; y: number }) => {},
   position: "center" as string,
+  expressive: true,
 }));
 vi.mock("../lib/ipc", () => ({
   ipc: {
@@ -18,7 +21,11 @@ vi.mock("../lib/ipc", () => ({
       inset: 0,
       look: {
         ...PLAIN_LOOK,
-        appearance: { ...PLAIN_LOOK.appearance, position: app.position as Position },
+        appearance: {
+          ...PLAIN_LOOK.appearance,
+          position: app.position as Position,
+          expressive: app.expressive,
+        },
       },
     }),
     notchBounds: app.bounds,
@@ -30,6 +37,10 @@ vi.mock("../lib/ipc", () => ({
   },
   onHover: (handle: (isNear: boolean) => void) => {
     app.hover = handle;
+    return () => {};
+  },
+  onPointer: (handle: (at: { x: number; y: number }) => void) => {
+    app.point = handle;
     return () => {};
   },
 }));
@@ -52,8 +63,18 @@ const show = async (position: Position) => {
   await act(async () => void render(<Overlay />));
 };
 
-beforeEach(() => app.bounds.mockClear());
-afterEach(cleanup);
+/** Whether it wanted to know where the pointer is. */
+const watches = () => app.bounds.mock.lastCall?.[2];
+const mood = () => document.querySelector(".eyes")?.getAttribute("data-mood");
+
+beforeEach(() => {
+  app.bounds.mockClear();
+  app.expressive = true;
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 it("can be clicked in the middle, while it rests", async () => {
   await show("center");
@@ -79,8 +100,44 @@ it("is placed again on a display that is just as large", async () => {
   expect(rest()).not.toBeNull();
 });
 
-it("forgets the pointer when Dex gets busy", async () => {
+it("watches the pointer only while there is nothing better to do", async () => {
+  for (const position of ["left", "center"] as const) {
+    await show(position);
+    expect(watches(), position).toBe(true);
+    send({ type: "state", state: "thinking" });
+    expect(watches(), position).toBe(false);
+    cleanup();
+  }
+  app.expressive = false;
   await show("center");
+  expect(watches(), "a plain face looks at nothing").toBe(false);
+});
+
+it("likes to be stroked, but not too much", async () => {
+  vi.useFakeTimers();
+  await show("center");
+  act(() => app.hover(true));
+  const stroke = (times: number, every: number) => {
+    for (let time = 0; time < times; time++) {
+      act(() => {
+        app.point({ x: time % 2 ? 0.52 : 0.48, y: 0.01 });
+        vi.advanceTimersByTime(every);
+      });
+    }
+    act(() => vi.advanceTimersByTime(100));
+  };
+  stroke(1, 200);
+  expect(mood()).not.toBe("petted");
+  stroke(6, 200);
+  expect(mood()).toBe("petted");
+  stroke(16, 60);
+  expect(mood()).toBe("dizzy");
+});
+
+it("forgets the pointer when Dex gets busy", async () => {
+  vi.useFakeTimers();
+  await show("center");
+  act(() => vi.advanceTimersByTime(FLASH_MS.waking));
   act(() => app.hover(true));
   expect(screen.getByText(/Ask Dex/)).toBeTruthy();
   // The window that would say that the pointer has left is gone now.
