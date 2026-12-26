@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { App } from "../lib/ipc";
 import { answer } from "./answers";
 import { type Action, type Result, suggest, wantedApp } from "./suggest";
@@ -47,15 +47,33 @@ export function useBox(host: Host) {
       isCurrent = false;
     };
   }, [host, name]);
-  // Until the new ones are there, those of a shorter text may no longer fit.
-  const apps = name.startsWith(found.name) && found.name !== "" ? found.apps : [];
-  const results = useMemo(() => suggest(text, worked, apps), [text, worked, apps]);
+  const results = useMemo(() => {
+    // Until the new ones are there, some of those for a shorter text still fit.
+    const fits = (app: App) => app.name.toLowerCase().includes(name.toLowerCase());
+    const isOld = found.name !== name;
+    const isShorter = found.name !== "" && name.startsWith(found.name);
+    const apps = isOld ? found.apps.filter((app) => isShorter && fits(app)) : found.apps;
+    return suggest(text, worked, apps);
+  }, [text, worked, found, name]);
   const at = Math.min(picked, results.length - 1);
   const result = results[at] as Result;
 
-  useEffect(() => () => timers.current.forEach(clearTimeout), []);
+  const stopTimers = useCallback(() => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+  }, []);
+  useEffect(() => stopTimers, [stopTimers]);
+
+  /** For when the box opens or goes away: what was true then may not be true now. */
+  const refresh = () => {
+    stopTimers();
+    setCopied(null);
+    if (worked?.kind === "time" || worked?.kind === "date") setRound((before) => before + 1);
+  };
 
   const setText = (next: string) => {
+    // Whoever goes on typing is not done here.
+    stopTimers();
     write(next);
     setPicked(0);
     setMenu(null);
@@ -67,7 +85,7 @@ export function useBox(host: Host) {
     host.copy(action.text).then(
       () => {
         setCopied(action.id);
-        timers.current.forEach(clearTimeout);
+        stopTimers();
         timers.current = [setTimeout(() => setCopied(null), COPIED_MS)];
         if (host.close) timers.current.push(setTimeout(host.close, LINGER_MS));
       },
@@ -94,7 +112,10 @@ export function useBox(host: Host) {
   const back = () => {
     if (menu !== null) setMenu(null);
     else if (text !== "") setText("");
-    else host.close?.();
+    else {
+      stopTimers();
+      host.close?.();
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -137,5 +158,6 @@ export function useBox(host: Host) {
     /** Whether going back can still do something. */
     canGoBack: menu !== null || text !== "" || host.close !== undefined,
     onKeyDown,
+    refresh,
   };
 }

@@ -398,7 +398,8 @@ on the upper edge of the display, above the menu bar and the notch.
 
 A third, invisible window lies on the notch (`src-tauri/src/handle.rs`), because the overlay lets
 every click through. It is there only while the notch rests, so none of Dex's own clicks can land on
-it, and it never gets larger than a notch, whatever a page says. A click on it opens the box, and that
+it, and only in the middle: on the sides, clicks belong to the menus and icons of the system. It never
+gets larger than a notch, whatever a page says. A click on it opens the box, and that
 is all it can do. It doesn't make Dex the active application.
 
 ## The landing page

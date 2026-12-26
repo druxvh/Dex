@@ -26,6 +26,8 @@ export function Overlay() {
   const [look, setLook] = useState<Look>(PLAIN_LOOK);
   const { position } = look.appearance;
   const [near, setNear] = useState(false);
+  /** Counts the times that Dex went to another display, which can be just as large. */
+  const [moves, setMoves] = useState(0);
   const { active, state, lines, highlights, asking, problem } = overlay;
   // The camera is in the middle. Beside it there is only the menu bar.
   const housing = position === "center" ? inset : 0;
@@ -38,6 +40,7 @@ export function Overlay() {
         return;
       }
       change(event);
+      if (event.type === "display") setMoves((before) => before + 1);
       // The display may be another one from now on, with or without a camera housing.
       if (event.type === "display" || (event.type === "session" && event.active)) {
         ipc.overlayReady().then((now) => setInset(now.inset), console.error);
@@ -68,14 +71,20 @@ export function Overlay() {
   }, [busy, empty, problem, lines, highlights]);
 
   const visible = active || problem !== null;
-  // While Dex works, clicks have to go through: some of them are its own.
-  const rests = active && isQuiet(overlay);
+  // While Dex works, clicks have to go through: some of them are its own. And on the left and the
+  // right, they belong to the menus and icons of the system under the notch.
+  const rests = active && isQuiet(overlay) && position === "center";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the bounds are those on this display
   useEffect(() => {
     const area = visible && size ? covered(size, position, screen, GLOW) : null;
     const rest = rests && size ? covered(size, position, screen, 0) : null;
     ipc.notchBounds(area, rest).catch(console.error);
-  }, [visible, rests, size, position, screen]);
+  }, [visible, rests, size, position, screen, moves]);
   useEffect(() => onHover(setNear), []);
+  // What says that the pointer has left is gone when Dex gets busy.
+  useEffect(() => {
+    if (!rests) setNear(false);
+  }, [rests]);
 
   return (
     <main className="fixed inset-0 overflow-hidden" style={lookStyle(look)}>

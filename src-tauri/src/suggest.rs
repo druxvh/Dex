@@ -53,8 +53,10 @@ fn icon(path: &Path) -> Option<String> {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
 
+    // Safari is only a link in the usual folder, and the icon of a link has an arrow on it.
+    let path = path.canonicalize().ok()?;
     // This runs on a thread that nobody cleans up after.
-    let png = objc2::rc::autoreleasepool(|_| draw(path))?;
+    let png = objc2::rc::autoreleasepool(|_| draw(&path))?;
     Some(format!("data:image/png;base64,{}", STANDARD.encode(png)))
 }
 

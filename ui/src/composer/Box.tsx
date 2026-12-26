@@ -64,7 +64,9 @@ export function Box(props: Props) {
         data-hangs={hangs}
         style={{ ...corners, ...(open ? {} : folded) }}
       >
-        {hangs && <Ears size={open ? EAR : 9 * scale} background={background} />}
+        {hangs && (open || fromNotch) && (
+          <Ears size={open ? EAR : 9 * scale} background={background} />
+        )}
         <span className="glass" data-background={background} data-preview={!hangs} />
         <div className="box-clip">
           <motion.div

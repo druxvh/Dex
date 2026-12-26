@@ -252,6 +252,21 @@ pub fn read(text: &str, installed: &[String]) -> Option<Vec<Action>> {
     (!actions.is_empty()).then_some(actions)
 }
 
+/// Returns whether `text` is a command that names nothing, such as "play", "volume up" or "undo".
+#[must_use]
+pub fn is_command(text: &str) -> bool {
+    let is_plain = |action: &Action| {
+        matches!(
+            action,
+            Action::Volume { .. }
+                | Action::Playback { .. }
+                | Action::Hotkey { .. }
+                | Action::Scroll { .. }
+        )
+    };
+    read(text, &[]).is_some_and(|actions| actions.iter().all(is_plain))
+}
+
 /// Returns whether `text` consists of words and ordinary punctuation. Any other sign can mean
 /// something, and [`words`] would leave it out: "volume +10", "open ~/Music".
 fn has_only_words(text: &str, installed: &[String]) -> bool {

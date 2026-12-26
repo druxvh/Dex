@@ -33,13 +33,27 @@ export function Composer() {
       findApps: ipc.findApps,
       copy: copyText,
       close: () => void fold().then(ipc.closeComposer).catch(console.error),
-      ask: (text) => fold().then(() => ipc.sendText(text)),
+      ask: async (text) => {
+        await fold();
+        try {
+          await ipc.sendText(text);
+        } catch (problem) {
+          // Still here, so it was refused right away. The box says why.
+          if (document.hasFocus()) setOpen(true);
+          throw problem;
+        }
+      },
     };
   }, []);
   const box = useBox(host);
+  const refresh = useRef(box.refresh);
+  useEffect(() => {
+    refresh.current = box.refresh;
+  });
 
   useEffect(() => {
     const unfold = () => {
+      refresh.current();
       ipc
         .composerReady()
         .then(setStart, console.error)
@@ -50,7 +64,10 @@ export function Composer() {
           field.current?.select();
         });
     };
-    const away = () => setOpen(false);
+    const away = () => {
+      refresh.current();
+      setOpen(false);
+    };
     if (document.hasFocus()) unfold();
     const close = () => host.close?.();
     window.addEventListener("focus", unfold);

@@ -17,11 +17,16 @@ const asked = vi.fn<(text: string) => void>();
 const closed = vi.fn<() => void>();
 let refused: string | null = null;
 
+/** Searches that take their time, until they are let go. */
+let slow: ((go: () => void) => void) | null = null;
+
 const host: Host = {
-  findApps: async (text) =>
-    ["Safari", "Mail"]
+  findApps: async (text) => {
+    if (slow) await new Promise<void>(slow);
+    return ["Safari", "Mail", "Maps", "Music"]
       .filter((name) => name.toLowerCase().startsWith(text.toLowerCase()))
-      .map((name) => ({ name, icon: null })),
+      .map((name) => ({ name, icon: null }));
+  },
   copy: async (text) => copied(text),
   ask: async (text) => {
     asked(text);
@@ -30,8 +35,12 @@ const host: Host = {
   close: closed,
 };
 
+let refresh = () => {};
+
 function Shown() {
-  return <Box box={useBox(host)} look={PLAIN_LOOK} open />;
+  const box = useBox(host);
+  refresh = box.refresh;
+  return <Box box={box} look={PLAIN_LOOK} open />;
 }
 
 beforeEach(() => {
@@ -39,6 +48,7 @@ beforeEach(() => {
   asked.mockClear();
   closed.mockClear();
   refused = null;
+  slow = null;
   render(<Shown />);
 });
 afterEach(cleanup);
@@ -131,4 +141,34 @@ it("rolls again without typing", () => {
   const before = picked().getAttribute("aria-label");
   press("r", { metaKey: true });
   expect(picked().getAttribute("aria-label")).not.toBe(before);
+});
+
+it("does not open what no longer fits while it still searches", async () => {
+  type("m");
+  await screen.findByText("Mail");
+  slow = () => {};
+  type("music");
+  expect(picked().textContent).toContain("Music");
+  type("musics");
+  press("Enter");
+  expect(asked).toHaveBeenCalledWith("musics");
+});
+
+it("stays open for whoever types on after copying", async () => {
+  type("15% of 240");
+  press("c", { metaKey: true });
+  await screen.findByText("Copied");
+  type("20% of 240");
+  await new Promise((done) => setTimeout(done, 800));
+  expect(closed).not.toHaveBeenCalled();
+});
+
+it("tells the time of now when it opens again", () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-17T12:00:00Z") });
+  type("time in utc");
+  const before = picked().getAttribute("aria-label");
+  vi.setSystemTime(new Date("2026-11-17T13:30:00Z"));
+  act(() => refresh());
+  expect(picked().getAttribute("aria-label")).not.toBe(before);
+  vi.useRealTimers();
 });

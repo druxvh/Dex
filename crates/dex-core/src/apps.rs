@@ -3,6 +3,8 @@
 //! People and models rarely use the full name: "Chrome" is Google Chrome, and "settings" is
 //! System Settings.
 
+use crate::instant::is_command;
+
 /// What people and models call some applications.
 const NICKNAMES: [(&str, &str); 6] = [
     ("preferences", "systemsettings"),
@@ -102,6 +104,7 @@ pub fn clear(request: &str, names: &[&str]) -> Option<usize> {
 /// so far, the best first: "saf" is Safari, "code" Visual Studio Code, and so is "vsc".
 ///
 /// Only a suggestion, which the user picks from. What opens is up to [`clear`] and [`likely`].
+/// Somebody who types "play" wants to hear music and not to open `QuickTime Player`.
 #[must_use]
 pub fn typed(text: &str, names: &[&str], most: usize) -> Vec<usize> {
     let asked = words(text);
@@ -109,6 +112,9 @@ pub fn typed(text: &str, names: &[&str], most: usize) -> Vec<usize> {
         return Vec::new();
     }
     let called = exact(text, names);
+    if called.is_none() && is_command(text) {
+        return Vec::new();
+    }
     let mut fitting: Vec<_> = names
         .iter()
         .enumerate()
@@ -244,6 +250,10 @@ mod tests {
             assert_eq!(found(text), [""; 0], "{text}");
         }
         assert_eq!(typed("notes", &["Notes", "Notes"], 3).len(), 1, "it is in two places");
+        let player = ["QuickTime Player", "Paste"];
+        assert_eq!(typed("play", &player, 3), [0; 0], "that is about the music");
+        assert_eq!(typed("player", &player, 3), [0]);
+        assert_eq!(typed("paste", &player, 3), [1], "it is called just that");
     }
 
     #[test]
