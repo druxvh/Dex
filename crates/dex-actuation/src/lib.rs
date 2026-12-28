@@ -269,6 +269,17 @@ impl Desktop {
         .unwrap_or_default()
     }
 
+    /// Tells the hands that somebody has begun to speak, and that this ends whatever scrolls. If they
+    /// only want it in another way, it goes on from there.
+    pub fn interrupt(&self) {
+        self.scroller.interrupt();
+    }
+
+    /// Tells the hands that the user wants what was interrupted to be over.
+    pub fn forget(&self) {
+        self.scroller.forget();
+    }
+
     async fn run<T: Send + 'static>(
         &self,
         job: impl FnOnce(&mut input::Hands) -> T + Send + 'static,

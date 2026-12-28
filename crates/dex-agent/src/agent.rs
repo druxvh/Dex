@@ -806,6 +806,7 @@ impl Turn {
         let told = match attention::order(attention::without_name(&user)) {
             Some(Order::Stop { then: None }) => {
                 self.then = Then::Forget;
+                self.stop_scrolling().await;
                 return Ok(());
             }
             Some(Order::Enjoy(feeling)) if !feeling.can_answer() || !is_asked(&self.history) => {
@@ -855,6 +856,14 @@ impl Turn {
             }
         }
         self.work_on(&user, attention::needs_screen(&told)).await
+    }
+
+    /// Something has scrolled until somebody began to speak, and they wanted just that. Otherwise the
+    /// desktop would go on with it as soon as they want another video.
+    async fn stop_scrolling(&mut self) {
+        if matches!(self.scrolls, Some((_, false))) {
+            self.carry_out(Action::AutoScroll { to: Scrolling::Stop }).await;
+        }
     }
 
     /// Leaves a request to the model, and does what it says until it is done.
@@ -2813,6 +2822,12 @@ mod tests {
         say(&desktop, Attention::Everything).await;
         let messages = until(&mut desktop, is_idle).await;
         assert_eq!((asked(&messages), acted(&messages)), (vec!["Stop."], vec![]));
+        // What it was that they wanted to stop has stopped already, and must not go on later.
+        let scrolls = ClientMessage::Scrolls { motion: Some(Motion::Feed) };
+        desktop.uplink.send(Uplink::Message(scrolls)).await.unwrap();
+        say(&desktop, Attention::Everything).await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert_eq!(acted(&messages), [Action::AutoScroll { to: Scrolling::Stop }]);
     }
 
     #[test]

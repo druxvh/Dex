@@ -6,18 +6,18 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dex_core::action::Action;
-use dex_core::clip::{Clip, End, LOOK, Picture, Progress};
+use dex_core::clip::{Clip, End, GRID, LOOK, Picture, Progress};
 use dex_core::geometry::{Display, DisplayId, Point, Rect};
 use dex_core::kill::Generation;
 use dex_core::scroll::{Feed, Glide, Motion, Scrolling};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep};
 
-use crate::followed::{self, Place, Sight, Step};
+use crate::followed::{self, Place, Sight, Step, Way};
 use crate::wheel::{self, Controls, Touches, Wheel};
 use crate::{ActuationError, Desktop, accessibility};
 
@@ -31,10 +31,16 @@ const REST: Duration = Duration::from_millis(1_400);
 const NOTICEABLE: f32 = 45.0;
 /// How long a page may stand still at its end, because more of it may load.
 const END: Duration = Duration::from_secs(6);
+/// Parts of a picture that have to change if everything else says that the page stands still. What is
+/// in front of a page that moves leaves room for that, and an advertisement in one that does not is
+/// smaller.
+const MOST: usize = GRID * GRID / 2;
+/// How long to believe that. It could be a large video at the end of a page.
+const DOUBT: Duration = Duration::from_mins(2);
 /// How long it may take until Dex has a window of its own in front, after the user has asked for one.
 const TURNING: Duration = Duration::from_millis(250);
-/// How long Dex remembers what the kill switch has ended. If every word is meant for Dex, it stops as
-/// soon as somebody speaks, and only then hears that they want the next video.
+/// How long Dex remembers what somebody has interrupted. If every word is meant for Dex, it stops as
+/// soon as they speak, and only then hears that they want the next video.
 const AGAIN: Duration = Duration::from_secs(12);
 /// Nobody relaxes for longer than that without a word. The display would never sleep.
 const LONGEST: Duration = Duration::from_hours(1);
@@ -47,6 +53,9 @@ const TAKING: Duration = Duration::from_millis(2_500);
 const QUESTIONS: Duration = Duration::from_millis(230);
 /// Seconds before the end of a video when the next one is asked for, because that takes a moment.
 const EARLY: f32 = 0.3;
+/// How long a video is left to the user after they have touched something. They may read what others
+/// say about it.
+const HANDS_ON: Duration = Duration::from_secs(10);
 /// Attempts in a row that may fail.
 const MAX_FAILURES: u8 = 3;
 
@@ -83,10 +92,20 @@ pub(crate) struct Scroller {
     lookout: Lookout,
     /// The pace that the user likes.
     glide: Mutex<Glide>,
-    /// Leads to whatever scrolls now, and which one that is.
-    running: Mutex<(u64, Option<mpsc::Sender<Order>>)>,
-    /// What the kill switch has ended, and when.
-    cut: Mutex<Option<(Instant, Motion)>>,
+    running: Mutex<Running>,
+}
+
+/// Whatever scrolls now.
+#[derive(Debug, Default)]
+struct Running {
+    /// How many there have been. The last one has this number.
+    count: u64,
+    /// Leads to it.
+    orders: Option<mpsc::Sender<Order>>,
+    /// What it does.
+    motion: Option<Motion>,
+    /// What somebody has interrupted by speaking, and when.
+    interrupted: Option<(Instant, Motion)>,
 }
 
 /// Why it is over.
@@ -119,53 +138,78 @@ impl Why {
 
 impl Scroller {
     pub(crate) fn new(lookout: Lookout) -> Self {
-        Self { lookout, glide: Mutex::default(), running: Mutex::default(), cut: Mutex::default() }
+        Self { lookout, glide: Mutex::default(), running: Mutex::default() }
+    }
+
+    fn state(&self) -> MutexGuard<'_, Running> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Ends whatever scrolls, because something else begins.
     pub(crate) fn stop(&self) {
-        self.running.lock().unwrap_or_else(PoisonError::into_inner).1 = None;
+        self.state().orders = None;
     }
 
     fn running(&self) -> Option<mpsc::Sender<Order>> {
-        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        running.1.clone().filter(|orders| !orders.is_closed())
+        self.state().orders.clone().filter(|orders| !orders.is_closed())
     }
 
     /// Takes the place of whatever has scrolled before.
-    fn begin(&self) -> (u64, mpsc::Receiver<Order>) {
+    fn begin(&self, motion: Motion) -> (u64, mpsc::Receiver<Order>) {
         let (orders, waiting) = mpsc::channel(4);
-        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        *running = (running.0 + 1, Some(orders));
-        (running.0, waiting)
+        let mut running = self.state();
+        (running.count, running.orders) = (running.count + 1, Some(orders));
+        self.tell(&mut running, motion);
+        (running.count, waiting)
+    }
+
+    fn tell(&self, running: &mut Running, motion: Motion) {
+        running.motion = Some(motion);
+        (self.lookout.on_motion)(Some(motion), None);
     }
 
     /// Notes that one of them is over, unless another one goes on in its place.
-    fn end(&self, id: u64, was: Motion, why: Why) {
-        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if running.0 == id {
-            let cut = (why == Why::Cut).then(|| (Instant::now(), was));
-            *self.cut.lock().unwrap_or_else(PoisonError::into_inner) = cut;
-            running.1 = None;
+    fn end(&self, id: u64, why: Why) {
+        let mut running = self.state();
+        if running.count == id {
+            (running.orders, running.motion) = (None, None);
             self.glide.lock().unwrap_or_else(PoisonError::into_inner).change(Scrolling::Stop);
             (self.lookout.on_motion)(None, why.note());
         }
     }
 
-    /// Returns what the kill switch has ended a moment ago, once.
-    fn take_cut(&self) -> Option<Motion> {
-        let cut = self.cut.lock().unwrap_or_else(PoisonError::into_inner).take();
-        cut.filter(|(at, _)| at.elapsed() < AGAIN).map(|(_, motion)| motion)
+    /// Notes that whatever scrolls is about to end, only because somebody speaks.
+    pub(crate) fn interrupt(&self) {
+        let mut running = self.state();
+        // They may take a breath in between.
+        if let Some(motion) = running.motion {
+            running.interrupted = Some((Instant::now(), motion));
+        }
     }
 
-    /// Changes the pace, and returns it if that means anything for a page.
-    fn change(&self, to: Scrolling) -> Option<i16> {
+    /// Forgets what was interrupted, because the user wants it to be over.
+    pub(crate) fn forget(&self) {
+        self.state().interrupted = None;
+    }
+
+    /// Returns what somebody has interrupted a moment ago, once.
+    fn take_interrupted(&self) -> Option<Motion> {
+        let interrupted = self.state().interrupted.take();
+        interrupted.filter(|(at, _)| at.elapsed() < AGAIN).map(|(_, motion)| motion)
+    }
+
+    /// Changes the pace, after it has gone on at `speed` if that is what it did a moment ago. Returns
+    /// the new one if this means anything for a page.
+    fn change(&self, to: Scrolling, speed: Option<i16>) -> Option<i16> {
         let mut glide = self.glide.lock().unwrap_or_else(PoisonError::into_inner);
-        glide.change(to).then(|| glide.speed())
-    }
-
-    fn tell(&self, motion: Motion) {
-        (self.lookout.on_motion)(Some(motion), None);
+        let mut next = *glide;
+        if let Some(speed) = speed {
+            next.resume(speed);
+        }
+        next.change(to).then(|| {
+            *glide = next;
+            next.speed()
+        })
     }
 }
 
@@ -201,6 +245,7 @@ pub(crate) async fn change(
         // The user has something else in front now, or it has ended just now.
     }
     if to == Scrolling::Stop {
+        desktop.scroller.forget();
         return Ok(());
     }
     if desktop.kill.is_stale(generation) {
@@ -221,13 +266,14 @@ fn begin_page(
     to: Scrolling,
     generation: Generation,
 ) -> Result<(), ActuationError> {
-    if let Some(Motion::Page { speed }) = desktop.scroller.take_cut()
-        && !matches!(to, Scrolling::Go | Scrolling::Keep)
-    {
+    let before = match desktop.scroller.take_interrupted() {
         // "Slower" does not turn it around.
-        desktop.scroller.glide.lock().unwrap_or_else(PoisonError::into_inner).resume(speed);
-    }
-    let speed = desktop.scroller.change(to).ok_or(ActuationError::NoFeed)?;
+        Some(Motion::Page { speed }) if !matches!(to, Scrolling::Go | Scrolling::Keep) => {
+            Some(speed)
+        }
+        _ => None,
+    };
+    let speed = desktop.scroller.change(to, before).ok_or(ActuationError::NoFeed)?;
     let controls = Controls {
         aim: place.aim,
         speed: Arc::new(AtomicI32::new(speed.into())),
@@ -237,16 +283,14 @@ fn begin_page(
     };
     let wheel = Wheel::start(controls.clone())
         .ok_or_else(|| ActuationError::Input("there is no wheel to turn".to_owned()))?;
-    let (id, orders) = desktop.scroller.begin();
-    desktop.scroller.tell(Motion::Page { speed });
+    let (id, orders) = desktop.scroller.begin(Motion::Page { speed });
     let page = Page::new(desktop.clone(), display, &place, controls);
     let scroller = Arc::clone(&desktop.scroller);
     tokio::spawn(async move {
         let why = page.glide(orders).await;
         // It must not turn any more once somebody hears that it is over.
         drop(wheel);
-        let speed = scroller.glide.lock().unwrap_or_else(PoisonError::into_inner).speed();
-        scroller.end(id, Motion::Page { speed }, why);
+        scroller.end(id, why);
     });
     Ok(())
 }
@@ -262,10 +306,7 @@ struct Page {
     touches: Touches,
     /// The user has scrolled it themselves, and goes first.
     rests_until: Option<Instant>,
-    /// `None` until the first look, which has nothing to compare with.
-    seen: Option<Seen>,
-    /// Looks in a row at something that stays where it is although the picture changes.
-    excuses: usize,
+    trail: Trail,
     /// When it was seen to move, or was not meant to.
     moved: Instant,
     has_moved: bool,
@@ -273,25 +314,40 @@ struct Page {
     failures: u8,
 }
 
-/// What tells whether a page moves.
-#[derive(Debug, Default)]
-struct Seen {
-    position: Option<(u32, f64)>,
+/// Tells from one look after the other whether a page moves.
+#[derive(Debug)]
+struct Trail {
+    /// The last picture, if nothing in the page could tell.
     picture: Option<Picture>,
+    /// When something in it was seen to move.
+    sure: Instant,
 }
 
-impl Seen {
-    /// Returns whether the page has moved since `before`, or nobody can tell.
-    fn differs_from(&self, before: &Self) -> bool {
-        match (self.position, before.position) {
-            // The scroll bar is always right, whatever else moves in the page.
-            (Some((0, now)), Some((0, before))) => now.to_bits() != before.to_bits(),
-            (Some(now), before) if Some(now) != before => true,
-            (position, _) => match (&self.picture, &before.picture) {
-                (Some(now), Some(before)) => now != before,
-                (now, _) => position.is_none() && now.is_none(),
-            },
+impl Trail {
+    const fn new(now: Instant) -> Self {
+        Self { picture: None, sure: now }
+    }
+
+    /// Returns whether the page has moved since the last look. Only takes a picture if the page itself
+    /// can't tell, because that is work for the system.
+    fn follow(&mut self, way: Way, now: Instant, glance: impl FnOnce() -> Option<Picture>) -> bool {
+        match way {
+            Way::Moves => (self.picture, self.sure) = (None, now),
+            Way::Stands => {}
+            Way::SeemsToStand | Way::Unclear => {
+                let before = std::mem::replace(&mut self.picture, glance());
+                let changes = self.picture.zip(before).map_or(0, |(now, before)| {
+                    now.iter().zip(&before).filter(|(now, before)| now != before).count()
+                });
+                return if way == Way::Unclear {
+                    // Without a picture nobody can tell, and most pages do move.
+                    changes > 0 || self.picture.is_none()
+                } else {
+                    changes > MOST && now - self.sure < DOUBT
+                };
+            }
         }
+        way == Way::Moves
     }
 }
 
@@ -305,8 +361,7 @@ impl Page {
             controls,
             touches: Touches::now(),
             rests_until: None,
-            seen: None,
-            excuses: 0,
+            trail: Trail::new(Instant::now()),
             moved: Instant::now(),
             has_moved: false,
             failures: 0,
@@ -361,9 +416,10 @@ impl Page {
     /// Changes the pace, and returns it.
     fn obey(&mut self, Order { to, generation, done }: Order) -> Option<i16> {
         *self.controls.generation.lock().unwrap_or_else(PoisonError::into_inner) = generation;
-        let speed = self.desktop.scroller.change(to);
+        let scroller = &self.desktop.scroller;
+        let speed = scroller.change(to, None);
         if let Some(speed) = speed.filter(|speed| *speed != 0) {
-            self.desktop.scroller.tell(Motion::Page { speed });
+            scroller.tell(&mut scroller.state(), Motion::Page { speed });
             // Another direction may have more of it.
             (self.rests_until, self.moved) = (None, Instant::now());
         }
@@ -401,37 +457,13 @@ impl Page {
     /// Looks whether the page still moves. Returns why it is over, if it is.
     async fn look(&mut self) -> Option<Why> {
         let sight = self.desktop.run(|hands| followed::look(hands, false)).await.ok().flatten();
-        let Some(Sight { position, .. }) = sight else {
+        let Some(Sight { way, .. }) = sight else {
             self.failures += 1;
             return (self.failures >= MAX_FAILURES).then_some(Why::Gone);
         };
         self.failures = 0;
-        let before = self.seen.replace(Seen { position, picture: None });
-        let has_bar = matches!(position, Some((0, _)));
-        let is_still =
-            position.is_none() || before.as_ref().is_none_or(|before| before.position == position);
-        // Only if the page itself can't tell, because the system has to take pictures for it.
-        let picture = (is_still && !has_bar)
-            .then(|| (self.desktop.scroller.lookout.glance)(self.display.id, self.area))
-            .flatten();
-        self.seen = Some(Seen { position, picture });
-        let Some(before) = before else {
-            // From here on it can be compared.
-            self.moved = Instant::now();
-            return None;
-        };
-        let has_moved = Seen { position, picture }.differs_from(&before);
-        self.excuses = if has_moved && is_still && position.is_some() {
-            // It follows something that stays where it is, such as a menu. If everything does, the
-            // page has come to its end, and only an advertisement in it moves.
-            let _ = self.desktop.run(followed::look_elsewhere).await;
-            self.excuses + 1
-        } else if is_still {
-            self.excuses
-        } else {
-            0
-        };
-        if has_moved && self.excuses <= followed::SPOTS.len() {
+        let glance = || (self.desktop.scroller.lookout.glance)(self.display.id, self.area);
+        if self.trail.follow(way, Instant::now(), glance) {
             (self.moved, self.has_moved) = (Instant::now(), true);
             return None;
         }
@@ -490,7 +522,7 @@ async fn begin_feed(
     generation: Generation,
 ) -> Result<(), ActuationError> {
     // Whoever had it go on by itself until they spoke wants that for the next one as well.
-    let was_on = desktop.scroller.take_cut() == Some(Motion::Feed);
+    let was_on = desktop.scroller.take_interrupted() == Some(Motion::Feed);
     let (goes_on, step) = match to {
         Scrolling::Go => (true, Some(false)),
         Scrolling::Keep => (true, None),
@@ -503,12 +535,11 @@ async fn begin_feed(
         show.step(is_back).await?;
     }
     if goes_on {
-        let (id, orders) = desktop.scroller.begin();
-        desktop.scroller.tell(Motion::Feed);
+        let (id, orders) = desktop.scroller.begin(Motion::Feed);
         let scroller = Arc::clone(&desktop.scroller);
         tokio::spawn(async move {
             let why = show.go_on(orders).await;
-            scroller.end(id, Motion::Feed, why);
+            scroller.end(id, why);
         });
     }
     Ok(())
@@ -543,8 +574,8 @@ struct Video {
     /// The last look at its pictures, and for how many seconds it has moved until then.
     looked: f32,
     moving: f32,
-    /// The user does something with this one, such as writing a comment, so Dex does not go on.
-    is_held: bool,
+    /// When the user has done something with this one, such as pressing a button next to it.
+    touched: Option<Instant>,
 }
 
 impl Video {
@@ -557,16 +588,24 @@ impl Video {
             clip: Clip::default(),
             looked: 0.0,
             moving: 0.0,
-            is_held: false,
+            touched: None,
         }
     }
-}
 
-impl Video {
     /// Watches the same one from its beginning.
     fn restart(&mut self) {
-        let is_held = self.is_held;
-        *self = Self { is_held, ..Self::new(self.address.take()) };
+        let touched = self.touched;
+        *self = Self { touched, ..Self::new(self.address.take()) };
+    }
+
+    /// Nobody has seen it until `at`, so everything before that says nothing.
+    fn skip(&mut self, at: f32) {
+        (self.progress, self.clip, self.looked) = (Progress::default(), Clip::default(), at);
+    }
+
+    /// Returns whether the user does something with it right now.
+    fn is_theirs(&self) -> bool {
+        self.touched.is_some_and(|touched| touched.elapsed() < HANDS_ON)
     }
 
     /// Returns whether it is over, or just about to be. `glance` takes a picture of it.
@@ -652,7 +691,7 @@ impl Show {
                     if to == Scrolling::Stop {
                         return Why::Asked;
                     }
-                    self.video.is_held = false;
+                    self.video.touched = None;
                 }
                 () = sleep(Duration::from_secs_f32(LOOK)) => {}
             }
@@ -662,11 +701,11 @@ impl Show {
             if heard.elapsed() > LONGEST {
                 return Why::Late;
             }
-            self.notice_user().await;
+            self.notice_user();
             match self.look().await {
                 Now::Plays => {}
                 Now::Gone => return Why::Gone,
-                Now::Over if self.video.is_held || !self.may_step().await => {
+                Now::Over if self.video.is_theirs() || !self.may_step().await => {
                     // It plays once more, and by then the user may be done.
                     self.video.restart();
                 }
@@ -686,22 +725,20 @@ impl Show {
         }
     }
 
-    /// Notices what the user does with the video that plays, and leaves it to them.
-    async fn notice_user(&mut self) {
+    /// Notices what the user does with the video that plays. It is theirs for a moment then.
+    fn notice_user(&mut self) {
         let now = Touches::now();
         let before = std::mem::replace(&mut self.touches, now);
+        // In another window it has nothing to do with this one.
+        if now == before || !self.is_in_front {
+            return;
+        }
         let has_address = self.video.address.as_deref().is_some_and(has_own_address);
         if !has_address && (now.keys, now.scrolls) != (before.keys, before.scrolls) {
             // They may have gone to another one, and nothing says so.
             self.video = Video::new(self.video.address.take());
-        }
-        let has_touched = now.presses != before.presses || (has_address && now.keys != before.keys);
-        if has_touched {
-            // Whoever opens the box wants to say something about it.
-            sleep(TURNING).await;
-            self.touches = Touches::now();
-            let is_own = self.desktop.run(|_| accessibility::is_own_focus()).await;
-            self.video.is_held |= is_own != Ok(true);
+        } else {
+            self.video.touched = Some(Instant::now());
         }
     }
 
@@ -731,15 +768,14 @@ impl Show {
             let at = self.video.since.elapsed().as_secs_f32();
             self.video.share = sight.share.map(|share| (at, share));
         }
-        let now = Instant::now();
+        let at = self.video.since.elapsed().as_secs_f32();
         if !self.is_in_front {
             // Something else is there now, and that says nothing about the video.
-            self.video.clip = Clip::default();
+            self.video.skip(at);
         }
-        if !self.is_in_front || now < self.video.since {
+        if !self.is_in_front || Instant::now() < self.video.since {
             return Now::Plays;
         }
-        let at = (now - self.video.since).as_secs_f32();
         let glance = || (self.desktop.scroller.lookout.glance)(self.display, self.spot);
         if self.video.has_ended(at, longest(self.feed), glance) { Now::Over } else { Now::Plays }
     }
@@ -855,24 +891,43 @@ mod tests {
         assert!(matches!(again, Err(ActuationError::Cancelled)), "{again:?}");
     }
 
-    #[test]
-    fn a_page_that_stands_still_is_no_other_page() {
-        let seen = |position, picture: Option<u8>| Seen {
-            position,
-            picture: picture.map(|shade| [shade; 144]),
+    /// Looks at a page again and again, and returns whether it has moved each time. In each picture,
+    /// so many parts are different from the last one, or there is none.
+    fn follow(way: Way, changes: Option<usize>, looks: u32) -> Vec<bool> {
+        let start = Instant::now();
+        let mut trail = Trail::new(start);
+        let look = |look: u32| {
+            let shade = u8::from(look % 2 == 1);
+            let glance = || {
+                changes.map(|changes| {
+                    std::array::from_fn(|part| if part < changes { shade } else { 0 })
+                })
+            };
+            trail.follow(way, start + PROGRESS * look, glance)
         };
-        let (bar, mark) = (Some((0, 1.0)), Some((3, 200.0)));
-        // At the end of a page, a video in it goes on.
-        assert!(!seen(bar, Some(1)).differs_from(&seen(bar, Some(2))));
-        assert!(seen(Some((0, 0.9)), None).differs_from(&seen(bar, None)));
-        // What it follows can be a menu that stays where it is.
-        assert!(seen(mark, Some(1)).differs_from(&seen(mark, Some(2))));
-        assert!(!seen(mark, Some(1)).differs_from(&seen(mark, Some(1))));
-        assert!(!seen(mark, None).differs_from(&seen(mark, None)));
-        assert!(seen(Some((4, 200.0)), None).differs_from(&seen(mark, None)));
-        // Nobody can tell.
-        assert!(seen(None, None).differs_from(&seen(None, None)));
-        assert!(!seen(None, Some(1)).differs_from(&seen(None, Some(1))));
+        (1..=looks).map(look).collect()
+    }
+
+    #[test]
+    fn a_page_ends_whatever_moves_in_it() {
+        let whole = GRID * GRID;
+        // An advertisement, next to text that stands still.
+        assert_eq!(follow(Way::SeemsToStand, Some(20), 5), [false; 5]);
+        assert_eq!(follow(Way::SeemsToStand, Some(0), 5), [false; 5]);
+        assert_eq!(follow(Way::SeemsToStand, None, 5), [false; 5]);
+        // The scroll bar is always right, so nobody has to look.
+        assert_eq!(follow(Way::Stands, Some(whole), 5), [false; 5]);
+        // Something is in front of the page, and behind that it glides. A video looks the same.
+        let looks = follow(Way::SeemsToStand, Some(whole), 400);
+        let doubted = usize::try_from(DOUBT.as_millis() / PROGRESS.as_millis()).unwrap();
+        assert!(!looks[0], "there is nothing to compare with yet");
+        assert!(looks[1..doubted].iter().all(|moves| *moves));
+        assert!(looks[doubted..].iter().all(|moves| !moves), "not for an hour");
+        // Some applications say nothing about what is in them.
+        assert_eq!(follow(Way::Unclear, Some(3), 3), [false, true, true]);
+        assert_eq!(follow(Way::Unclear, Some(0), 3), [false; 3]);
+        assert_eq!(follow(Way::Unclear, None, 3), [true; 3]);
+        assert_eq!(follow(Way::Moves, None, 3), [true; 3]);
     }
 
     /// Watches a video in which no picture is like another, or one and the same while it is paused.
@@ -900,23 +955,60 @@ mod tests {
         // A slider knows better how long it is.
         let mut video = Video { share: Some((40.0, 0.1)), ..Video::new(None) };
         assert!(!video.has_ended(40.0, 30.0, || None));
-        // Watching it again is not the same as another one.
-        video.is_held = true;
+    }
+
+    #[test]
+    fn a_video_that_nobody_has_seen_for_a_while_is_not_over() {
+        let mut video = Video::new(None);
+        assert!(!watch(&mut video, 0.0, 10.0, true));
+        // The user was somewhere else, for longer than any of these videos takes.
+        video.skip(600.0);
+        assert!(!watch(&mut video, 600.0, 615.0, true));
+        assert!(watch(&mut video, 615.0, 640.0, true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_video_is_theirs_only_for_a_moment() {
+        let mut video = Video { touched: Some(Instant::now()), ..Video::new(None) };
+        // A short one plays again until they are done.
         video.restart();
-        assert!(video.is_held && video.share.is_none());
-        assert!(!Video::new(None).is_held);
+        assert!(video.is_theirs() && video.share.is_none());
+        assert!(!Video::new(None).is_theirs(), "the next one is not");
+        tokio::time::advance(HANDS_ON).await;
+        assert!(!video.is_theirs());
     }
 
     #[tokio::test]
-    async fn what_the_kill_switch_has_ended_can_go_on() {
+    async fn only_what_somebody_has_interrupted_goes_on() {
         let scroller = Scroller::new(lookout());
         let page = Motion::Page { speed: -60 };
-        for (why, expected) in [(Why::Cut, Some(page)), (Why::Asked, None), (Why::Gone, None)] {
-            let (id, _orders) = scroller.begin();
-            scroller.end(id, page, why);
-            assert_eq!(scroller.take_cut(), expected, "{why:?}");
-            assert_eq!(scroller.take_cut(), None, "only once");
-        }
+        let (id, _orders) = scroller.begin(page);
+        scroller.interrupt();
+        scroller.end(id, Why::Cut);
+        // They take a breath, and nothing scrolls any more.
+        scroller.interrupt();
+        assert_eq!(scroller.take_interrupted(), Some(page));
+        assert_eq!(scroller.take_interrupted(), None, "only once");
+        // Whoever says "stop" does not want it back.
+        let (id, _orders) = scroller.begin(page);
+        scroller.interrupt();
+        scroller.end(id, Why::Cut);
+        scroller.forget();
+        assert_eq!(scroller.take_interrupted(), None);
+        // And without that, it was the kill switch.
+        let (id, _orders) = scroller.begin(page);
+        scroller.end(id, Why::Cut);
+        assert_eq!(scroller.take_interrupted(), None);
+    }
+
+    #[test]
+    fn a_page_goes_on_the_way_it_went() {
+        let scroller = Scroller::new(lookout());
+        assert_eq!(scroller.change(Scrolling::Slower, Some(-30)), Some(-20));
+        assert_eq!(scroller.change(Scrolling::Stop, None), Some(0));
+        // That means nothing for a page, so it leaves no trace.
+        assert_eq!(scroller.change(Scrolling::Next, Some(-30)), None);
+        assert_eq!(scroller.change(Scrolling::Go, None), Some(20));
     }
 
     #[test]
@@ -947,17 +1039,18 @@ mod tests {
             glance: Box::new(|_, _| None),
         });
         assert!(scroller.running().is_none());
-        let (first, mut orders) = scroller.begin();
-        let (second, _waiting) = scroller.begin();
-        assert!(orders.recv().await.is_none(), "the first one has to end");
         let page = Motion::Page { speed: 30 };
-        scroller.end(first, page, Why::Gone);
-        assert_eq!(*told.lock().unwrap(), [], "another one goes on in its place");
+        let (first, mut orders) = scroller.begin(page);
+        let (second, _waiting) = scroller.begin(page);
+        assert!(orders.recv().await.is_none(), "the first one has to end");
+        let shown = [(Some(page), None), (Some(page), None)];
+        scroller.end(first, Why::Gone);
+        assert_eq!(*told.lock().unwrap(), shown, "another one goes on in its place");
         assert!(scroller.running().is_some());
-        assert_eq!(scroller.change(Scrolling::Fast), Some(60));
-        scroller.end(second, page, Why::End);
-        assert_eq!(*told.lock().unwrap(), [(None, Why::End.note())]);
+        assert_eq!(scroller.change(Scrolling::Fast, None), Some(60));
+        scroller.end(second, Why::End);
+        assert_eq!(told.lock().unwrap()[2..], [(None, Why::End.note())]);
         assert!(scroller.running().is_none());
-        assert_eq!(scroller.change(Scrolling::Go), Some(60), "it remembers the pace");
+        assert_eq!(scroller.change(Scrolling::Go, None), Some(60), "it remembers the pace");
     }
 }

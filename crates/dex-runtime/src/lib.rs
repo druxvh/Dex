@@ -281,6 +281,9 @@ impl Shared {
         self.hush();
         self.listening.end();
         let Some(session) = self.session() else { return };
+        if let Some(desktop) = &session.desktop {
+            desktop.forget();
+        }
         self.bus.publish(Event::Killed);
         session.runtime.spawn(async move {
             let _ = session.uplink.send(Uplink::Message(message)).await;
@@ -811,6 +814,9 @@ async fn hear(
         let message = match event {
             None => return,
             Some(Heard::Started) if listening == Listening::Always => {
+                if let Some(desktop) = shared.session().and_then(|session| session.desktop) {
+                    desktop.interrupt();
+                }
                 let generation = shared.kill.trigger();
                 shared.hush();
                 if *state.borrow() != AgentState::Idle {

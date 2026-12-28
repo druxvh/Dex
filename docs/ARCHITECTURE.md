@@ -214,10 +214,14 @@ Esc Esc or a new session ends it at once.
 - **A word is enough.** While something scrolls, "faster", "slower", "back" and "stop" need no name. The notch
   shows arrows that move as fast as the page, and says at first what can be said.
 - **The user goes first.** Whoever scrolls themselves is left alone for a moment. A click or a key ends it, and
-  so does anything else that Dex does in a window. Opening the box does not. In a feed, Dex leaves the
-  video alone that somebody clicks on, and anybody who writes a comment. It goes on with the next one.
-- **It knows the end**, by the scroll bar, by something on the page that should move, or by tiny pictures of it.
-  After an hour without a word it stops as well. The display stays on as long as it goes on.
+  so does anything else that Dex does in a window. Opening the box does not. In a feed, a video plays once
+  more if somebody has touched something in the last ten seconds, or writes a comment. What they do in
+  another window has nothing to do with it.
+- **It knows the end**, by the scroll bar, or because nothing moves any more that Dex has found all over the page.
+  An advertisement there may go on. If a page has nothing to go by, tiny pictures of it tell. After an hour
+  without a word it stops as well. The display stays on as long as it goes on.
+- **"Stop" is stop.** If every word is meant for Dex, a page stops as soon as somebody speaks. Then "faster" or
+  "next" takes it up again where it was. After a "stop" or Esc Esc, nothing does.
 
 **A feed of short videos** goes on whenever one is over: YouTube Shorts, reels on Instagram and Facebook,
 TikTok and Spotlight, known by their address. "Next" and "back" work at any time.

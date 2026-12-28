@@ -3,13 +3,9 @@
 //! All of it is asked through the accessibility API, on the thread of the hands.
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::{
-    Followed, SPOTS, find, is_in_front, is_shown, is_writing, look, look_elsewhere, step,
-};
+pub(crate) use fallback::{Followed, find, is_in_front, is_shown, is_writing, look, step};
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{
-    Followed, SPOTS, find, is_in_front, is_shown, is_writing, look, look_elsewhere, step,
-};
+pub(crate) use macos::{Followed, find, is_in_front, is_shown, is_writing, look, step};
 
 use dex_core::scroll::Feed;
 
@@ -31,9 +27,68 @@ pub(crate) struct Sight {
     pub(crate) address: Option<String>,
     /// How far the video is, from 0 to 1, if the page has a slider for that.
     pub(crate) share: Option<f32>,
-    /// Something in the page and where it is. Either changes whenever the page moves. 0 is the scroll
-    /// bar, which is always right.
-    pub(crate) position: Option<(u32, f64)>,
+    pub(crate) way: Way,
+}
+
+/// Whether a page has moved since the last look at it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// It has.
+    Moves,
+    /// It has not, or there was nothing to compare with yet.
+    Stands,
+    /// Nothing that was found in it has moved. All of that can also be in front of a page that does.
+    SeemsToStand,
+    /// Nothing in it can tell.
+    #[default]
+    Unclear,
+}
+
+/// Things in a page that tell whether it moves, and where their upper edges were at the last look.
+#[derive(Debug)]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "nothing scrolls there"))]
+struct Marks<T> {
+    found: Vec<(T, f64)>,
+    /// They are from all over the page, and not only the one that has moved last. A single one can be
+    /// a menu, which stays where it is.
+    is_whole: bool,
+}
+
+impl<T> Default for Marks<T> {
+    fn default() -> Self {
+        Self { found: Vec::new(), is_whole: false }
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "nothing scrolls there"))]
+impl<T> Marks<T> {
+    /// Compares where they are now. `now` returns the upper edge of one, and whether it can still be
+    /// seen, unless it is gone. `find` looks for others all over the page.
+    fn compare(
+        &mut self,
+        now: impl Fn(&T) -> Option<(f64, bool)>,
+        find: impl FnOnce() -> Vec<(T, f64)>,
+    ) -> Way {
+        let places: Vec<_> = self.found.iter().map(|(mark, _)| now(mark)).collect();
+        let has_moved = |(place, (_, before)): (&Option<(f64, bool)>, &(T, f64))| {
+            place.is_some_and(|(top, _)| top.to_bits() != before.to_bits())
+        };
+        if let Some(index) = places.iter().zip(&self.found).position(has_moved) {
+            let (mark, _) = self.found.swap_remove(index);
+            // One is enough, for as long as it moves and can be seen.
+            *self = match places[index] {
+                Some((top, true)) => Self { found: vec![(mark, top)], is_whole: false },
+                _ => Self { found: find(), is_whole: true },
+            };
+            return Way::Moves;
+        }
+        // Those that are gone say nothing: an advertisement draws itself again and again.
+        if self.is_whole && places.iter().any(Option::is_some) {
+            return Way::SeemsToStand;
+        }
+        let was_whole = std::mem::replace(self, Self { found: find(), is_whole: true }).is_whole;
+        if was_whole || self.found.is_empty() { Way::Unclear } else { Way::Stands }
+    }
 }
 
 /// How to get to another video of a feed, the best way first.
@@ -107,7 +162,7 @@ mod macos {
         kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
     };
 
-    use super::{Place, Sight, Step, leads};
+    use super::{Marks, Place, Sight, Step, Way, leads};
     use crate::ActuationError;
     use crate::accessibility::{attribute, focused, text, unpack};
     use crate::input::Hands;
@@ -118,7 +173,7 @@ mod macos {
     /// be moved by itself, such as a map.
     const HEIGHT: f64 = 0.42;
     /// Parts of the page, as shares of its size, where to look for something to follow.
-    pub(crate) const SPOTS: [(f64, f64); 7] =
+    const SPOTS: [(f64, f64); 7] =
         [(0.5, 0.5), (0.4, 0.4), (0.6, 0.6), (0.5, 0.3), (0.35, 0.65), (0.65, 0.35), (0.5, 0.75)];
 
     /// What Dex follows, as the application knows it.
@@ -130,13 +185,11 @@ mod macos {
         part: Element,
         /// What can be seen of it, on the desktop.
         area: [f64; 4],
-        /// Its scroll bar, which knows how far it is. Chromium and Firefox have none.
+        /// Its scroll bar, which is always right about how far it is, and what it said last. Chromium
+        /// and Firefox have none.
         bar: Option<Element>,
-        /// Something in it, and which one that is.
-        mark: Option<(u32, Element)>,
-        marks: u32,
-        /// Where to look for that first.
-        spots: usize,
+        progress: Option<f64>,
+        marks: Marks<Element>,
         /// The address for which there was a look for a slider, and what was found.
         slider: Option<(String, Option<Element>)>,
     }
@@ -159,6 +212,14 @@ mod macos {
             one[3].min(other[3]),
         ];
         (area[2] - area[0] > 40.0 && area[3] - area[1] > 40.0).then_some(area)
+    }
+
+    /// Returns whether something in a page is a good mark. What is larger than the window looks as if
+    /// it stood still.
+    fn is_followed(area: [f64; 4], [_, top, _, bottom]: [f64; 4]) -> bool {
+        top > area[1] + 6.0
+            && bottom < area[3] - 6.0
+            && (4.0..(area[3] - area[1]) * 0.5).contains(&(bottom - top))
     }
 
     fn number(value: &CFNumber) -> Option<f64> {
@@ -192,9 +253,8 @@ mod macos {
             part,
             area,
             bar,
-            mark: None,
-            marks: 0,
-            spots: 0,
+            progress: None,
+            marks: Marks::default(),
             slider: None,
         });
         #[expect(clippy::cast_possible_truncation, reason = "a desktop is far smaller than that")]
@@ -267,53 +327,43 @@ mod macos {
         // Everything has a role, unless it is not there any more.
         text(&followed.part, "AXRole")?;
         if !is_feed {
-            return Some(Sight { position: followed.position(), ..Sight::default() });
+            return Some(Sight { way: followed.way(), ..Sight::default() });
         }
         let address = address(&followed.part);
         let share = address.as_deref().and_then(|address| followed.share(address));
-        Some(Sight { address, share, position: None })
-    }
-
-    /// Follows something else in the page, because the last one stays where it is.
-    pub(crate) fn look_elsewhere(hands: &mut Hands) {
-        if let Some(followed) = &mut hands.followed {
-            followed.mark = None;
-            followed.spots = (followed.spots + 1) % SPOTS.len();
-        }
+        Some(Sight { address, share, way: Way::Unclear })
     }
 
     impl Followed {
-        fn position(&mut self) -> Option<(u32, f64)> {
-            if let Some(bar) = &self.bar
-                && let Some(value) = attribute::<CFNumber>(bar, "AXValue")
-            {
-                return Some((0, number(&value)?));
+        /// Returns whether it has moved since the last time.
+        fn way(&mut self) -> Way {
+            let bar = self.bar.as_deref().and_then(|bar| attribute::<CFNumber>(bar, "AXValue"));
+            if let Some(now) = bar.and_then(|value| number(&value)) {
+                let before = self.progress.replace(now);
+                let has_moved = before.is_some_and(|before| before.to_bits() != now.to_bits());
+                return if has_moved { Way::Moves } else { Way::Stands };
             }
-            let is_followed = |area: [f64; 4], element: &AXUIElement| {
-                // What is larger than the window looks as if it stood still.
-                frame(element).filter(|[_, top, _, bottom]| {
-                    *top > area[1] + 6.0
-                        && *bottom < area[3] - 6.0
-                        && (4.0..(area[3] - area[1]) * 0.5).contains(&(bottom - top))
-                })
-            };
-            if let Some((id, element)) = &self.mark
-                && let Some([_, top, ..]) = is_followed(self.area, element)
-            {
-                return Some((*id, top));
-            }
+            let (area, mut marks) = (self.area, std::mem::take(&mut self.marks));
+            let now = |mark: &Element| frame(mark).map(|at| (at[1], is_followed(area, at)));
+            let way = marks.compare(now, || self.find_marks());
+            self.marks = marks;
+            way
+        }
+
+        /// Finds things all over the page that can be followed.
+        fn find_marks(&self) -> Vec<(Element, f64)> {
             let [left, top, right, bottom] = self.area;
-            let spots = SPOTS.iter().cycle().skip(self.spots).take(SPOTS.len());
-            let found = { spots }.find_map(|(x, y)| {
-                let element =
-                    self.element_at(left + (right - left) * x, top + (bottom - top) * y)?;
-                let [_, top, ..] = is_followed(self.area, &element)?;
-                Some((element, top))
-            });
-            let (element, top) = found?;
-            self.marks += 1;
-            self.mark = Some((self.marks, element));
-            Some((self.marks, top))
+            let mut found: Vec<(Element, f64)> = Vec::new();
+            for (x, y) in SPOTS {
+                let at = (left + (right - left) * x, top + (bottom - top) * y);
+                let Some(element) = self.element_at(at.0, at.1) else { continue };
+                if let Some(place) = frame(&element).filter(|place| is_followed(self.area, *place))
+                    && found.iter().all(|(other, _)| *other != element)
+                {
+                    found.push((element, place[1]));
+                }
+            }
+            found
         }
 
         fn element_at(&self, x: f64, y: f64) -> Option<Element> {
@@ -415,8 +465,6 @@ mod fallback {
 
     pub(crate) struct Followed;
 
-    pub(crate) const SPOTS: [(f64, f64); 0] = [];
-
     pub(crate) fn is_shown(_hands: &Hands) -> bool {
         false
     }
@@ -436,8 +484,6 @@ mod fallback {
     pub(crate) fn look(_hands: &mut Hands, _is_feed: bool) -> Option<Sight> {
         None
     }
-
-    pub(crate) fn look_elsewhere(_hands: &mut Hands) {}
 
     #[expect(clippy::unnecessary_wraps, reason = "the same as on macOS")]
     pub(crate) fn step(
@@ -466,6 +512,52 @@ mod tests {
         for name in ["", "Next", "Next: buy now", "Follow", "Next video and subscribe", "Like"] {
             assert!(!leads(name, false) && !leads(name, true), "{name}");
         }
+    }
+
+    /// Looks at a page again and again. `things` returns what is in it at each look, and the upper
+    /// edge of each. The window shows 600 points of that.
+    fn looks(count: u32, things: impl Fn(u32) -> Vec<(u32, f64)>) -> Vec<Way> {
+        let is_seen = |top: f64| (0.0..600.0).contains(&top);
+        let mut marks = Marks::default();
+        let look = |look| {
+            let things = things(look);
+            let now = |mark: &u32| {
+                let thing = things.iter().find(|(other, _)| other == mark);
+                thing.map(|(_, top)| (*top, is_seen(*top)))
+            };
+            let find =
+                || things.iter().copied().filter(|(_, top)| is_seen(*top)).step_by(3).collect();
+            marks.compare(now, find)
+        };
+        (0..count).map(look).collect()
+    }
+
+    /// Paragraphs of a long page that has come so far.
+    fn page(way: u32) -> Vec<(u32, f64)> {
+        (0..200).map(|part| (part, f64::from(part) * 40.0 - f64::from(way))).collect()
+    }
+
+    #[test]
+    fn a_page_moves_if_anything_in_it_does() {
+        use Way::{Moves, SeemsToStand, Stands, Unclear};
+        for pace in [1, 21, 170, 700] {
+            let ways = looks(12, |look| page(look * pace));
+            assert_eq!((ways[0], &ways[1..]), (Stands, &[Moves; 11][..]), "{pace} at once");
+        }
+        // A menu stays where it is, and is the first thing in sight.
+        let ways = looks(12, |look| [vec![(999, 5.0)], page(look * 21)].concat());
+        assert_eq!((ways[0], &ways[1..]), (Stands, &[Moves; 11][..]));
+        // An advertisement is drawn again and again, and the page has come to its end.
+        let ends = |look: u32| [vec![(1_000 + look, 5.0)], page(look.min(5) * 21)].concat();
+        let ways = looks(12, ends);
+        assert_eq!(ways[..6], [Stands, Moves, Moves, Moves, Moves, Moves]);
+        assert_eq!(
+            ways[6..],
+            [Stands, SeemsToStand, SeemsToStand, SeemsToStand, SeemsToStand, SeemsToStand]
+        );
+        // If all of it is, nobody can tell. The same if there is nothing.
+        assert_eq!(looks(4, |look| vec![(look, 5.0)]), [Stands, Unclear, Unclear, Unclear]);
+        assert_eq!(looks(3, |_| Vec::new()), [Unclear; 3]);
     }
 
     #[test]
