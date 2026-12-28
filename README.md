@@ -86,6 +86,11 @@ the box. They stay for as long as it takes to read them, and one click copies th
 "Listen to this and summarise it" does the same for a video, a podcast or a call. Say "that's enough" when
 you want the summary, or let it play to the end. Dex never listens to what your Mac plays unless you ask.
 
+### Lean back
+
+"Endless scroll", and the page glides on by itself. Say "faster", "slower", "back" or "stop", without its
+name. In reels and shorts, Dex waits until each video is over and then goes to the next. "Next" skips one.
+
 ### Simple things happen at once
 
 "Open Safari, Notes and Spotify", "quit Mail", "open YouTube and play some jazz", "volume up", "mute",

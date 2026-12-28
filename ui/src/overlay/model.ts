@@ -3,6 +3,7 @@ import type { AgentState } from "../bindings/AgentState";
 import type { Cue } from "../bindings/Cue";
 import type { Event } from "../bindings/Event";
 import type { Feeling } from "../bindings/Feeling";
+import type { Motion } from "../bindings/Motion";
 import type { Point } from "../bindings/Point";
 import type { Rect } from "../bindings/Rect";
 import type { Speaker } from "../bindings/Speaker";
@@ -56,6 +57,10 @@ export type Overlay = {
   interrupted: boolean;
   /** Dex listens to what the Mac plays, which can take as long as a film. */
   hears: boolean;
+  /** What scrolls by itself. */
+  motion: Motion | null;
+  /** Something has just begun to scroll, so the user should know what to say. */
+  isNew: boolean;
 };
 
 /** Also what happens to Dex in the window itself. */
@@ -77,6 +82,8 @@ export const initial: Overlay = {
   flash: null,
   interrupted: false,
   hears: false,
+  motion: null,
+  isNew: false,
 };
 
 /** What there is to read: while the user speaks, that, and otherwise the conversation. */
@@ -132,6 +139,10 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
       return { ...overlay, tasks: change.tasks };
     case "sound":
       return { ...overlay, hears: change.on };
+    case "scrolls": {
+      const { motion } = change;
+      return { ...overlay, motion, isNew: motion !== null && (overlay.isNew || !overlay.motion) };
+    }
     case "follow_up":
       return { ...overlay, followUp: change.open };
     case "caption":
@@ -157,7 +168,7 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
     case "problem":
       return { ...overlay, problem: change.message, doing: null };
     case "quiet":
-      return { ...overlay, lines: [], highlights: [], problem: null };
+      return { ...overlay, lines: [], highlights: [], problem: null, isNew: false };
   }
 }
 

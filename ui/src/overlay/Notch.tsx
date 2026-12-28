@@ -1,6 +1,14 @@
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from "motion/react";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  Fragment,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { AgentState } from "../bindings/AgentState";
+import type { Motion } from "../bindings/Motion";
 import type { Point } from "../bindings/Point";
 import type { Position } from "../bindings/Position";
 import { useGlass } from "../lib/glass";
@@ -136,6 +144,7 @@ export function Notch(props: Props) {
                 {form !== "open" && overlay.hears && (
                   <Wave bars={3} label="Listening to what is playing" />
                 )}
+                {form !== "open" && overlay.motion && <Scrolls motion={overlay.motion} />}
               </div>
               {/* One leaves before the next arrives, so the notch never has to fit both. */}
               <AnimatePresence mode="popLayout" initial={false}>
@@ -176,9 +185,9 @@ export function Ears({ size, background }: { size: number; background: string })
 
 /** Nothing is going on and nothing is left to read. */
 export function isQuiet(overlay: Overlay): boolean {
-  const { state, asking, problem, lines, highlights, followUp, hears } = overlay;
-  const shown = lines.length + highlights.length;
-  return state === "idle" && !asking && !problem && !followUp && !hears && shown === 0;
+  const { state, asking, problem, lines, highlights, followUp, hears, motion } = overlay;
+  const isIdle = state === "idle" && !asking && !problem && !followUp;
+  return isIdle && !hears && !motion && lines.length + highlights.length === 0;
 }
 
 /** What Dex is doing if that is worth some light. At rest there is none, and nothing that moves. */
@@ -230,6 +239,26 @@ function contentOf(overlay: Overlay, captions: boolean, near: boolean): Content 
     );
     return { key: "work", body };
   }
+  const { motion, isNew } = overlay;
+  if (motion && (near || (isNew && captions))) {
+    const words = motion.type === "feed" ? ["next", "back"] : ["faster", "slower", "back"];
+    const body = (
+      <p className="notch-hint">
+        <Scrolls motion={motion} />
+        <span>
+          Say{" "}
+          {words.map((word, index) => (
+            <Fragment key={word}>
+              {index > 0 && ", "}
+              <b>{word}</b>
+            </Fragment>
+          ))}{" "}
+          or <b>stop</b>
+        </span>
+      </p>
+    );
+    return { key: "scrolls", body };
+  }
   if (!near) return null;
   const body = (
     <p className="notch-hint">
@@ -249,6 +278,32 @@ function statusOf({ state, doing, followUp, highlights }: Overlay): string | nul
 }
 
 const BARS = ["a", "b", "c", "d", "e"];
+
+/** How long an arrow takes, at 30 points a second. */
+const ARROW_MS = 1500;
+
+/** Arrows that move the way the page does, and as fast. */
+function Scrolls({ motion }: { motion: Motion }) {
+  const isFeed = motion.type === "feed";
+  const speed = isFeed ? 20 : motion.speed;
+  // Ten times the speed is not worth ten times the hurry.
+  const lasts = ARROW_MS * (30 / Math.abs(speed)) ** 0.6;
+  return (
+    <span
+      className="scrolls"
+      role="img"
+      aria-label={isFeed ? "Going on after each video" : "Scrolling"}
+      data-back={speed < 0}
+      style={{ "--lasts": `${Math.round(lasts)}ms` } as CSSProperties}
+    >
+      {BARS.slice(0, 2).map((arrow) => (
+        <svg key={arrow} viewBox="0 0 10 6" aria-hidden="true">
+          <path d="M1 1l4 4 4-4" />
+        </svg>
+      ))}
+    </span>
+  );
+}
 
 /** Bars that move like sound. With a label they stand for themselves, and not next to words. */
 function Wave({ bars, label }: { bars: number; label?: string }) {

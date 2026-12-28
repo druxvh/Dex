@@ -28,7 +28,8 @@ flowchart LR
    moment after something changed. It passes a frame on only if a 64 by 36 grid of samples
    changed. What Dex draws itself, the notch and the marks around its pointer, does not count.
    Silero VAD runs locally on the microphone, and only audio around speech leaves this loop.
-   While Dex is idle, the screen is not captured at all.
+   While Dex is idle, the screen is not captured at all, except in tiny grey pictures for a feed
+   that goes on by itself.
 2. **Agent** (`dex-agent`). Runs a turn: transcribe if needed, call the model with the
    conversation, the screen and the desktop context, stream sentences to the voice, and turn
    tool calls into actions. It waits for each result, and for the screen to settle, before
@@ -185,6 +186,39 @@ and the notch shows three moving bars for as long as it gets it.
   is said and shown in the same way.
 - **A video on YouTube has a transcript**, so "summarise this video" is left to the model there, which opens
   and reads that. An agent on another computer never gets the sound.
+
+## Scrolling by itself
+
+"Scroll", "endless scroll" or "scroll slowly" has a page glide until somebody stops it, so that the user can
+lean back (`dex_core::scroll`, `dex-actuation/src/scroll.rs`). It is an action like any other: it goes
+through the safety gate once, and has a stamp. The stamp is checked right before each step, so a stop,
+Esc Esc or a new session ends it at once.
+
+- **Even steps.** `wheel.rs` turns the wheel in whole points from a strict timer, at 10 to 240 points a second.
+  Each pace fits evenly into the pictures of a screen, so nothing stutters. It begins with 30, and remembers
+  the pace that the user likes.
+- **Straight to the window.** The steps go to that window and not to the pointer, so the mouse stays free,
+  and the page goes on behind other windows. That takes one undocumented function, which other tools for
+  scrolling use as well. If a page does not move, Dex brings the pointer there and scrolls it like
+  everybody else.
+- **A word is enough.** While something scrolls, "faster", "slower", "back" and "stop" need no name. The notch
+  shows arrows that move as fast as the page, and says at first what can be said.
+- **The user goes first.** Whoever scrolls themselves is left alone for a moment. A click or a key ends it, and
+  so does anything else that Dex does in a window. Opening the box does not.
+- **It knows the end**, by the scroll bar, by something on the page that should move, or by tiny pictures of it.
+  After an hour without a word it stops as well. The display stays on as long as it goes on.
+
+**A feed of short videos** goes on whenever one is over: YouTube Shorts, reels on Instagram and Facebook,
+TikTok and Spotlight, known by their address. "Next" and "back" work at any time.
+
+- **When a video is over**, no page says so: it just starts over. Some have a slider, and `dex_core::clip` works
+  out the end from how it moves. Of the others it compares 12 by 12 grey squares, twelve times a second,
+  with those of the opening. In tests with 33 real shorts that found 347 of 347 restarts and was never wrong.
+  Nothing can be recognised in these pictures, and they do not leave the computer. Other than that, the
+  screen is not captured while Dex is idle.
+- **It presses the button that the page has for it**, and only if it is called what these buttons are called.
+  Otherwise it takes the arrow key, unless the cursor is in a text field. It then makes sure that there is
+  another video.
 
 ## Songs and videos
 

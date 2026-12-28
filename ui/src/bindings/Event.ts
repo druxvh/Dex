@@ -7,6 +7,7 @@ import type { Caption } from "./Caption";
 import type { Cue } from "./Cue";
 import type { DisplayId } from "./DisplayId";
 import type { Feeling } from "./Feeling";
+import type { Motion } from "./Motion";
 import type { Sheet } from "./Sheet";
 
 /**
@@ -56,7 +57,11 @@ tasks: Array<string>, } | { "type": "feeling",
 /**
  * What it does to Dex.
  */
-feeling: Feeling, } | { "type": "sound", 
+feeling: Feeling, } | { "type": "scrolls", 
+/**
+ * What goes on. `None` if nothing does any more.
+ */
+motion: Motion | null, } | { "type": "sound", 
 /**
  * It does.
  */

@@ -7,13 +7,15 @@
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
     Focus, answers, ask_for_web_pages, attribute, context, element_at, focus, focused,
-    front_window, has_window, limit_waits, own_process, text, unpack,
+    front_window, has_window, is_own_focus, limit_waits, own_process, text, unpack,
 };
 #[cfg(target_os = "macos")]
 pub use macos::{has_permission, request_permission};
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::{context, element_at, focus, focused, front_window, limit_waits};
+pub(crate) use fallback::{
+    context, element_at, focus, focused, front_window, is_own_focus, limit_waits,
+};
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{has_permission, request_permission};
 
@@ -179,6 +181,11 @@ mod macos {
             Found::Own(edges) => Focus::Own(edges),
             Found::Other(Handle(element)) => Focus::Other(element),
         })
+    }
+
+    /// Returns whether the user types into a window of Dex right now.
+    pub(crate) fn is_own_focus() -> bool {
+        matches!(focus(), Some(Focus::Own(_)))
     }
 
     #[link(name = "Carbon", kind = "framework")]
@@ -632,6 +639,10 @@ mod fallback {
 
     pub(crate) fn focused() -> Option<Target> {
         focus()?.target()
+    }
+
+    pub(crate) fn is_own_focus() -> bool {
+        false
     }
 
     pub(crate) fn front_window() -> Option<[i32; 4]> {

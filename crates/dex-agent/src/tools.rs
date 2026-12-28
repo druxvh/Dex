@@ -10,6 +10,7 @@ use dex_core::action::{Action, Key, Modifier, MouseButton};
 use dex_core::command::Command;
 use dex_core::event::Control;
 use dex_core::geometry::{Fraction, OutOfBounds, Point, Rect};
+use dex_core::scroll::Scrolling;
 use dex_core::web::WebAddress;
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
@@ -142,6 +143,11 @@ struct Scroll {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct AutoScroll {
+    to: Scrolling,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct RunCommand {
     /// Name of the program, without its arguments
     program: String,
@@ -198,6 +204,11 @@ pub(crate) fn definitions(allows: Allows) -> Vec<Definition> {
         ),
         define::<PressKey>("press_key", "Press a key or a keyboard shortcut."),
         define::<Scroll>("scroll", "Scroll at a position."),
+        define::<AutoScroll>(
+            "auto_scroll",
+            "Scroll on and on, if the user wants that: a page glides, and a feed of reels goes on \
+             after each one.",
+        ),
         define::<PointAt>(
             "point_at",
             "Highlight an area of the screen, to show the user where something is.",
@@ -438,6 +449,10 @@ fn to_action(name: &str, input: Value, view: &View) -> Result<Action, String> {
                 Command::new(program, arguments, folder).map_err(|error| error.to_string())?;
             Ok(Action::RunCommand { command })
         }
+        "auto_scroll" => {
+            let AutoScroll { to } = parse(input)?;
+            Ok(Action::AutoScroll { to })
+        }
         "scroll" => {
             let Scroll { x, y, lines } = parse(input)?;
             Ok(Action::Scroll { at: Some(point(x, y)?), lines })
@@ -465,6 +480,19 @@ mod tests {
 
     fn definition(name: &str) -> Definition {
         definitions(ALL).into_iter().find(|tool| tool.name == name).unwrap()
+    }
+
+    #[test]
+    fn scrolling_on_and_on_has_a_word_for_everything() {
+        for (word, to) in [("keep", Scrolling::Keep), ("next", Scrolling::Next)] {
+            let action = Action::AutoScroll { to };
+            assert_eq!(to_actions("auto_scroll", json!({ "to": word }), &view()), Ok(vec![action]));
+        }
+        assert!(to_actions("auto_scroll", json!({"to": "sideways"}), &view()).is_err());
+        let tools = definitions(Allows::default());
+        let tool = tools.iter().find(|tool| tool.name == "auto_scroll").unwrap();
+        let words = &tool.schema["properties"]["to"]["enum"];
+        assert_eq!(words.as_array().unwrap().len(), 10, "{}", tool.schema);
     }
 
     #[test]

@@ -87,6 +87,40 @@ it("shows for as long as Dex listens to what is playing", () => {
   }
 });
 
+it("shows what scrolls, and what to say about it", () => {
+  const page: Change = { type: "scrolls", motion: { type: "page", speed: 30 } };
+  const first = show([page]);
+  expect(first.form).toBe("open");
+  expect(first.text).toBe("Say faster, slower, back or stop");
+  // Everybody knows that after a while, or can ask with the pointer.
+  const later = show([page, { type: "quiet" }]);
+  expect(later).toMatchObject({ form: "rest", text: "dex" });
+  screen.getByRole("img", { name: "Scrolling" });
+  expect(isQuiet(later.overlay)).toBe(false);
+  expect(show([page, { type: "quiet" }], true).text).toContain("faster");
+  const faster: Change = { type: "scrolls", motion: { type: "page", speed: 60 } };
+  expect(show([page, { type: "quiet" }, faster]).text).toBe("dex");
+
+  const feed: Change = { type: "scrolls", motion: { type: "feed" } };
+  expect(show([feed]).text).toBe("Say next, back or stop");
+  show([feed, { type: "quiet" }]);
+  screen.getByRole("img", { name: "Going on after each video" });
+  const end = show([page, { type: "scrolls", motion: null }]);
+  expect(isQuiet(end.overlay)).toBe(true);
+});
+
+it("points the arrows where the page goes", () => {
+  const arrows = (speed: number) => {
+    show([{ type: "scrolls", motion: { type: "page", speed } }]);
+    return screen.getByRole("img", { name: "Scrolling" });
+  };
+  expect(arrows(30).dataset.back).toBe("false");
+  expect(arrows(-30).dataset.back).toBe("true");
+  const lasts = (speed: number) =>
+    Number.parseFloat(arrows(speed).style.getPropertyValue("--lasts"));
+  expect(lasts(120)).toBeLessThan(lasts(30));
+});
+
 it("puts a question before everything else", () => {
   const ask: Change = {
     type: "action",

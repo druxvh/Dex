@@ -8,6 +8,7 @@ use ts_rs::TS;
 
 use crate::command::Command;
 use crate::geometry::{Point, Rect};
+use crate::scroll::Scrolling;
 use crate::web::WebAddress;
 
 /// Identifies one action for confirmation, cancellation and logging.
@@ -176,6 +177,12 @@ pub enum Action {
         /// Lines to scroll. Positive scrolls down.
         lines: i32,
     },
+    /// Scroll by itself from now on, until somebody stops it: a page glides, and a feed of short
+    /// videos goes on after each of them.
+    AutoScroll {
+        /// What is to happen with it.
+        to: Scrolling,
+    },
     /// Change how loud the computer is.
     Volume {
         /// How loud.
@@ -234,6 +241,7 @@ impl fmt::Display for Action {
             }
             Self::Scroll { lines, .. } if *lines < 0 => f.write_str("Scroll up"),
             Self::Scroll { .. } => f.write_str("Scroll down"),
+            Self::AutoScroll { to } => to.fmt(f),
             Self::Volume { to } => match to {
                 Loudness::Up => f.write_str("Turn the volume up"),
                 Loudness::Down => f.write_str("Turn the volume down"),

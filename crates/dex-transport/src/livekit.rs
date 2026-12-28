@@ -378,6 +378,7 @@ async fn receive_from_desktop(
             | ClientMessage::Context(_)
             | ClientMessage::Abilities(_)
             | ClientMessage::Found { .. }
+            | ClientMessage::Scrolls { .. }
             | ClientMessage::ActionResult { .. } => {}
         }
         if uplink.send(Uplink::Message(message)).await.is_err() {

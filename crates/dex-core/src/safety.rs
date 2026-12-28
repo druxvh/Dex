@@ -349,6 +349,7 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
         Action::Annotate { .. }
         | Action::ClearOverlay
         | Action::Scroll { .. }
+        | Action::AutoScroll { .. }
         | Action::Volume { .. }
         | Action::Playback { .. }
         | Action::Click { button: MouseButton::Right, .. } => None,
@@ -604,6 +605,7 @@ mod tests {
             Action::Type { text: "a".into() },
             Action::OpenApp { name: "notes".into() },
             Action::Scroll { at: Some(at), lines: 3 },
+            Action::AutoScroll { to: crate::scroll::Scrolling::Go },
             Action::Hotkey { modifiers: vec![], key: Key::Tab },
             run("mkdir a"),
             run("ls"),
@@ -780,7 +782,7 @@ mod tests {
         /// Whoever chose it does not want to be asked. A refusal says why, and takes no answer.
         #[test]
         fn full_control_never_asks(
-            kind in 0..13_usize,
+            kind in 0..14_usize,
             text in ".*",
             line in "[a-z]{1,8}( [-~/a-z]{1,8}){0,3}|sudo a|rm -rf ~|ls",
             target in prop::option::of((".*", any::<[bool; 3]>())),
@@ -788,6 +790,7 @@ mod tests {
             after_output in any::<bool>(),
         ) {
             use crate::action::{Loudness, Playback};
+            use crate::scroll::Scrolling;
             let target = target.map(|(name, [editable, secure, own])| Target {
                 editable, secure, own, ..named(&name)
             });
@@ -807,6 +810,7 @@ mod tests {
                 9 => Action::Volume { to: Loudness::Up },
                 10 => Action::Playback { to: Playback::Toggle },
                 11 => Action::PlayVideo { search: text },
+                12 => Action::AutoScroll { to: Scrolling::Go },
                 _ => run(&line),
             };
             let rules = Rules { mode: ControlMode::FullControl, commands, after_output };

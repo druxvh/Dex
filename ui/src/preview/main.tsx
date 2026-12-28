@@ -129,6 +129,18 @@ const scenes: Record<string, () => void | Promise<void>> = {
     send({ type: "state", state: "idle" });
     send({ type: "follow_up", open: true });
   },
+  scrolling: () => {
+    send({ type: "state", state: "idle" });
+    send({ type: "scrolls", motion: { type: "page", speed: 30 } });
+  },
+  "scrolling back, fast": () => send({ type: "scrolls", motion: { type: "page", speed: -120 } }),
+  reels: () => {
+    send({ type: "scrolls", motion: null });
+    send({ type: "scrolls", motion: { type: "feed" } });
+  },
+  "no scrolling": () => send({ type: "scrolls", motion: null }),
+  "hears a video": () => send({ type: "sound", on: true }),
+  "hears nothing": () => send({ type: "sound", on: false }),
   "hey dex": async () => {
     send({ type: "state", state: "idle" });
     send({ type: "hearing", text: "" });

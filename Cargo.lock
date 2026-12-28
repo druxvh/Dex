@@ -1319,10 +1319,13 @@ dependencies = [
 name = "dex-actuation"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "device_query",
  "dex-core",
  "dispatch2",
  "enigo",
+ "libc",
+ "objc2",
  "objc2-app-kit",
  "objc2-application-services",
  "objc2-core-foundation",

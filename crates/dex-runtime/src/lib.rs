@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use dex_actuation::{Desktop, Manner, watch_overrides};
+use dex_actuation::{Desktop, Lookout, Manner, watch_overrides};
 use dex_agent::ServiceError;
 use dex_agent::agent::Agent;
 use dex_agent::model::Model;
@@ -34,13 +34,14 @@ use dex_core::geometry::{DisplayId, Rect};
 use dex_core::kill::{Generation, KillSwitch};
 use dex_core::media::Frame;
 use dex_core::safety::{ControlMode, Rules};
+use dex_core::scroll::Motion;
 use dex_core::settings::{
     Connection, InvalidSettings, KeySlot, Listening, Settings, Transcriber, Voice as VoiceSetting,
 };
 use dex_perception::audio::{self, Audio, Heard, Speaker};
 use dex_perception::gate::Start;
 use dex_perception::playback;
-use dex_perception::screen::{Drawings, ScreenCapture};
+use dex_perception::screen::{Drawings, Glance, ScreenCapture};
 use dex_transport::livekit::{JoinError, RoomConfig, join_as_desktop};
 use dex_transport::{DesktopEnd, Uplink};
 use secrecy::{ExposeSecret, SecretString};
@@ -486,8 +487,12 @@ impl Engine {
         if !remote {
             loops.spawn(doze(shown, rest));
         }
-        let capture =
-            if sees { self.watch_screen(&screen, awake.clone(), &problems) } else { None };
+        let glance = Glance::default();
+        let capture = if sees {
+            self.watch_screen(&screen, awake.clone(), glance.clone(), &problems)
+        } else {
+            None
+        };
         // Simple requests need no model, so they work without one. But only somebody who has one
         // has to know what does not work.
         let manner = Manner {
@@ -495,7 +500,9 @@ impl Engine {
             // It could not tell which display a picture shows.
             only_main: remote,
         };
-        let desktop = self.open_desktop(settings.control, manner, sees.then_some(&problems));
+        let lookout = self.lookout(glance, uplink.clone(), &mut loops);
+        let desktop =
+            self.open_desktop(settings.control, manner, lookout, sees.then_some(&problems));
         if let Some(desktop) = &desktop {
             // The notch begins where the user works.
             if let Ok(display) = desktop.face(None).await {
@@ -559,20 +566,46 @@ impl Engine {
         &self,
         sink: &watch::Sender<Option<Frame>>,
         awake: watch::Receiver<bool>,
+        glance: Glance,
         problems: &Problems,
     ) -> Option<ScreenCapture> {
         let later = problems.clone();
         let on_failure = move |error| later.report(&error);
         let (drawings, display) = (self.drawings.subscribe(), self.shared.display.subscribe());
-        ScreenCapture::start(sink.clone(), drawings, awake, display, on_failure)
+        ScreenCapture::start(sink.clone(), drawings, awake, display, glance, on_failure)
             .inspect_err(|error| problems.report(error))
             .ok()
+    }
+
+    /// Returns what the hands need if something scrolls by itself.
+    fn lookout(
+        &self,
+        glance: Glance,
+        uplink: mpsc::Sender<Uplink>,
+        loops: &mut JoinSet<()>,
+    ) -> Lookout {
+        let bus = self.shared.bus.clone();
+        let (motions, moved) = mpsc::unbounded_channel();
+        loops.spawn(report(moved, uplink));
+        Lookout {
+            on_motion: Box::new(move |motion, note| {
+                bus.publish(Event::Scrolls { motion });
+                if let Some(note) = note {
+                    let (speaker, delta) = (Who::Agent, note.to_owned());
+                    bus.publish(Event::Caption(Caption { speaker, delta, done: true }));
+                }
+                // Fails only once the session is over.
+                let _ = motions.send(motion);
+            }),
+            glance: Box::new(move |display, area| glance.at(display, area)),
+        }
     }
 
     fn open_desktop(
         &self,
         mode: ControlMode,
         manner: Manner,
+        lookout: Lookout,
         problems: Option<&Problems>,
     ) -> Option<Desktop> {
         let (bus, drawings) = (self.shared.bus.clone(), Arc::clone(&self.drawings));
@@ -584,7 +617,7 @@ impl Engine {
             let hands = mark.map(|Mark { area, until, .. }| (area, until));
             drawings.send_modify(|drawn| drawn.hands = hands);
         };
-        match Desktop::open(self.shared.kill.clone(), manner, on_cue) {
+        match Desktop::open(self.shared.kill.clone(), manner, on_cue, lookout) {
             Ok(desktop) => Some(desktop),
             // Pointing works without the permission, so there is nothing to complain about.
             Err(_) if mode == ControlMode::Guide => None,
@@ -729,7 +762,7 @@ async fn hear(
                 let asks = shared.asks.load(Ordering::Relaxed);
                 follow_up.follow(now, shared.kill.generation(), asks);
                 // Showing that no name is needed would be wrong while a song plays.
-                if follow_up.is_open() && others_play().await {
+                if follow_up.is_open() && others_are_heard().await {
                     follow_up.close();
                 }
                 if follow_up.is_open() != was_open {
@@ -757,7 +790,7 @@ async fn hear(
             Some(Heard::Started) => {
                 let mut attention = Attention::Name;
                 // It stays open, because this may be no more than a noise.
-                if follow_up.is_open() && !others_play().await {
+                if follow_up.is_open() && !others_are_heard().await {
                     attention = Attention::FollowUp;
                 }
                 let generation = shared.kill.generation();
@@ -774,9 +807,28 @@ async fn hear(
     }
 }
 
+/// Returns whether what other applications play can be taken for somebody who speaks: they play, and
+/// Dex can't take it out of what it hears.
+async fn others_are_heard() -> bool {
+    others_play().await
+        && tokio::task::spawn_blocking(|| permissions::sound() != permissions::Access::Allowed)
+            .await
+            .unwrap_or(true)
+}
+
 async fn others_play() -> bool {
     // If the task fails, a name too many is better than a song that gives orders.
     tokio::task::spawn_blocking(|| playback::others_play().unwrap_or(false)).await.unwrap_or(true)
+}
+
+/// Tells the agent what scrolls by itself.
+async fn report(mut moved: mpsc::UnboundedReceiver<Option<Motion>>, uplink: mpsc::Sender<Uplink>) {
+    while let Some(motion) = moved.recv().await {
+        let message = ClientMessage::Scrolls { motion };
+        if uplink.send(Uplink::Message(message)).await.is_err() {
+            return;
+        }
+    }
 }
 
 /// Shows the user what does not work.

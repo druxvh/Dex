@@ -18,6 +18,7 @@ use dex_core::instant;
 use dex_core::kill::Generation;
 use dex_core::media::{AudioChunk, Frame, MIC_SAMPLE_RATE};
 use dex_core::reading::{self, Part, Parts, Reading, Sheet, Text};
+use dex_core::scroll::{self, Motion, Scrolling};
 use dex_core::sentences::Sentences;
 use dex_core::sound::{self, Span};
 use dex_core::{sums, video};
@@ -60,6 +61,8 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// empty for a while before it is complete.
 const OPENING: (Duration, Duration, Duration) =
     (Duration::from_millis(1_500), Duration::from_millis(600), Duration::from_millis(3_000));
+/// How long after something has stopped scrolling a word is still enough to go on with it.
+const SCROLLED: Duration = Duration::from_secs(8);
 /// How long the box may take to work something out. It can have to ask for the rates of the day.
 const LOOKUP: Duration = Duration::from_millis(1_800);
 /// How long an application may take to hand out all of the text of a page.
@@ -182,6 +185,7 @@ impl Agent {
             apps: Arc::default(),
             allows: Allows::default(),
             has_box: false,
+            scrolls: None,
         };
         let mut was_engaged = false;
         loop {
@@ -262,6 +266,8 @@ struct Desk {
     allows: Allows,
     /// The desktop can work something out without a model.
     has_box: bool,
+    /// What scrolls by itself on the desktop, and since when it does not any more.
+    scrolls: Option<(Motion, Option<Instant>)>,
 }
 
 impl Desk {
@@ -293,6 +299,15 @@ impl Desk {
                 self.has_box = answers;
                 if let Some(listener) = listener {
                     listener.know(&self.context_tx.borrow().running, &self.apps);
+                }
+            }
+            Uplink::Message(ClientMessage::Scrolls { motion }) => {
+                self.scrolls = match motion {
+                    Some(motion) => Some((motion, None)),
+                    None => self.scrolls.take().map(|(last, _)| (last, Some(Instant::now()))),
+                };
+                if let Some(listener) = listener {
+                    listener.follow(motion);
                 }
             }
             // Full only if a turn stopped reading, and then nobody needs it.
@@ -481,6 +496,7 @@ impl Desk {
             apps: Arc::clone(&self.apps),
             allows: self.allows,
             has_box: self.has_box,
+            scrolls: self.scrolls(),
             then: Then::Nothing,
             is_about_window: false,
             printed: Printed::Nothing,
@@ -530,6 +546,12 @@ impl Desk {
         if self.recorder.take().is_some() {
             self.send(AgentMessage::HeardEnough).await;
         }
+    }
+
+    /// Returns what scrolls, or did until a moment ago.
+    fn scrolls(&self) -> Option<Motion> {
+        let (motion, ended) = self.scrolls?;
+        ended.is_none_or(|ended| ended.elapsed() < SCROLLED).then_some(motion)
     }
 
     /// Wraps up the turn that just ended, and begins with the next task.
@@ -650,6 +672,8 @@ struct Turn {
     allows: Allows,
     /// See [`Desk::has_box`].
     has_box: bool,
+    /// See [`Desk::scrolls`].
+    scrolls: Option<Motion>,
     then: Then,
     /// The request needs the title of the window.
     is_about_window: bool,
@@ -726,6 +750,13 @@ impl Turn {
             Some(Order::Stop { then: Some(task) }) => task,
             Some(Order::Task(_) | Order::Enjoy(_)) | None => user.clone(),
         };
+        if let Some(to) = scroll::read(&told, self.scrolls) {
+            info!(?to, "understood without the model");
+            if self.do_at_once(vec![Action::AutoScroll { to }]).await {
+                return Ok(());
+            }
+            // There is no feed, so "next" is about something else.
+        }
         if let Some(actions) = instant::read(&told, &self.apps) {
             info!(actions = actions.len(), done, "understood without the model");
             if self.do_at_once(actions.into_iter().skip(done).collect()).await {
@@ -1051,7 +1082,7 @@ impl Turn {
     ///
     /// The parts of it are independent, so if one fails the others still happen, unless they are
     /// about what it should have opened. Returns `false` if the model should go on with the last
-    /// one: a video that was looked for and is not clear from the names.
+    /// one: a video that is not clear from the names, or a next one where there is no feed.
     async fn do_at_once(&mut self, actions: Vec<Action>) -> bool {
         let count = actions.len();
         let mut problems = Vec::new();
@@ -1059,7 +1090,11 @@ impl Turn {
         let mut declined = Vec::new();
         let mut opened = None;
         for (index, action) in actions.into_iter().enumerate() {
-            let is_search = matches!(action, Action::PlayVideo { .. });
+            let is_guess = matches!(
+                action,
+                Action::PlayVideo { .. }
+                    | Action::AutoScroll { to: Scrolling::Next | Scrolling::Back }
+            );
             let needs_opened = matches!(
                 action,
                 Action::Scroll { .. } | Action::Playback { .. } | Action::Hotkey { .. }
@@ -1088,7 +1123,7 @@ impl Turn {
                 // The desktop is gone, or somebody stopped Dex.
                 None | Some(ActionStatus::Cancelled) => return true,
                 Some(ActionStatus::Failed { .. })
-                    if is_search && index + 1 == count && problems.is_empty() =>
+                    if is_guess && index + 1 == count && problems.is_empty() =>
                 {
                     return false;
                 }
@@ -1905,6 +1940,53 @@ mod tests {
         assert!(body.to_string().contains("Cats sleep."));
     }
 
+    #[tokio::test]
+    async fn scrolling_takes_no_model_and_soon_only_a_word() {
+        let (mut desktop, server) = start_with_model().await;
+        let scrolls = |motion| Uplink::Message(ClientMessage::Scrolls { motion });
+        let wish = async |desktop: &mut DesktopEnd, text: &str| {
+            ask(desktop, text).await;
+            acted(&until(desktop, is_idle).await)
+        };
+        let to = |to| [Action::AutoScroll { to }];
+        assert_eq!(wish(&mut desktop, "Dex, keep scrolling").await, to(Scrolling::Keep));
+        desktop.uplink.send(scrolls(Some(Motion::Page { speed: 30 }))).await.unwrap();
+        assert_eq!(wish(&mut desktop, "a bit faster").await, to(Scrolling::Faster));
+        assert_eq!(wish(&mut desktop, "scroll down").await, to(Scrolling::Forward));
+        // It has just stopped, and whoever wants more of it need not say what of.
+        desktop.uplink.send(scrolls(None)).await.unwrap();
+        assert_eq!(wish(&mut desktop, "go on").await, to(Scrolling::Keep));
+        assert_eq!(sent(&server).await.len(), 0);
+        // Without any of that it is one step, as ever.
+        let (mut desktop, _server) = start_with_model().await;
+        let step = [Action::Scroll { at: None, lines: 15 }];
+        assert_eq!(wish(&mut desktop, "scroll down").await, step);
+    }
+
+    #[tokio::test]
+    async fn the_model_helps_if_there_is_no_next_reel() {
+        for (reply, is_asked) in [("this is no feed", true), ("", false)] {
+            let (mut desktop, server) = start_with_model().await;
+            ask(&desktop, "next video").await;
+            loop {
+                let message = desktop.messages.recv().await.unwrap();
+                if let AgentMessage::Act { id, .. } = message {
+                    let status = if reply.is_empty() {
+                        ActionStatus::Done
+                    } else {
+                        ActionStatus::Failed { message: reply.into() }
+                    };
+                    let result = ClientMessage::ActionResult { id, status, output: None };
+                    desktop.uplink.send(Uplink::Message(result)).await.unwrap();
+                }
+                if is_idle(&message) {
+                    break;
+                }
+            }
+            assert_eq!(!sent(&server).await.is_empty(), is_asked, "{reply}");
+        }
+    }
+
     /// Answers whether Dex can hear what the Mac plays, and returns everything up to when it says so.
     async fn let_it_hear(desktop: &mut DesktopEnd, finding: Finding) -> Vec<AgentMessage> {
         let mut messages = Vec::new();
@@ -2694,6 +2776,7 @@ mod tests {
             apps: Arc::default(),
             allows: Allows::default(),
             has_box: false,
+            scrolls: None,
             then: Then::Nothing,
             is_about_window: false,
             printed: Printed::Nothing,

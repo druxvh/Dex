@@ -12,6 +12,7 @@ use dex_core::safety::{Target, is_unchanged};
 use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse, Settings};
 
 use crate::apps::Catalog;
+use crate::followed::Followed;
 use crate::glide::{self, glide};
 use crate::{ActuationError, Manner, accessibility, apps, displays, page, sound};
 
@@ -47,6 +48,8 @@ pub(crate) struct Hands {
     display: Display,
     /// Where the focused window was when there last was one.
     at_work: Display,
+    /// What scrolls by itself.
+    pub(crate) followed: Option<Followed>,
 }
 
 pub(crate) type OnCue = Box<dyn Fn(Cue) + Send>;
@@ -75,6 +78,7 @@ impl Hands {
             manner,
             display: main,
             at_work: main,
+            followed: None,
         })
     }
 
@@ -190,7 +194,9 @@ impl Hands {
             }
             Action::Volume { to } => sound::set_volume(*to),
             // They do more than one thing, so `Desktop::perform` never sends them here.
-            Action::RunCommand { .. } | Action::PlayVideo { .. } => Err(ActuationError::Closed),
+            Action::RunCommand { .. } | Action::PlayVideo { .. } | Action::AutoScroll { .. } => {
+                Err(ActuationError::Closed)
+            }
             Action::Playback { to } => {
                 // The key can't reach a video that the browser has never let begin.
                 if *to != Playback::Pause && page::press_play(self, generation)? {
@@ -255,7 +261,7 @@ impl Hands {
     }
 
     /// Moves the pointer, then makes sure the user did not grab the mouse meanwhile.
-    fn move_to(
+    pub(crate) fn move_to(
         &mut self,
         point: Point,
         generation: Generation,

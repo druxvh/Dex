@@ -8,6 +8,7 @@ mod accessibility;
 mod apps;
 mod commands;
 mod displays;
+mod followed;
 mod glide;
 mod input;
 #[cfg(target_os = "macos")]
@@ -16,9 +17,12 @@ mod keymap;
 mod leash;
 mod overrides;
 mod page;
+mod scroll;
 mod sound;
 mod video;
+mod wheel;
 
+use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
@@ -35,6 +39,7 @@ use tokio::sync::oneshot;
 pub use accessibility::{has_permission, request_permission};
 pub use apps::{AppSearch, FoundApp};
 pub use overrides::watch_overrides;
+pub use scroll::Lookout;
 
 /// An action could not be carried out.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -75,6 +80,18 @@ pub enum ActuationError {
     /// An application was asked to quit and has not done so.
     #[error("it has not quit yet. Something in it may not be saved, so have a look at it")]
     StillOpen,
+    /// There is nothing in front that could scroll.
+    #[error("there is nothing in front that Dex could scroll")]
+    NothingToScroll,
+    /// Somebody wants the next video where there is no feed.
+    #[error("this is no feed of short videos, so there is no next one. Look at the page")]
+    NoFeed,
+    /// The next video of a feed has not come.
+    #[error("the page does not go on to another video")]
+    NoNext,
+    /// Somebody wants a feed to go faster.
+    #[error("here each video plays to its end. Say \u{201c}next\u{201d} to skip one")]
+    NoPace,
     /// A search has found no video.
     #[error("the search is open, but Dex can't tell which video to start. Look at the page")]
     NoVideo,
@@ -111,11 +128,12 @@ type Job = Box<dyn FnOnce(&mut input::Hands) + Send>;
 pub struct Desktop {
     jobs: Sender<Job>,
     kill: KillSwitch,
+    scroller: Arc<scroll::Scroller>,
 }
 
 impl Desktop {
     /// Starts the worker. It calls `on_cue` right before its hands do something else, and must
-    /// not be kept waiting by it.
+    /// not be kept waiting by it. The `lookout` hears of whatever scrolls by itself.
     ///
     /// # Errors
     ///
@@ -124,6 +142,7 @@ impl Desktop {
         kill: KillSwitch,
         manner: Manner,
         on_cue: impl Fn(Cue) + Send + 'static,
+        lookout: Lookout,
     ) -> Result<Self, ActuationError> {
         if !has_permission() {
             return Err(ActuationError::Denied);
@@ -139,7 +158,7 @@ impl Desktop {
                 }
             })
             .map_err(|error| ActuationError::Input(error.to_string()))?;
-        Ok(Self { jobs, kill })
+        Ok(Self { jobs, kill, scroller: Arc::new(scroll::Scroller::new(lookout)) })
     }
 
     /// Turns to a display: the positions of what comes next are on that one. `None` stands for the
@@ -176,6 +195,12 @@ impl Desktop {
         consent: Consent,
         generation: Generation,
     ) -> Result<Option<Output>, ActuationError> {
+        if scroll::disturbs(&action) {
+            self.scroller.stop();
+        }
+        if let Action::AutoScroll { to } = action {
+            return scroll::change(self, to, generation).await.map(|()| None);
+        }
         if let Action::RunCommand { command } = action {
             return commands::run(command, consent, &self.kill, generation).await.map(Some);
         }

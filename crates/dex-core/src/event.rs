@@ -9,6 +9,7 @@ use crate::geometry::{DisplayId, Point, Rect};
 use crate::kill::Generation;
 use crate::reading::{Sheet, Text};
 use crate::safety::Reason;
+use crate::scroll::Motion;
 use crate::settings::Appearance;
 
 /// What the agent is doing, shown by the notch.
@@ -214,6 +215,11 @@ pub enum Event {
         /// What it does to Dex.
         feeling: Feeling,
     },
+    /// Something began to scroll by itself, or does it in another way.
+    Scrolls {
+        /// What goes on. `None` if nothing does any more.
+        motion: Option<Motion>,
+    },
     /// Whether Dex listens to what the Mac plays, which it only does when the user asks for it.
     Sound {
         /// It does.
@@ -393,6 +399,12 @@ pub enum ClientMessage {
         /// What a command printed. Nobody but the model gets it.
         #[serde(default)]
         output: Option<Output>,
+    },
+    /// Something began to scroll by itself, or does it in another way. While it does, a word is
+    /// enough to change it.
+    Scrolls {
+        /// What goes on. `None` if nothing does any more.
+        motion: Option<Motion>,
     },
     /// What came of a [`AgentMessage::Query`].
     Found {

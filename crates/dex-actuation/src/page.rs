@@ -11,7 +11,10 @@
 //! see `accessibility.rs`.
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{Player, address, player, press_best, press_play, read};
+pub(crate) use macos::{
+    Element, Largest, Player, address, front, largest, player, press, press_best, press_play, read,
+    search,
+};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) use fallback::{Player, address, player, press_best, press_play, read};
@@ -44,7 +47,7 @@ mod macos {
     };
     use crate::input::Hands;
 
-    type Element = CFRetained<AXUIElement>;
+    pub(crate) type Element = CFRetained<AXUIElement>;
 
     /// Longest time to look for the page in its window.
     const MAX_SEARCH: Duration = Duration::from_millis(300);
@@ -153,7 +156,7 @@ mod macos {
     ///
     /// Safari and Firefox take a press. Chromium offers that to screen readers only, but gives the
     /// focus to a link, and then the enter key is a click on it.
-    fn press(
+    pub(crate) fn press(
         hands: &mut Hands,
         element: &Element,
         generation: Generation,
@@ -187,12 +190,14 @@ mod macos {
     }
 
     /// The application in front, which is never Dex, and its window.
-    struct Front {
+    pub(crate) struct Front {
         name: String,
-        window: Element,
+        pub(crate) process: i32,
+        pub(crate) app: Element,
+        pub(crate) window: Element,
     }
 
-    fn front() -> Option<Front> {
+    pub(crate) fn front() -> Option<Front> {
         let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
         let process = front.processIdentifier();
         if process == own_process() {
@@ -204,7 +209,7 @@ mod macos {
         let window: Element =
             attribute(&app, "AXFocusedWindow").or_else(|| attribute(&app, "AXMainWindow"))?;
         let name = front.localizedName().map_or_default(|name| name.to_string());
-        Some(Front { name, window })
+        Some(Front { name, process, app, window })
     }
 
     /// Returns the page that takes up most of the window in front.
@@ -214,15 +219,15 @@ mod macos {
 
     /// What takes up most of a window, of each kind, and how much of it that is.
     #[derive(Default)]
-    struct Largest {
-        page: Option<(f64, Element)>,
+    pub(crate) struct Largest {
+        pub(crate) page: Option<(f64, Element)>,
         /// Something to write in, such as a document or a terminal.
-        field: Option<(f64, Element)>,
+        pub(crate) field: Option<(f64, Element)>,
         /// Anything else that scrolls, such as a PDF or a list.
-        area: Option<(f64, Element)>,
+        pub(crate) area: Option<(f64, Element)>,
     }
 
-    fn largest(window: Element) -> Largest {
+    pub(crate) fn largest(window: Element) -> Largest {
         let questions = ["AXRole", "AXChildren", "AXPosition", "AXSize", "AXURL"]
             .map(CFString::from_static_str);
         let questions = CFArray::from_retained_objects(&questions);
@@ -563,7 +568,7 @@ mod macos {
     /// Returns all elements of a kind in a page, in the order of the page, with one question.
     ///
     /// Firefox needs both a limit and a direction, and `WebKit` returns one element without a limit.
-    fn search(page: &AXUIElement, kind: &'static str) -> Vec<Element> {
+    pub(crate) fn search(page: &AXUIElement, kind: &'static str) -> Vec<Element> {
         let [key, direction, limit, kind, next] =
             ["AXSearchKey", "AXDirection", "AXResultsLimit", kind, "AXDirectionNext"]
                 .map(CFString::from_static_str);

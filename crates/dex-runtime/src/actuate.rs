@@ -320,6 +320,7 @@ const fn is_somewhere(action: &Action) -> bool {
             | Action::Click { .. }
             | Action::Type { .. }
             | Action::Scroll { .. }
+            | Action::AutoScroll { .. }
     )
 }
 

@@ -247,6 +247,39 @@
     animation-duration: 0.84s;
   }
 
+  /* Two arrows, one after the other, on their way down or up. */
+  .scrolls {
+    display: grid;
+    flex: none;
+    width: calc(10px * var(--size));
+    height: calc(14px * var(--size));
+  }
+
+  .scrolls[data-back="true"] {
+    transform: scaleY(-1);
+  }
+
+  .scrolls svg {
+    grid-area: 1 / 1;
+    width: 100%;
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0;
+    animation: descend var(--lasts) linear infinite;
+  }
+
+  .scrolls :nth-child(2) {
+    animation-delay: calc(var(--lasts) / -2);
+  }
+
+  .notch-hint b {
+    font-weight: 600;
+    color: var(--accent);
+  }
+
   .dots {
     margin-left: calc(8px * var(--size));
   }
@@ -1095,6 +1128,23 @@
   }
 }
 
+@keyframes descend {
+  0% {
+    opacity: 0;
+    transform: translateY(-15%);
+  }
+
+  30%,
+  60% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateY(135%);
+  }
+}
+
 @keyframes breathe {
   from {
     opacity: 0.45;
@@ -1178,6 +1228,15 @@
 
   .wave :nth-child(even) {
     transform: scaleY(0.6);
+  }
+
+  .scrolls svg {
+    opacity: 1;
+    animation: none;
+  }
+
+  .scrolls :nth-child(2) {
+    transform: translateY(90%);
   }
 
   .hand-ripple {
