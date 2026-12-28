@@ -349,7 +349,10 @@ pub fn read(text: &str, installed: &[String]) -> Option<Vec<Action>> {
         return None;
     }
     let words = words(without_name(text));
-    if words.is_empty() || words.len() > MAX_WORDS {
+    // "And then open Notes" goes on with something that has been said before.
+    let links = ["also", "and", "then"];
+    let start = words.iter().position(|word| !links.contains(&word.text.as_str()))?;
+    if words.len() > MAX_WORDS {
         return None;
     }
     let mut names: Vec<&str> = installed.iter().map(String::as_str).collect();
@@ -357,7 +360,7 @@ pub fn read(text: &str, installed: &[String]) -> Option<Vec<Action>> {
     names.sort_unstable();
     names.dedup();
     let mut reader = Reader { names, dead_ends: HashSet::new() };
-    let actions = reader.commands(&words, 0, None)?;
+    let actions = reader.commands(&words, start, None)?;
     (!actions.is_empty()).then_some(actions)
 }
 
@@ -769,6 +772,7 @@ mod tests {
             ("open Safari, Notes and Spotify", three()),
             ("Open Safari, Notes, and Spotify.", three()),
             ("open Safari and Notes and then Spotify", three()),
+            ("And then open Notes.", vec![open("Notes")]),
             ("Please open Safari. Then open Notes, and Spotify too.", three()),
             ("Open Safari & Notes, open Spotify", three()),
             ("open Rock and Roll and Notes", vec![open("Rock and Roll"), open("Notes")]),

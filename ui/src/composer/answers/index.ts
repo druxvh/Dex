@@ -20,7 +20,9 @@ const QUESTION =
 const AFTER = /(?: please| for me| right now|(?<! from) now)$/i;
 
 /** Two numbers with a meaning of their own: a day, a shop, all the time. */
-const NAMED = /^(?:9[-/]11|7[-/]11|24\/7|50[-/]50|20\/20)$/;
+const NAMED = /^(?:9[-/]11|7[-/]11|24\/7|50[-/]50|20\/20|80\/20)$/;
+/** So has a pair like "737-800", which nobody would ask for as a difference. */
+const PAIR = /^(\d+)-(\d+)$/;
 /** Nobody asks that about one of those. */
 const HOW_MUCH = /^how much /i;
 
@@ -70,6 +72,8 @@ function work(text: string, moment: Moment): Answer | null {
     }
   }
   // "What is 9/11?" and "what's 24/7" are no sums. Whoever types nothing else wants one.
-  if (bare(said) !== said && NAMED.test(bare(said)) && !HOW_MUCH.test(said)) return null;
+  const pair = PAIR.exec(bare(said));
+  const isNamed = NAMED.test(bare(said)) || (pair && Number(pair[1]) < Number(pair[2]));
+  if (bare(said) !== said && isNamed && !HOW_MUCH.test(said)) return null;
   return sum(bare(exact), moment) ?? sum(bare(said), moment);
 }

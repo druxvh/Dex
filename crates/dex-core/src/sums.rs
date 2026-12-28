@@ -21,7 +21,8 @@ const NUMBERS: [&str; 13] = [
     "eleven", "twelve",
 ];
 /// Two numbers with a meaning of their own, for whoever asks what they are.
-const NAMES: [&str; 8] = ["9/11", "9-11", "7/11", "7-11", "24/7", "50/50", "50-50", "20/20"];
+const NAMES: [&str; 9] =
+    ["9/11", "9-11", "7/11", "7-11", "24/7", "50/50", "50-50", "20/20", "80/20"];
 /// Results beyond this are no longer exact.
 const LARGEST: f64 = 1e15;
 /// Digits after the point.
@@ -65,9 +66,15 @@ pub fn answer(text: &str) -> Option<String> {
 fn parts(text: &str, is_asked: bool) -> Option<Vec<Part>> {
     let spaced = text.replace(['*', '\u{d7}'], " times ").replace('+', " plus ");
     let mut spaced = spaced.replace('\u{f7}', " over ").replace('%', " percent ");
-    // "12/25/2026" and "555-1234-5" are none, whoever asks.
-    let signs = spaced.matches(['/', '-']).count();
-    if is_asked && signs == 1 {
+    // "12/25/2026" and "737-800" are none, whoever asks.
+    let is_pair = match spaced.split_once('-') {
+        Some((from, less)) => {
+            let [from, less] = [from, less].map(|number| number.trim().parse::<u32>());
+            from.is_ok_and(|from| less.is_ok_and(|less| less <= from))
+        }
+        None => spaced.matches('/').count() == 1,
+    };
+    if is_asked && is_pair {
         spaced = spaced.replace('/', " / ").replace('-', " - ");
     }
     let mut words = spaced.split_whitespace().peekable();
@@ -208,6 +215,8 @@ mod tests {
             "what is 24/7",
             "what's 50/50?",
             "what is 12/25/2026",
+            "what is 737-800",
+            "what's 80/20",
             "call 555-1234",
             "555-1234",
             "2024-12-25",

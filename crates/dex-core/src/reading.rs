@@ -231,6 +231,7 @@ fn points_at_something(words: &str, pointers: &[&str]) -> bool {
 /// up and email it to me", "make a document with the key points".
 fn has_work(words: &[&str]) -> bool {
     let is_work = |pair: &[&str]| match pair {
+        ["report", "it"] => true,
         ["and" | "then", next] => {
             ["open", "email", "mail", "text", "post", "create"].contains(next)
         }
@@ -240,9 +241,11 @@ fn has_work(words: &[&str]) -> bool {
         _ => false,
     };
     let makes = |(at, word): (usize, &&str)| {
-        let mut rest = words[at + 1..].iter().filter(|word| **word != "me").take(3);
+        let mut rest = words[at + 1..].iter().filter(|word| !["me", "it"].contains(*word)).take(3);
+        // "Make it short" is fine, and so is "get the gist of this page".
+        let is_more = at > 0 && ["and", "then"].contains(&words[at - 1]);
         ["create", "make", "get"].contains(word)
-            && rest.next().is_some_and(|next| ["a", "an"].contains(next))
+            && rest.next().is_some_and(|next| is_more || ["a", "an"].contains(next))
             && rest.any(|word| THINGS.contains(word))
     };
     words.windows(2).any(is_work) || words.iter().enumerate().any(makes)
@@ -462,6 +465,10 @@ mod tests {
             "make me a doc with the key points of this article",
             "summarise this email and open the website",
             "read this email and open the document",
+            "summarise this document and make it a PDF",
+            "read this email and get me the document",
+            "summarise this post and report it",
+            "summarise this document and make the letter",
         ] {
             assert_eq!(wanted(text), None, "{text}");
         }

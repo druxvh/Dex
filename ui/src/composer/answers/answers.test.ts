@@ -451,6 +451,8 @@ it("leaves requests to Dex", () => {
     "what is 9/11?",
     "what's 24/7",
     "what is 50/50?",
+    "what is 737-800",
+    "what's 80/20",
     "pick one of these songs and play it",
     "choose from the menu and click save",
     "can you pick one of these two shirts and add it to the cart",
