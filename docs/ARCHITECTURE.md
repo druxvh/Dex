@@ -542,6 +542,10 @@ System Audio Recording is asked for once, when the first session with a micropho
 public way to ask or to check, so `loopback.rs` looks up the two functions that it has for that. If they
 are ever gone, Dex counts it as not possible.
 
+macOS also asks once for each of the folders Desktop, Documents and Downloads, as soon as something wants
+to open it. With full control, commands do that without a word from the user. So Dex tries all three when
+such a session begins, and nothing is in the way later.
+
 `scripts/setup-signing.sh` creates a certificate for local builds, and `npm run app:build` uses it
 if it is there. Its private key stays in the login keychain. Any program of that user can have
 `codesign` sign with it, and so pass for Dex. Releases need a certificate from Apple.

@@ -119,16 +119,36 @@ pub(crate) fn is_taboo(words: &[&str], folder: &str) -> bool {
         return script.is_some_and(|script| {
             // Before it is taken apart, because of the brackets.
             let script = script.replace("${HOME}", "~").replace("$HOME", "~");
-            let commands = script.split([';', '|', '&', '\n', '(', ')', '{', '}', '`']);
-            let mut folder = folder.to_owned();
-            commands.map(plain_words).any(|words| {
+            let ends = [';', '|', '&', '\n', '(', ')', '{', '}', '`'];
+            // Nobody knows whether a `cd` works, so what follows can be about either folder. Only
+            // "&&" makes sure of it, as far as that goes.
+            let mut settled = vec![folder.to_owned()];
+            let mut folders = settled.clone();
+            let mut rest = &*script;
+            while !rest.is_empty() {
+                let end = rest.find(ends).unwrap_or(rest.len());
+                let words = plain_words(&rest[..end]);
                 let words: Vec<&str> = words.iter().map(String::as_str).collect();
-                if let ["cd", to] = words[..] {
-                    folder = full_path(to, &folder);
-                }
                 // A script that starts a shell with a script is up to no good either way.
-                is_shell_script(&words) || is_taboo(&words, &folder)
-            })
+                if is_shell_script(&words) || folders.iter().any(|at| is_taboo(&words, at)) {
+                    return true;
+                }
+                rest = &rest[end..];
+                let new: Vec<String> = match words[..] {
+                    ["cd", to] => folders.iter().map(|at| full_path(to, at)).collect(),
+                    _ => Vec::new(),
+                };
+                if !rest.starts_with("&&") {
+                    settled.extend(folders.iter().cloned().chain(new));
+                    settled.sort_unstable();
+                    settled.dedup();
+                    folders.clone_from(&settled);
+                } else if !new.is_empty() {
+                    folders = new;
+                }
+                rest = rest.trim_start_matches(ends);
+            }
+            false
         });
     }
     if NEVER.contains(&program.as_str()) {
@@ -398,6 +418,10 @@ mod tests {
             "nohup zsh -c x",
             "cd ~/Documents && rm -rf *",
             "cd ~; cd Pictures; rm *",
+            // The folder may not be there, and then it is all of the user's own.
+            "cd ~/Projects/dex/build; rm -rf *",
+            "cd ~/Projects/dex || exit; rm -rf *",
+            "(cd /tmp/a && ls); rm -rf *",
         ] {
             assert!(refuses_script(script), "{script}");
         }

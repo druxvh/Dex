@@ -197,6 +197,10 @@ pub(crate) fn hide_composer(app: &AppHandle) -> tauri::Result<()> {
         return Ok(());
     }
     let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
+    if !window.is_visible()? {
+        // The user is somewhere else already.
+        return Ok(());
+    }
     window.hide()?;
     uncover(app);
     release_focus(app)

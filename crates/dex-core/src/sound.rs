@@ -125,7 +125,8 @@ pub fn wanted(text: &str) -> Option<Span> {
     let rest: Vec<&str> = rest.split_whitespace().collect();
     let things: Vec<&str> = THINGS.into_iter().filter(|thing| !READ.contains(thing)).collect();
     // "Summarise the history of film" is a question, and "it" can be anything.
-    let points = matches!(rest[..], ["this" | "that" | "these" | "my", _, ..]);
+    let points = matches!(rest[..], ["this" | "that" | "these" | "my", ref next @ ..]
+        if next.iter().take(3).any(|word| things.contains(word)));
     (points && is_heard(&rest, &things)).then_some(whole)
 }
 
@@ -370,6 +371,8 @@ mod tests {
             "summarise this meeting invite",
             "summarise this video script for me",
             "summarise my last meeting",
+            "Summarise this in one sentence",
+            "summarise that for me and send it",
             "what are they talking about in this email",
             "summarise it",
         ] {

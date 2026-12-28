@@ -4,6 +4,12 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Dex listens to your requests while a session is running.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>So that commands you have Dex run can work with your files there.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>So that commands you have Dex run can work with your files there.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>So that commands you have Dex run can work with your files there.</string>
   <key>NSAudioCaptureUsageDescription</key>
   <string>So that Dex can tell your voice from a video or song that is playing. It listens to them itself only when you ask.</string>
 </dict>

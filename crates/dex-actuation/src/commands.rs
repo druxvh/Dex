@@ -230,7 +230,8 @@ mod macos {
         let from = Instant::now();
         while asked.try_wait().ok()?.is_none() {
             if from.elapsed() > SHELL {
-                let _ = asked.kill();
+                // With whatever hangs in its start-up file.
+                drop(Pid::from_raw(asked.id().cast_signed()).map(Group));
                 let _ = asked.wait();
                 return None;
             }

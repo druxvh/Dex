@@ -320,9 +320,10 @@ impl Hands {
         (self.on_cue)(Cue::Typing { area });
         for burst in characters.chunks(TYPING_BURST) {
             self.check_pointer(pointer)?;
-            // A dialog that opens meanwhile must not get the rest.
+            // A dialog that opens meanwhile must not get the rest. Some terminals never say what has the
+            // focus, but a password field that takes it over looks different from them.
             if accessibility::focus() != focus
-                || (focus.is_none() && accessibility::focused().is_some())
+                || (focus.is_none() && !is_unchanged(approved, accessibility::focused().as_ref()))
             {
                 return Err(ActuationError::Changed);
             }

@@ -245,7 +245,11 @@ fn is_known(program: &str, words: &[&str], path: impl Fn(&str) -> PathBuf) -> bo
     };
     match (program, words) {
         ("open", ["-R", what]) => path(what).exists(),
-        ("open", what) => !what.is_empty() && what.iter().all(|what| only_shows(&path(what))),
+        ("open", what) => {
+            // A folder can be called "-a".
+            let is_shown = |what: &&str| !what.starts_with('-') && only_shows(&path(what));
+            !what.is_empty() && what.iter().all(is_shown)
+        }
         ("brew", words) => brew(words),
         // They come back at once, and nobody works in them.
         ("killall", ["ControlCenter" | "Dock" | "SystemUIServer"])

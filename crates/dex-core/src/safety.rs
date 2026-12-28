@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::action::{Action, Key, Modifier, MouseButton};
-use crate::terminal::may_type;
+use crate::terminal::Line;
 
 /// How much Dex may do without asking.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -39,6 +39,8 @@ pub struct Rules<'a> {
     pub after_output: bool,
     /// What the user has said lately, in their own words.
     pub said: &'a str,
+    /// What Dex has typed of a line in a terminal, if it has begun one.
+    pub line: Option<&'a Line>,
 }
 
 impl From<ControlMode> for Rules<'_> {
@@ -99,14 +101,19 @@ impl Owner {
         "org.tabby",
     ];
     /// Programs of the system that only ever ask something.
-    const QUESTIONS: [&str; 7] = [
+    const QUESTIONS: [&str; 12] = [
         "com.apple.accessibility.universalaccessauthwarn",
+        "com.apple.airplayuiagent",
+        "com.apple.bluetoothuiserver",
+        "com.apple.corelocationagent",
         "com.apple.coreservices.uiagent",
         "com.apple.localauthentication.uiagent",
         "com.apple.localauthenticationremoteservice",
         "com.apple.loginwindow",
+        "com.apple.netauthagent",
         "com.apple.securityagent",
         "com.apple.usernotificationcenter",
+        "com.apple.wifi.wifiagent",
     ];
 
     /// Returns what the identifier of an application says about it.
@@ -360,7 +367,7 @@ pub fn evaluate<'a>(
     target: Option<&Target>,
     rules: impl Into<Rules<'a>>,
 ) -> Verdict {
-    let Rules { mode, commands, after_output, said } = rules.into();
+    let Rules { mode, commands, after_output, said, line } = rules.into();
     if action.is_visual() {
         return Verdict::Allow;
     }
@@ -377,7 +384,7 @@ pub fn evaluate<'a>(
         ControlMode::Guarded => risk(action, target).map_or(Verdict::Allow, Verdict::Confirm),
         // Whoever chose this wants no questions, so what is left are plain refusals.
         ControlMode::FullControl => {
-            return taboo(action, target, said).map_or(Verdict::Allow, Verdict::Deny);
+            return taboo(action, target, said, line).map_or(Verdict::Allow, Verdict::Deny);
         }
     };
     // Nothing may follow from what a command printed, unless the user wants it.
@@ -391,7 +398,12 @@ pub fn evaluate<'a>(
 ///
 /// A web page can talk the agent into anything. It must not get it to lift the limits that are
 /// left, or to do what nobody could undo.
-fn taboo(action: &Action, target: Option<&Target>, said: &str) -> Option<Reason> {
+fn taboo(
+    action: &Action,
+    target: Option<&Target>,
+    said: &str,
+    line: Option<&Line>,
+) -> Option<Reason> {
     match (action, target.map(|target| target.owner)) {
         // Its settings can be shown. What is in them is for the user to change.
         (Action::OpenApp { .. }, _) => None,
@@ -401,19 +413,10 @@ fn taboo(action: &Action, target: Option<&Target>, said: &str) -> Option<Reason>
         (_, Some(Owner::Dex)) => Some(Reason::OwnWindow),
         (_, Some(Owner::System)) => Some(Reason::SystemQuestion),
         // The leash of a command does not reach there.
-        (Action::Type { text }, Some(Owner::Terminal)) => {
-            (!may_type(text, said)).then_some(Reason::UnsaidCommand)
-        }
-        (Action::Hotkey { modifiers, key }, Some(Owner::Terminal)) if enters_text(action) => {
-            // What is pasted can come from anywhere.
-            let is_fine = match key {
-                Key::Char(c) if modifiers.iter().all(|held| *held == Modifier::Shift) => {
-                    may_type(&c.to_string(), said)
-                }
-                Key::Char(_) => false,
-                _ => true,
-            };
-            (!is_fine).then_some(Reason::UnsaidCommand)
+        (_, Some(Owner::Terminal)) => {
+            let names = target.map_or(&[][..], |target| &target.names);
+            let line = line.cloned().unwrap_or_default();
+            (!line.allows(action, names, said)).then_some(Reason::UnsaidCommand)
         }
         // An address can be a script, which has all the rights of the page in front.
         (Action::Type { text }, _) if is_script(text) => Some(Reason::UnsaidCommand),
@@ -717,7 +720,7 @@ mod tests {
             run("ls"),
         ];
         for mode in MODES {
-            let rules = Rules { mode, commands: true, after_output: true, said: "" };
+            let rules = Rules { mode, commands: true, after_output: true, ..Rules::default() };
             for action in &actions {
                 let verdict = evaluate(action, Some(&field), rules);
                 // Only whoever wants no questions at all gets none here either.
@@ -726,7 +729,7 @@ mod tests {
             }
         }
         let mode = ControlMode::Guarded;
-        let rules = Rules { mode, commands: true, after_output: true, said: "" };
+        let rules = Rules { mode, commands: true, after_output: true, ..Rules::default() };
         assert_eq!(
             evaluate(&actions[0], Some(&field), rules),
             Verdict::Confirm(Reason::AfterOutput)
@@ -876,7 +879,7 @@ mod tests {
     #[test]
     fn full_control_runs_commands_but_none_that_ruin_the_computer() {
         let mode = ControlMode::FullControl;
-        let rules = Rules { mode, commands: true, after_output: true, said: "" };
+        let rules = Rules { mode, commands: true, after_output: true, ..Rules::default() };
         for line in ["git push", "mkdir a", "rm -r a", "sh -c ls"] {
             assert_eq!(evaluate(&run(line), None, rules), Verdict::Allow, "{line}");
         }
@@ -898,6 +901,16 @@ mod tests {
         assert_eq!(full(&typing("npm run dev\n"), page), Verdict::Allow);
         let press =
             |modifiers: &[Modifier], key| Action::Hotkey { modifiers: modifiers.into(), key };
+        // A click on Paste is the same as the keys for it.
+        let paste = Target { owner: Owner::Terminal, ..named("Paste") };
+        assert_eq!(evaluate(&click(), Some(&paste), rules(page)), unsaid);
+        // What stands there already counts as well.
+        let mut line = Line::default();
+        line.note(&typing("ls bash a"), page);
+        line.note(&press(&[], Key::Home), page);
+        let enter = press(&[], Key::Enter);
+        let edited = Rules { line: Some(&line), ..rules(page) };
+        assert_eq!(evaluate(&enter, Some(&shell), edited), unsaid);
         for (action, expected) in [
             (press(&[Modifier::Primary], Key::Char('v')), unsaid),
             (press(&[], Key::Char('r')), unsaid),
@@ -939,6 +952,7 @@ mod tests {
             ("dev.warp.Warp-Stable", Owner::Terminal),
             ("com.apple.UserNotificationCenter", Owner::System),
             ("com.apple.SecurityAgent", Owner::System),
+            ("com.apple.CoreLocationAgent", Owner::System),
             ("com.apple.TextEdit", Owner::App),
             ("com.brave.Browser", Owner::App),
         ] {
@@ -984,7 +998,7 @@ mod tests {
                 _ => run(&line),
             };
             let mode = ControlMode::FullControl;
-            let rules = Rules { mode, commands, after_output, said: "ls" };
+            let rules = Rules { mode, commands, after_output, said: "ls", line: None };
             let verdict = evaluate(&action, target.as_ref(), rules);
             prop_assert!(!matches!(verdict, Verdict::Confirm(_)), "{action:?}: {verdict:?}");
         }

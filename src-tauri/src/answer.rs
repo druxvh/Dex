@@ -157,10 +157,13 @@ pub(crate) fn dismiss(app: &AppHandle) -> tauri::Result<bool> {
 
 /// Makes it the box that a key opens, because the user has clicked on it or wants to type.
 pub(crate) fn adopt(app: &AppHandle) -> tauri::Result<()> {
-    if app.state::<Dex>().answer.set(None).is_some()
+    let dex = app.state::<Dex>();
+    if dex.answer.set(None).is_some()
         && let Some(window) = app.get_webview_window(COMPOSER)
     {
         window.set_ignore_cursor_events(false)?;
+        // From now on it is there because the user wants that, and Dex sees it like any other window.
+        dex.engine.set_card(false);
     }
     Ok(())
 }

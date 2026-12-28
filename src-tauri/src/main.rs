@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use dex_core::action::ActionId;
 use dex_core::event::{ActionRecord, ActionStatus, AgentState, Caption, Event, Speaker};
+use dex_core::safety::ControlMode;
 use dex_core::settings::{Appearance, Connection, Settings};
 use dex_runtime::permissions::{self, Access};
 use dex_runtime::{Engine, StartError};
@@ -234,7 +235,7 @@ async fn start(app: &AppHandle) {
     });
     let problem = match saved.await {
         Ok((settings, keys)) => match dex.engine.start(&settings, &keys).await {
-            Ok(()) => return ask_for_sound(&settings),
+            Ok(()) => return ask_ahead(&settings),
             Err(StartError::Stopped) => return,
             Err(error) => error.to_string(),
         },
@@ -245,17 +246,29 @@ async fn start(app: &AppHandle) {
     log(windows::open_settings(app));
 }
 
-/// Asks whether Dex may hear what the Mac plays, if it has a microphone to understand somebody over
-/// a video. macOS only shows that question once, whatever the answer is.
-fn ask_for_sound(settings: &Settings) {
+/// Has macOS ask now what it would otherwise ask in the middle of a task: whether Dex may hear what the
+/// Mac plays, if it has to understand somebody over a video, and whether it may open the user's
+/// folders, if commands run without a question. macOS only shows each of these once, whatever the
+/// answer is.
+fn ask_ahead(settings: &Settings) {
+    // During development they would be about the terminal.
+    if tauri::is_dev() {
+        return;
+    }
     let hears = settings.transcriber.is_some() || settings.connection != Connection::Local;
-    // During development it would be about the terminal.
-    if hears && !tauri::is_dev() && permissions::sound() == Access::Unasked {
-        spawn_blocking(|| {
+    let runs_commands = settings.commands && settings.control == ControlMode::FullControl;
+    spawn_blocking(move || {
+        if hears && permissions::sound() == Access::Unasked {
             let access = permissions::request_sound();
             info!(?access, "asked for the sound of other applications");
-        });
-    }
+        }
+        let folders = ["Desktop", "Documents", "Downloads"].into_iter().filter(|_| runs_commands);
+        for folder in folders {
+            // Whoever opens it is asked. Nothing looks at what is in it.
+            let opened = std::env::home_dir().map(|home| std::fs::read_dir(home.join(folder)));
+            info!(folder, may_open = matches!(opened, Some(Ok(_))), "tried a folder");
+        }
+    });
 }
 
 /// Passes everything on the bus to the windows, and offers the approval shortcuts exactly

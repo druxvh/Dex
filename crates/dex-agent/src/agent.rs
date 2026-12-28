@@ -197,7 +197,7 @@ impl Agent {
         let mut was_engaged = false;
         loop {
             if let Some(listener) = &mut listener {
-                listener.listen_along(desk.so_far().is_some());
+                listener.listen_along(desk.listens());
             }
             let is_engaged = listener.as_ref().is_some_and(Listener::is_engaged);
             if is_engaged != was_engaged {
@@ -552,9 +552,14 @@ impl Desk {
         self.running = Some(Running { since, work: Box::pin(turn.run(request)), progress });
     }
 
-    /// Returns what Dex has heard of what the Mac plays, if it listens to that for the user.
+    /// Returns whether Dex listens to what the Mac plays for the user.
+    fn listens(&self) -> bool {
+        self.recorder.as_ref().is_some_and(|recorder| recorder.wish.is_some())
+    }
+
+    /// Returns what Dex has heard of that until now.
     fn so_far(&self) -> Option<String> {
-        self.recorder.as_ref().filter(|recorder| recorder.wish.is_some()).map(Recorder::so_far)
+        self.recorder.as_ref().filter(|_| self.listens()).map(Recorder::so_far)
     }
 
     /// Stops listening to what the Mac plays, and tells the user about it. Returns `false` if Dex

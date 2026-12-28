@@ -23,6 +23,6 @@ pub mod settings;
 pub mod sound;
 pub mod sums;
 mod taboo;
-mod terminal;
+pub mod terminal;
 pub mod video;
 pub mod web;

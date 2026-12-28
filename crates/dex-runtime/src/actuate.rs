@@ -10,7 +10,8 @@ use dex_core::command::Output;
 use dex_core::event::{ActionRecord, ActionStatus, ClientMessage, Event};
 use dex_core::geometry::DisplayId;
 use dex_core::kill::Generation;
-use dex_core::safety::{Consent, Rules, Target, Verdict, evaluate, is_unchanged};
+use dex_core::safety::{Consent, Owner, Rules, Target, Verdict, evaluate, is_unchanged};
+use dex_core::terminal::Line;
 use dex_core::video;
 use dex_perception::playback;
 use dex_transport::Uplink;
@@ -132,7 +133,8 @@ pub(crate) async fn actuate<H: Hands>(
     mut acts: mpsc::Receiver<Act>,
     uplink: mpsc::Sender<Uplink>,
 ) {
-    let gate = Gate { shared, rules, hands, opened: Mutex::default() };
+    let (opened, line) = (Mutex::default(), Mutex::default());
+    let gate = Gate { shared, rules, hands, opened, line };
     while let Some(act) = acts.recv().await {
         let ((status, output), summary) = gate.handle(&act).await;
         // What a command printed is for the agent alone: the bus leads to windows and the history.
@@ -150,6 +152,8 @@ struct Gate<H> {
     rules: Rules<'static>,
     hands: H,
     opened: Mutex<Option<Opened>>,
+    /// What Dex has typed of a line in a terminal.
+    line: Mutex<Line>,
 }
 
 /// What Dex last did that can start a video.
@@ -217,7 +221,9 @@ impl<H: Hands> Gate<H> {
     async fn run(&self, act: &Act, target: Option<Target>, summary: &str) -> Option<Outcome> {
         let mut consent = Consent::Rules;
         let said = self.shared.said();
-        let rules = Rules { after_output: act.after_output, said: &said, ..self.rules };
+        let line = self.line.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let rules =
+            Rules { after_output: act.after_output, said: &said, line: Some(&line), ..self.rules };
         match evaluate(&act.action, target.as_ref(), rules) {
             Verdict::Allow => {}
             Verdict::Deny(reason) => {
@@ -249,6 +255,10 @@ impl<H: Hands> Gate<H> {
             }
             let opened = Opened { at: Instant::now(), over_music };
             *self.opened.lock().unwrap_or_else(PoisonError::into_inner) = Some(opened);
+        }
+        if target.as_ref().is_some_and(|target| target.owner == Owner::Terminal) {
+            // Before it happens: if it stops halfway, some of it is there.
+            self.line.lock().unwrap_or_else(PoisonError::into_inner).note(&act.action, &said);
         }
         let done = self.hands.perform(act.action.clone(), target, consent, act.generation).await;
         Some(silent(match done {
@@ -707,8 +717,13 @@ mod tests {
         Action::RunCommand { command: Command::new(program.into(), arguments, None).unwrap() }
     }
 
-    const FREE: Rules<'static> =
-        Rules { mode: ControlMode::FullControl, commands: true, after_output: false, said: "" };
+    const FREE: Rules<'static> = Rules {
+        mode: ControlMode::FullControl,
+        commands: true,
+        after_output: false,
+        said: "",
+        line: None,
+    };
 
     #[tokio::test(start_paused = true)]
     async fn commands_that_are_off_never_run() {

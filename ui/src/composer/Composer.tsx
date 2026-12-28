@@ -89,7 +89,12 @@ export function Composer() {
           field.current?.select();
         });
     };
+    let page: Page | null = null;
+    /** Somebody was typing when it began, so they only hear it. */
+    let isHeard = false;
     const away = () => {
+      // Whatever is still to come of it has nowhere to go.
+      page = null;
       latest.current.refresh();
       setHeard(null);
       setStays(null);
@@ -117,9 +122,6 @@ export function Composer() {
       setStays(LINGER_MS + say.length * LETTER_MS);
     };
     const reply = (event: Event) => void lookup(event).catch(console.error);
-    let page: Page | null = null;
-    /** Somebody was typing when it began, so they only hear it. */
-    let isHeard = false;
     const read = (event: Event) => {
       const part = (event as CustomEvent<Sheet>).detail;
       if (part.type === "begins") isHeard = document.hasFocus();
