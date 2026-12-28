@@ -74,7 +74,10 @@ impl Listening {
         is_wanted: impl FnOnce() -> bool,
     ) -> Option<(u64, CancellationToken)> {
         let mut current = self.current();
-        if !is_wanted() {
+        // Two of them can wait for the answer to the same question of macOS.
+        let is_late = current.over.as_ref().is_some_and(|over| !over.is_cancelled())
+            && current.id.is_some_and(|last| last.0 > id.0);
+        if is_late || !is_wanted() {
             return None;
         }
         let over = session.child_token();
@@ -215,6 +218,7 @@ mod tests {
             "nobody wants it any more"
         );
         let (_, last) = listening.begin(ActionId(4), &session, || true).unwrap();
+        assert!(listening.begin(ActionId(3), &session, || true).is_none(), "it comes too late");
         session.cancel();
         assert!(last.is_cancelled(), "the session is over");
     }

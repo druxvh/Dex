@@ -179,8 +179,9 @@ such as Google Docs. If there is no text at all, the model has the screenshot an
 ## Listening for the user
 
 "Listen to this and summarise it" is the only way to have Dex listen to a video, a song or a call
-(`dex_core::sound`). The agent asks the desktop for the sound of the other applications (`Query::Sound`),
-and the notch shows three moving bars for as long as it gets it.
+(`dex_core::sound`). "Summarise this video" says the same without the word, so there every word around it
+has to fit: "my meeting from this morning" is not what plays. The agent asks the desktop for the sound of
+the other applications (`Query::Sound`), and the notch shows three moving bars for as long as it gets it.
 
 - **Other things go on.** The recorder (`dex-agent/src/recorder.rs`) works next to the tasks. It has the sound
   put into words in pieces of about 25 seconds, by the speech server that the user has chosen. The
@@ -192,6 +193,7 @@ and the notch shows three moving bars for as long as it gets it.
   has a stamp.
 - **The summary gets there.** Nobody else knows what was said by then. So if somebody speaks before Dex has
   said a word of it, it comes after whatever they want. It comes once, also if they ask for it meanwhile.
+  If the model does not answer, Dex keeps what it has heard, and "sum it up" tries again.
 - **A question in between** ends nothing. For "what did he just say?" the last of it becomes words first,
   which takes a second or two. If that takes too long, the model learns how much is missing at the end.
 - **Nothing is left out in silence.** A piece that the speech server fails with gets there again, up to three

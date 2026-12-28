@@ -123,37 +123,30 @@ const SAYING: [&str; 7] = [
     "what she is saying",
 ];
 /// What can come after something to hear without making it something else, like "this video script".
-const NEXT: [&str; 30] = [
+/// "This meeting from yesterday" is not what plays, so nothing that leads to such words is here.
+const NEXT: [&str; 17] = [
     "and",
-    "about",
-    "again",
-    "because",
-    "briefly",
-    "by",
-    "carefully",
-    "closely",
     "for",
-    "from",
-    "here",
-    "if",
     "in",
-    "now",
-    "of",
-    "on",
-    "or",
-    "playing",
-    "please",
-    "quickly",
-    "so",
-    "that",
-    "thats",
-    "then",
-    "till",
-    "too",
-    "until",
-    "when",
-    "while",
     "with",
+    "until",
+    "while",
+    "when",
+    "then",
+    "so",
+    "please",
+    "now",
+    "briefly",
+    "quickly",
+    "closely",
+    "carefully",
+    "too",
+    "again",
+];
+/// More of these for whoever says "listen", which leaves no doubt.
+const AFTER_LISTEN: [&str; 14] = [
+    "about", "because", "by", "from", "here", "if", "of", "on", "or", "playing", "that", "thats",
+    "till", "together",
 ];
 /// What to do with what was heard. It can follow without a word in between: "Listen to this. Sum it
 /// up."
@@ -169,6 +162,58 @@ const TELLS: [&str; 11] = [
     "transcribe",
     "translate",
     "recap",
+];
+/// What else can be in such a wish. With any other word it can be about something else: "listen to
+/// this, tell me the capital of France".
+const WISHES: [&str; 48] = [
+    "a",
+    "an",
+    "and",
+    "are",
+    "be",
+    "briefly",
+    "bullet",
+    "down",
+    "few",
+    "five",
+    "for",
+    "gist",
+    "he",
+    "her",
+    "his",
+    "how",
+    "i",
+    "important",
+    "in",
+    "is",
+    "it",
+    "its",
+    "key",
+    "main",
+    "me",
+    "notes",
+    "of",
+    "one",
+    "point",
+    "points",
+    "please",
+    "sentence",
+    "sentences",
+    "she",
+    "short",
+    "summary",
+    "that",
+    "the",
+    "their",
+    "they",
+    "theyre",
+    "this",
+    "three",
+    "to",
+    "two",
+    "up",
+    "us",
+    "words",
 ];
 /// What a question after that is about, if it is about what is heard.
 const HEARD: [&str; 14] = [
@@ -264,7 +309,12 @@ fn plays(rest: &str) -> bool {
                 Some(&("what" | "whats" | "who" | "which")) => {
                     rest.iter().any(|word| HEARD.contains(word) || THINGS.contains(word))
                 }
-                Some(next) => NEXT.contains(next) || TELLS.contains(next),
+                Some(next) if TELLS.contains(next) => rest.iter().all(|word| {
+                    let lists = [&TELLS[..], &WISHES, &HEARD, &THINGS];
+                    lists.iter().any(|list| list.contains(word))
+                        || ["what", "whats", "who"].contains(word)
+                }),
+                Some(next) => NEXT.contains(next) || AFTER_LISTEN.contains(next),
             };
     }
     let is_own = ["my", "our"].contains(first);
@@ -282,8 +332,8 @@ fn is_heard(rest: &str) -> bool {
     let is_thing = |word: &&&str| THINGS.contains(*word) && !READ.contains(*word);
     let Some(at) = rest.iter().take(3).position(|word| is_thing(&word)) else { return false };
     let next = rest[at..].iter().find(|word| !THINGS.contains(word));
-    rest[..at].iter().all(|word| !NEXT.contains(word))
-        && next.is_none_or(|word| NEXT.contains(word) || TELLS.contains(word))
+    rest[..at].iter().all(|word| !NEXT.contains(word) && !AFTER_LISTEN.contains(word))
+        && next.is_none_or(|word| NEXT.contains(word))
 }
 
 /// Returns whether a question is about what plays right now.
@@ -381,7 +431,7 @@ pub fn says_stop(text: &str) -> bool {
 #[must_use]
 pub fn says_enough(text: &str) -> bool {
     /// What can come after it.
-    const REST: [&str; 31] = [
+    const REST: [&str; 26] = [
         "a",
         "again",
         "and",
@@ -390,11 +440,8 @@ pub fn says_enough(text: &str) -> bool {
         "at",
         "for",
         "give",
-        "her",
-        "him",
         "in",
         "it",
-        "me",
         "more",
         "my",
         "now",
@@ -407,8 +454,6 @@ pub fn says_enough(text: &str) -> bool {
         "summary",
         "that",
         "the",
-        "them",
-        "then",
         "these",
         "this",
         "to",
@@ -417,10 +462,11 @@ pub fn says_enough(text: &str) -> bool {
     if says_stop(text) {
         return true;
     }
+    // "Don't listen to him" and "stop listening to music" are things that people say to each other.
+    let ends = ["stop", "quit", "end", "finish", "cancel", "you can stop"];
     let said = plain(text);
-    let Some(rest) = after_ending(&said) else { return false };
+    let Some(rest) = after_ending(&said, &ends) else { return false };
     let rest: Vec<&str> = rest.split_whitespace().collect();
-    // "Stop listening to music" is something that people say to each other.
     let points = ["the", "this", "that", "these", "my", "our"];
     rest.iter().enumerate().all(|(at, word)| {
         let before = at.checked_sub(1).map_or("", |before| rest[before]);
@@ -430,21 +476,8 @@ pub fn says_enough(text: &str) -> bool {
 }
 
 /// Returns what comes after words that end the listening, such as "stop recording", if `said` begins
-/// with those.
-fn after_ending(said: &str) -> Option<&str> {
-    const ENDS: [&str; 11] = [
-        "stop",
-        "quit",
-        "end",
-        "finish",
-        "cancel",
-        "you can stop",
-        "dont",
-        "do not",
-        "you dont have to",
-        "you dont need to",
-        "no more",
-    ];
+/// with one of `ends` and those.
+fn after_ending<'a>(said: &'a str, ends: &[&str]) -> Option<&'a str> {
     const LISTENING: [&str; 13] = [
         "listening in",
         "listening along",
@@ -460,7 +493,7 @@ fn after_ending(said: &str) -> Option<&str> {
         "this recording",
         "the transcription",
     ];
-    let mut rests = ENDS.into_iter().filter_map(|end| rest_after(said, end));
+    let mut rests = ends.iter().filter_map(|end| rest_after(said, end));
     rests.find_map(|rest| LISTENING.into_iter().find_map(|what| rest_after(rest, what)))
 }
 
@@ -470,6 +503,19 @@ fn after_ending(said: &str) -> Option<&str> {
 /// While something is recorded, ending that is the safe side, so any way to say it counts.
 #[must_use]
 pub fn is_enough(text: &str) -> bool {
+    const ENDS: [&str; 11] = [
+        "stop",
+        "quit",
+        "end",
+        "finish",
+        "cancel",
+        "you can stop",
+        "dont",
+        "do not",
+        "you dont have to",
+        "you dont need to",
+        "no more",
+    ];
     let said = plain(text);
     let is_over = || {
         let words: Vec<&str> = said.split(' ').collect();
@@ -478,7 +524,7 @@ pub fn is_enough(text: &str) -> bool {
             if THINGS.contains(&thing) && ends.contains(&&[a, b][..]))
     };
     says_enough(text)
-        || after_ending(&said).is_some()
+        || after_ending(&said, &ENDS).is_some()
         || wants_summary(&said)
         || is_over()
         // "That's enough, sum it up."
@@ -615,7 +661,8 @@ mod tests {
             "listen to this. What are they saying?",
             "listen to this until I say stop",
             "listen to him and take notes",
-            "summarise this podcast by Lex Fridman",
+            "listen to this. Sum it up in three points.",
+            "listen to this, write down the key points",
         ] {
             assert_eq!(wanted(text), Some(Span::Whole), "{text}");
         }
@@ -677,6 +724,15 @@ mod tests {
             "give me a summary of this in three points",
             "summarise that in German",
             "summarise this report about film",
+            "summarise my meeting from this morning",
+            "recap my call from this morning",
+            "take notes for my meeting on Monday",
+            "summarise this lecture from the PDF",
+            "transcribe that voicemail from Anna",
+            "summarise that movie that won the Oscar",
+            "listen to this, tell me the capital of France",
+            "listen to this, write an email to Anna",
+            "listen to this, translate this page",
             "listen to my music",
             "listen to our podcast",
             "listen to this, my wifi is broken",
@@ -701,12 +757,10 @@ mod tests {
             "stop listening to the meeting",
             "stop listening to this video",
             "stop listening to my call now",
-            "stop listening to them",
             "stop the recording",
             "stop recording the meeting",
             "stop taking notes",
             "stop listening and summarise it",
-            "don't listen any more",
             "end the recording, please",
         ] {
             assert!(says_enough(text) && is_enough(text), "{text}");
@@ -722,12 +776,24 @@ mod tests {
             "this call has ended",
             "stop listening to music",
             "stop listening to the new podcast",
-            "don't listen to him",
+            "stop listening to them",
+            "don't listen any more",
+            "you don't have to listen to this",
         ] {
             assert!(is_enough(text), "{text}");
         }
         // Without the name, these can be about something else.
-        for text in ["sum it up", "stop listening to music", "stop listening to your sister"] {
+        for text in [
+            "sum it up",
+            "stop listening to music",
+            "stop listening to your sister",
+            "Don't listen to him.",
+            "Don't listen to me.",
+            "You don't have to listen to this.",
+            "You don't have to record this.",
+            "No more recording.",
+            "stop listening to her",
+        ] {
             assert!(!says_enough(text), "{text}");
         }
         for text in
