@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use dex_core::apps::{NoneSuch, is_any_browser, likely, typed};
-use dex_core::safety::{Place, Target};
+use dex_core::safety::{Owner, Place, Target};
 use dex_core::web::WebAddress;
 
 use crate::ActuationError;
@@ -35,7 +35,7 @@ impl App {
     pub(crate) fn target(&self) -> Target {
         Target {
             names: vec![self.name.clone()],
-            own: is_own(&self.path),
+            owner: if is_own(&self.path) { Owner::Dex } else { Owner::App },
             place: Place { role: "AXApplication".to_owned(), ..Place::default() },
             ..Target::default()
         }
@@ -496,7 +496,7 @@ mod tests {
         for name in ["Finder", "Calculator", "Settings"] {
             let app = catalog.find(name).unwrap();
             assert!(app.path.is_absolute() && app.path.exists(), "{app:?}");
-            assert!(!app.target().own);
+            assert_eq!(app.target().owner, Owner::App);
         }
         assert!(catalog.find("my browser").is_ok());
         assert!(catalog.find("Nonsense browser").is_err(), "not just any");

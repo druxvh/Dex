@@ -14,7 +14,7 @@ mod say;
 mod sound;
 mod voice;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -75,6 +75,8 @@ const MAX_REMOTE_TEXT: usize = 6_000;
 /// Longest time to find out where the user is. Somebody waits for a window.
 const COMING: Duration = Duration::from_millis(250);
 
+/// How many of the last things that the user said can be meant by what Dex does now.
+const SAID: usize = 3;
 /// How long the user can go on without Dex's name after it has done something.
 const FOLLOW_UP: Duration = Duration::from_secs(8);
 /// How long Dex keeps looking at the screen once it is idle.
@@ -121,6 +123,8 @@ struct Shared {
     hushes: AtomicU64,
     /// Dex has asked something since the user last spoke to it.
     asks: AtomicBool,
+    /// The last few things that the user has said or written to Dex.
+    said: Mutex<VecDeque<String>>,
     approvals: Approvals,
     lookups: Lookups,
     /// What the Mac plays, on its way to the agent.
@@ -216,13 +220,24 @@ impl Shared {
         }
     }
 
-    /// Notes whether Dex asks the user something. More can follow: "Should I? Just say yes."
-    fn note_question(&self, caption: &Caption) {
+    /// Notes what the user says, and whether Dex asks them something. More can follow: "Should I?
+    /// Just say yes."
+    fn note(&self, caption: &Caption) {
         if caption.speaker == Who::User {
             self.asks.store(false, Ordering::Relaxed);
+            let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+            said.push_back(caption.delta.clone());
+            let too_many = said.len().saturating_sub(SAID);
+            said.drain(..too_many);
         } else if caption.delta.contains('?') {
             self.asks.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Returns the user's own words, as far as they still matter.
+    fn said(&self) -> String {
+        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        said.iter().map(String::as_str).collect::<Vec<_>>().join("\n")
     }
 
     fn hushes(&self) -> u64 {
@@ -523,7 +538,7 @@ impl Engine {
         }
         let (acts, acts_rx) = mpsc::channel(16);
         let rules =
-            Rules { mode: settings.control, commands: settings.commands, after_output: false };
+            Rules { mode: settings.control, commands: settings.commands, ..Rules::default() };
         loops.spawn(actuate(Arc::clone(shared), rules, desktop.clone(), acts_rx, uplink.clone()));
 
         let voice = voice_for(&settings.voice, speaker.as_ref(), shared, &mut loops);
@@ -1132,7 +1147,7 @@ mod tests {
     fn a_question_stays_open_until_the_user_speaks() {
         let shared = Shared::default();
         let asks = |speaker, delta: &str| {
-            shared.note_question(&Caption { speaker, delta: delta.into(), done: false });
+            shared.note(&Caption { speaker, delta: delta.into(), done: false });
             shared.asks.load(Ordering::Relaxed)
         };
         assert!(!asks(Who::Agent, "I found two."));

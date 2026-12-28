@@ -31,3 +31,4 @@ objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-foundation = "0.3"
 rustix = { version = "1", features = ["process"] }
+tempfile.workspace = true

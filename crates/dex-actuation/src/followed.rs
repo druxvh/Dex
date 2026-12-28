@@ -89,6 +89,7 @@ mod macos {
 
     use dex_core::action::Key;
     use dex_core::kill::Generation;
+    use dex_core::safety::Owner;
     use dex_core::scroll::Feed;
     use objc2_app_kit::NSWorkspace;
     use objc2_application_services::{AXError, AXUIElement, AXValueType};
@@ -371,7 +372,9 @@ mod macos {
         };
         // Anywhere else it would move the cursor in what somebody writes.
         let is_safe = is_in_front(hands)
-            && focused().is_none_or(|target| !target.editable && !target.secure && !target.own);
+            && focused().is_none_or(|target| {
+                !target.editable && !target.secure && target.owner == Owner::App
+            });
         if is_safe {
             hands.press(&[], key, generation)?;
         }

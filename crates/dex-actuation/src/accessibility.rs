@@ -30,7 +30,7 @@ mod macos {
 
     use dex_core::event::{Control, DesktopContext};
     use dex_core::geometry::{Display, Point};
-    use dex_core::safety::{Place, Target};
+    use dex_core::safety::{Owner, Place, Target};
     use dispatch2::run_on_main;
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSRunningApplication, NSScreen, NSWindow,
@@ -201,7 +201,21 @@ mod macos {
             // Nothing says what has the focus, but it is most likely a password field.
             return Some(Target { secure: true, ..Target::default() });
         }
-        target
+        target.or_else(terminal_in_front)
+    }
+
+    /// Returns the terminal in front, if there is one. Some draw everything themselves and tell
+    /// nobody what has the focus.
+    fn terminal_in_front() -> Option<Target> {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let owner = Owner::of(&app.bundleIdentifier()?.to_string());
+        let process = app.processIdentifier();
+        (owner == Owner::Terminal).then(|| Target {
+            names: app.localizedName().map(|name| name.to_string()).into_iter().collect(),
+            owner,
+            place: Place { process, ..Place::default() },
+            ..Target::default()
+        })
     }
 
     /// Describes one of Dex's own windows, without a look inside.
@@ -210,7 +224,7 @@ mod macos {
             names: vec!["Dex's own window".to_owned()],
             editable: false,
             secure,
-            own: true,
+            owner: Owner::Dex,
             place: Place { process: own_process(), role: "AXWindow".to_owned(), edges },
         }
     }
@@ -455,12 +469,23 @@ mod macos {
             ancestor = parent(&element);
         }
         Ok(Target {
+            owner: owner_of(process, &names),
             names,
             editable: EDITABLE_ROLES.contains(&role.as_str()),
             secure: query_text(element, "AXSubrole")?.as_deref() == Some("AXSecureTextField"),
-            own: false,
             place: Place { process, role, edges: edges(element) },
         })
+    }
+
+    /// Returns whose element it is, as far as that matters.
+    fn owner_of(process: i32, names: &[String]) -> Owner {
+        // An editor has terminals in it, which go by this name.
+        if names.iter().any(|name| name.starts_with("Terminal ")) {
+            return Owner::Terminal;
+        }
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process);
+        let identifier = app.and_then(|app| app.bundleIdentifier());
+        identifier.map_or_default(|identifier| Owner::of(&identifier.to_string()))
     }
 
     fn process(element: &AXUIElement) -> i32 {
@@ -596,7 +621,7 @@ mod macos {
         #[test]
         fn what_belongs_to_dex_is_recognised() {
             let target = describe(&own_element()).unwrap();
-            assert!(target.own, "{target:?}");
+            assert_eq!(target.owner, Owner::Dex, "{target:?}");
         }
     }
 }

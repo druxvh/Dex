@@ -87,8 +87,9 @@ const SHELLS: [&str; 8] = ["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "f
 
 /// Folders in the user's own that hold what cannot be made again. They can be worked in, but not
 /// erased or closed as a whole.
-const PRECIOUS: [&str; 13] = [
+const PRECIOUS: [&str; 17] = [
     "Applications",
+    "Desktop",
     "Documents",
     "Library",
     "Library/Application Support",
@@ -99,7 +100,10 @@ const PRECIOUS: [&str; 13] = [
     "Library/Mail",
     "Library/Messages",
     "Library/Mobile Documents",
+    "Library/Mobile Documents/com~apple~CloudDocs",
     "Library/Preferences",
+    "Movies",
+    "Music",
     "Pictures",
 ];
 
@@ -116,10 +120,14 @@ pub(crate) fn is_taboo(words: &[&str], folder: &str) -> bool {
             // Before it is taken apart, because of the brackets.
             let script = script.replace("${HOME}", "~").replace("$HOME", "~");
             let commands = script.split([';', '|', '&', '\n', '(', ')', '{', '}', '`']);
+            let mut folder = folder.to_owned();
             commands.map(plain_words).any(|words| {
                 let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                if let ["cd", to] = words[..] {
+                    folder = full_path(to, &folder);
+                }
                 // A script that starts a shell with a script is up to no good either way.
-                is_shell_script(&words) || is_taboo(&words, folder)
+                is_shell_script(&words) || is_taboo(&words, &folder)
             })
         });
     }
@@ -137,17 +145,40 @@ pub(crate) fn is_taboo(words: &[&str], folder: &str) -> bool {
             })
         })
     };
-    let has = |long: &str| arguments.contains(&long);
-    let whole = || arguments.iter().any(|path| !path.starts_with('-') && is_whole(path, folder));
+    let mut paths: Vec<&str> =
+        arguments.iter().filter(|word| !word.starts_with('-')).copied().collect();
     match program.as_str() {
-        "rm" => (is_flag("rRd") || has("--recursive")) && whole(),
-        "rmdir" | "unlink" | "mv" => whole(),
-        "chmod" | "chown" | "chgrp" | "chflags" => is_flag("R") && whole(),
-        "find" => has("-delete") && !has("-name") && !has("-iname") && whole(),
+        "rm" | "rmdir" | "unlink" => {}
+        // Where they go stays as it is.
+        "mv" => drop(paths.pop()),
+        "chmod" | "chown" | "chgrp" | "chflags" if is_flag("R") => {}
+        "find" if erases_all(arguments) => {}
+        // What is not in the first one is gone from the last one.
+        "rsync" if arguments.iter().any(|word| word.starts_with("--del")) => {
+            paths = paths.pop().into_iter().collect();
+        }
         // A disk is a file as well.
-        "dd" => arguments.iter().any(|word| word.starts_with("of=/dev/")),
-        _ => false,
+        "dd" => return arguments.iter().any(|word| word.starts_with("of=/dev/")),
+        _ => return false,
     }
+    paths.iter().any(|path| is_whole(path, folder))
+}
+
+/// Returns whether `find` erases what it finds, and that is everything.
+fn erases_all(arguments: &[&str]) -> bool {
+    let runs = |two: &[&str]| {
+        ["-exec", "-execdir", "-ok", "-okdir"].contains(&two[0])
+            && ["rm", "rmdir", "unlink", "mv"].contains(&name_of(two[1]).as_str())
+    };
+    let erases = arguments.contains(&"-delete") || arguments.windows(2).any(runs);
+    let is_limited = arguments.iter().enumerate().any(|(at, word)| {
+        let is_not = at > 0 && ["!", "-not"].contains(&arguments[at - 1]);
+        let pattern = arguments.get(at + 1).copied().unwrap_or_default();
+        ["-name", "-iname", "-path", "-ipath", "-regex", "-iregex"].contains(word)
+            && !is_not
+            && pattern.chars().any(char::is_alphanumeric)
+    });
+    erases && !is_limited
 }
 
 /// Returns whether a command starts a shell with a script of its own.
@@ -205,8 +236,7 @@ fn plain_words(line: &str) -> Vec<String> {
 /// Returns whether a path is a whole disk, a folder of the system, everything the user has, or one
 /// of the [`PRECIOUS`] ones.
 fn is_whole(path: &str, folder: &str) -> bool {
-    let full =
-        if path.starts_with(['/', '~']) { path.to_owned() } else { format!("{folder}/{path}") };
+    let full = full_path(path, folder);
     let mut parts: Vec<&str> = Vec::new();
     for part in full.split('/') {
         match part {
@@ -234,6 +264,10 @@ fn is_whole(path: &str, folder: &str) -> bool {
     };
     let own = own.join("/");
     own.is_empty() || PRECIOUS.iter().any(|name| name.eq_ignore_ascii_case(&own))
+}
+
+fn full_path(path: &str, folder: &str) -> String {
+    if path.starts_with(['/', '~']) { path.to_owned() } else { format!("{folder}/{path}") }
 }
 
 /// Returns whether a path leads to where programs put what nobody will miss.
@@ -293,6 +327,15 @@ mod tests {
             "chmod -R 000 ~",
             "find ~ -delete",
             "find . -type f -delete",
+            "rm -rf ~/Desktop",
+            "rm -rf ~/Movies ~/Music",
+            "rm -f ~/Documents/*",
+            "mv ~/Documents/* /tmp/a",
+            "find ~/Documents -type f -exec rm -f {} +",
+            "find ~/Documents -name * -delete",
+            "find ~/Documents ! -name keep.txt -delete",
+            "find ~/Desktop -execdir /bin/rm {} ;",
+            "rsync -a --delete /tmp/empty/ ~/Pictures/",
         ] {
             assert!(refuses(line), "{line}");
         }
@@ -313,6 +356,13 @@ mod tests {
             "rm -rf /tmp/build",
             "rm -rf /private/tmp/build",
             "mv ~/Documents/a.pdf ~/Desktop",
+            "mv ~/Downloads/a.pdf ~/Documents",
+            "mv a.jpg b.jpg ~/Pictures/",
+            "mv ~/Downloads/Foo.app /Applications",
+            "mv ~/Desktop/a.txt /Volumes/USB",
+            "find ~/Documents -name *.tmp -exec rm {} +",
+            "find ~/Documents -name *.pdf",
+            "rsync -a --delete ~/Documents/ /Volumes/USB/Documents/",
             "mkdir -p ~/Documents/Taxes",
             "chmod +x run.sh",
             "chmod -R u+w ~/Projects/dex",
@@ -346,6 +396,8 @@ mod tests {
             "A=b sudo ls",
             "bash -c 'rm -rf ~'",
             "nohup zsh -c x",
+            "cd ~/Documents && rm -rf *",
+            "cd ~; cd Pictures; rm *",
         ] {
             assert!(refuses_script(script), "{script}");
         }
@@ -353,6 +405,7 @@ mod tests {
             "ls | wc -l",
             "for f in *.png; do echo $f; done",
             "rm -rf ~/Downloads/*",
+            "cd ~/Projects/dex && rm -rf *",
             "echo 'rm -rf ~'",
             "grep -r sudo . > found.txt",
             "",

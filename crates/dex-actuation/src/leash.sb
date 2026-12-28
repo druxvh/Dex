@@ -1,0 +1,132 @@
+; What holds back a command that nobody has looked at, and everything it starts.
+;
+; It may work on the user's files and use the network. It may not read keys, nor what applications
+; keep to themselves, nor leave anything behind that runs later without these rules, nor get
+; anybody outside of them to do it instead.
+;
+; HOME       The user's own folder, by its real name.
+; PLACE      A folder that only this command has, by its real name.
+; RUN        A name that only this command has. It is how Dex finds all of it again.
+; REPOSITORY Set for what has to change the settings of a repository, such as `git init`.
+; SERVER     Set for a `git` that needs the user's keys. It is where the SSH agent listens.
+; GITHUB     Set for a `gh` that needs the user's sign-in.
+; SIGNALS    Set if it ends something that has no windows.
+(version 1)
+(allow default)
+(define (own path) (string-append (param "HOME") path))
+(define (under names) (map (lambda (name) (subpath (own name))) names))
+
+; Nobody outside of these rules works for it. Older systems do not know all of the names.
+(for-each (lambda (name) (if (defined? name) (deny (eval name)))) '(
+    appleevent-send authorization-right-obtain device-camera device-microphone file-mount
+    file-unmount hid-control job-creation lsopen mach-lookup mach-priv-task-port network*
+    nvram* system-privilege user-preference*))
+(deny system-fcntl (fcntl-command 80 110)) ; They change a file that is open for reading only.
+(if (not (param "SIGNALS")) (deny signal))
+(allow signal mach-priv-task-port (target same-sandbox))
+(allow user-preference-read (preference-domain "kCFPreferencesAnyApplication"))
+(allow mach-lookup
+    (global-name (string-append (param "RUN") ".yes"))
+    (global-name "com.apple.FSEvents")
+    (global-name "com.apple.PowerManagement.control")
+    (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+    (global-name "com.apple.SystemConfiguration.configd")
+    (global-name "com.apple.TrustEvaluationAgent")
+    (global-name "com.apple.bsd.dirhelper")
+    (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon")
+    (global-name "com.apple.logd") (global-name "com.apple.system.logger")
+    (global-name "com.apple.system.notification_center")
+    (global-name "com.apple.system.opendirectoryd.libinfo")
+    (global-name "com.apple.system.opendirectoryd.membership")
+    (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
+(deny process-exec*
+    (literal "/bin/launchctl") (literal "/usr/bin/bputil") (literal "/usr/bin/csrutil")
+    (literal "/usr/bin/dscl") (literal "/usr/bin/fdesetup") (literal "/usr/bin/hdiutil")
+    (literal "/usr/bin/profiles") (literal "/usr/bin/shortcuts") (literal "/usr/bin/tccutil")
+    (literal "/usr/sbin/diskutil") (literal "/usr/sbin/networksetup") (literal "/usr/sbin/scutil")
+    (literal "/usr/sbin/spctl") (literal "/usr/sbin/sysadminctl")
+    (literal "/usr/sbin/systemsetup"))
+(if (not (param "GITHUB")) (deny process-exec* (literal "/usr/bin/security")))
+
+; It writes the user's own files, but neither what starts by itself nor what others run.
+(define caches (require-all
+    (subpath (own "/Library/Caches"))
+    (require-not (regex
+        #"/Library/Caches/(com\.|company\.|Arc|BraveSoftware|Firefox|Google|Microsoft|Mozilla|zen)"))))
+(deny file-write*)
+(allow file-write*
+    (regex #"^/dev/(null|zero|tty|ptmx|dtracehelper|stdout|stderr|fd/[0-9]+)$")
+    (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")) ; Its own.
+    (subpath "/private/tmp") (subpath "/private/var/tmp")
+    (regex #"^/private/var/folders/[^/]+/[^/]+/(T|C/clang)(/|$)")
+    (regex #"^/Volumes/[^/]+/."))
+(deny file-write* (subpath (own "")))
+(allow file-write* caches (subpath (param "PLACE")) (require-all
+    (subpath (own ""))
+    (require-not (literal (own "")))
+    (require-not (prefix (own "/.")))
+    (require-not (subpath (own "/Applications")))
+    (require-not (subpath (own "/Library")))
+    (require-not (subpath (own "/bin")))
+    (require-not (subpath (own "/go/bin")))))
+(apply allow file-write* (under '(
+    "/.Trash" "/.bun/install/cache" "/.cache" "/.cargo/git" "/.cargo/registry" "/.gradle/caches"
+    "/.local/share/uv" "/.local/state" "/.m2/repository" "/.node-gyp" "/.npm" "/.pnpm-store"
+    "/Library/CloudStorage" "/Library/Developer/Xcode/DerivedData" "/Library/Mobile Documents"
+    "/Library/org.swift.swiftpm" "/Library/pnpm/store")))
+(allow file-write* (prefix (own "/.cargo/.package-cache")) (prefix (own "/.cargo/.global-cache")))
+(if (not (param "REPOSITORY")) (deny file-write* ; By its own name as well, or it could be swapped.
+    (regex #"/\.git$") (regex #"/\.git/(.*/)?(hooks|config|config\.worktree)(/|$)")))
+(deny file-write*
+    (regex #"/\.(claude|codex|cursor|idea|vscode)(/|$)")
+    (regex #"/\.(envrc|mcp\.json|pre-commit-config\.yaml)$"))
+
+; It reads neither keys nor what is inside of applications. The names of files are no secret.
+(define secrets (require-all (require-not (vnode-type DIRECTORY)) (apply require-any (append
+    (under '(
+        "/.aws" "/.azure" "/.bash_history" "/.claude" "/.claude.json" "/.codex"
+        "/.config/anthropic" "/.config/doctl" "/.config/gcloud" "/.config/gh"
+        "/.config/github-copilot" "/.config/glab-cli" "/.config/op" "/.config/rclone"
+        "/.config/sops" "/.docker" "/.fly" "/.gemini" "/.git-credentials" "/.gnupg" "/.kube"
+        "/.netrc" "/.npmrc" "/.oci" "/.okta" "/.password-store" "/.pgpass" "/.pypirc"
+        "/.terraform.d" "/.terraformrc" "/.vault-token" "/.zsh_history" "/.zsh_sessions"))
+    (list
+        (require-all ; Of tools that nobody has heard of yet.
+            (prefix (own "/."))
+            (regex #"/(auth|credentials?|oauth_creds|secrets?|tokens?)(\.(db|json|toml|ya?ml))?$"))
+        (require-all ; Anywhere, so in backups as well.
+            (regex #"/\.ssh/.")
+            (require-not (regex #"/\.ssh/(config|known_hosts|allowed_signers)[^/]*$"))
+            (require-not (regex #"\.pub$")))
+        (require-all
+            (subpath (own "/Library"))
+            (require-not caches)
+            (require-not (subpath (own "/Library/CloudStorage")))
+            (require-not (subpath (own "/Library/Developer")))
+            (require-not (subpath (own "/Library/Fonts")))
+            (require-not (subpath (own "/Library/Mobile Documents")))
+            (require-not (subpath (own "/Library/Python")))
+            (require-not (subpath (own "/Library/org.swift.swiftpm")))
+            (require-not (subpath (own "/Library/pnpm")))))))))
+(deny file-read-data file-link secrets)
+(deny file-clone (vnode-type DIRECTORY)) ; One call copies all that is in it, and nobody checks.
+
+; It talks to servers on the network, and to nobody on this computer but itself. Only the older
+; kind of address is allowed, because the newer one has another name for this computer.
+(allow network-bind network-inbound (local unix-socket (subpath (param "PLACE"))))
+(allow network-outbound (remote unix-socket (subpath (param "PLACE"))))
+(deny file-write-unlink (require-all (vnode-type SOCKET) (require-not (subpath (param "PLACE")))))
+(allow network-outbound
+    (remote tcp4 "*:22") (remote tcp4 "*:80") (remote tcp4 "*:443")
+    (literal "/private/var/run/mDNSResponder"))
+(deny network-outbound (remote ip "localhost:*"))
+
+; Keys are for whoever uses them and does not show them.
+(if (param "SERVER") (begin
+    (allow file-read-data (regex #"/\.ssh/.") (literal (own "/.git-credentials"))
+        (subpath (own "/Library/Keychains")))
+    (allow mach-lookup (global-name "com.apple.SecurityServer"))
+    (allow network-outbound (literal (param "SERVER")))))
+(if (param "GITHUB") (begin
+    (allow file-read-data (subpath (own "/.config/gh")) (subpath (own "/Library/Keychains")))
+    (allow mach-lookup (global-name "com.apple.SecurityServer"))))

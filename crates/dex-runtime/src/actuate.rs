@@ -121,7 +121,7 @@ impl Hands for Option<Desktop> {
 /// Runs actions in order until the agent or the session ends.
 pub(crate) async fn actuate<H: Hands>(
     shared: Arc<Shared>,
-    rules: Rules,
+    rules: Rules<'static>,
     hands: H,
     mut acts: mpsc::Receiver<Act>,
     uplink: mpsc::Sender<Uplink>,
@@ -141,7 +141,7 @@ pub(crate) async fn actuate<H: Hands>(
 
 struct Gate<H> {
     shared: Arc<Shared>,
-    rules: Rules,
+    rules: Rules<'static>,
     hands: H,
     /// When Dex last did something that can start a video.
     opened: Mutex<Option<Instant>>,
@@ -203,7 +203,8 @@ impl<H: Hands> Gate<H> {
     /// judge the new one. An approval never carries over, so after one there is no such chance.
     async fn run(&self, act: &Act, target: Option<Target>, summary: &str) -> Option<Outcome> {
         let mut consent = Consent::Rules;
-        let rules = Rules { after_output: act.after_output, ..self.rules };
+        let said = self.shared.said();
+        let rules = Rules { after_output: act.after_output, said: &said, ..self.rules };
         match evaluate(&act.action, target.as_ref(), rules) {
             Verdict::Allow => {}
             Verdict::Deny(reason) => {
@@ -414,8 +415,11 @@ mod tests {
                 *changes -= 1;
                 return Err(ActuationError::Changed);
             }
-            let output = matches!(action, Action::RunCommand { .. })
-                .then(|| Output { text: "secret".into(), code: Some(0) });
+            let output = matches!(action, Action::RunCommand { .. }).then(|| Output {
+                text: "secret".into(),
+                code: Some(0),
+                held_back: false,
+            });
             self.performed.lock().unwrap().push(action);
             Ok(output)
         }
@@ -447,11 +451,11 @@ mod tests {
             Self::with(labels, ControlMode::Guarded.into())
         }
 
-        fn with(labels: &[&'static str], rules: Rules) -> Self {
+        fn with(labels: &[&'static str], rules: Rules<'static>) -> Self {
             Self::with_hands(labels, rules, FakeHands::default())
         }
 
-        fn with_hands(labels: &[&'static str], rules: Rules, hands: FakeHands) -> Self {
+        fn with_hands(labels: &[&'static str], rules: Rules<'static>, hands: FakeHands) -> Self {
             let shared = Arc::new(Shared::default());
             let hands = FakeHands { labels: Arc::new(Mutex::new(labels.into())), ..hands };
             let (acts, acts_rx) = mpsc::channel(4);
@@ -656,8 +660,8 @@ mod tests {
         Action::RunCommand { command: Command::new(program.into(), arguments, None).unwrap() }
     }
 
-    const FREE: Rules =
-        Rules { mode: ControlMode::FullControl, commands: true, after_output: false };
+    const FREE: Rules<'static> =
+        Rules { mode: ControlMode::FullControl, commands: true, after_output: false, said: "" };
 
     #[tokio::test(start_paused = true)]
     async fn commands_that_are_off_never_run() {
@@ -709,7 +713,7 @@ mod tests {
         let Uplink::Message(message) = rig.results.recv().await.unwrap() else {
             panic!("a result");
         };
-        let output = Some(Output { text: "secret".into(), code: Some(0) });
+        let output = Some(Output { text: "secret".into(), code: Some(0), held_back: false });
         let expected =
             ClientMessage::ActionResult { id: ActionId(1), status: ActionStatus::Done, output };
         assert_eq!(message, expected);

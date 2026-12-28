@@ -1,11 +1,11 @@
 //! Runs programs in the background, without a terminal or a shell.
 //!
 //! Whether one may run is up to the safety gate. Those it lets through without a question are
-//! also locked in, and the system itself holds the door. What only looks is refused every change,
+//! also held back, and the system itself holds the leash. What only looks is refused every change,
 //! every connection and every other program, in case a harmless looking argument does more than
-//! anybody thought of. Anything else, which only runs unseen with full control, is kept away from
-//! what would get it past the gate: secrets, what starts by itself, Dex's own settings, and the
-//! mouse and keyboard.
+//! anybody thought of. Anything else, which only runs unseen with full control, can work on the
+//! user's files, and is kept away from what would get it past the gate: keys, applications, what
+//! starts by itself, Dex's own settings, and the mouse and keyboard.
 
 use dex_core::command::{Command, Output};
 use dex_core::kill::{Generation, KillSwitch};
@@ -16,7 +16,7 @@ use crate::ActuationError;
 /// Checks that there is something to run, so that nobody is asked about a mistake.
 pub(crate) fn check(command: &Command) -> Result<(), ActuationError> {
     #[cfg(target_os = "macos")]
-    return macos::prepare(command, Consent::User).map(drop);
+    return macos::check(command);
     #[cfg(not(target_os = "macos"))]
     return Err(unsupported(command));
 }
@@ -46,13 +46,15 @@ fn unsupported(_: &Command) -> ActuationError {
 #[cfg(target_os = "macos")]
 mod macos {
     use std::collections::VecDeque;
+    use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
     use std::path::{Path, PathBuf};
     use std::pin::pin;
     use std::process::{self, Stdio};
-    use std::time::Duration;
-    use std::{env, io};
+    use std::sync::LazyLock;
+    use std::time::{Duration, Instant};
+    use std::{env, io, thread};
 
     use dex_core::command::{Command, Output};
     use dex_core::kill::{Generation, KillSwitch};
@@ -62,28 +64,44 @@ mod macos {
     use tokio::time::{sleep, timeout};
 
     use super::ActuationError;
-    use crate::leash;
+    use crate::leash::{self, Leash};
 
-    /// Longest a command may take.
-    const TIME_LIMIT: Duration = Duration::from_secs(30);
+    /// Longest that a command which only looks may take.
+    const LOOK: Duration = Duration::from_secs(30);
+    /// The same for one that does something, such as installing what a project needs.
+    const WORK: Duration = Duration::from_mins(5);
     /// Time to read the rest after the end. Something that left its group can keep a pipe open.
     const LAST_WORDS: Duration = Duration::from_millis(300);
     /// Bytes kept from the beginning, and as many from the end. The rest is read and forgotten,
     /// because a program that cannot print would wait forever.
     const KEPT: usize = 32 * 1024;
+    /// How many programs a command may add to those that are running. One that only starts copies
+    /// of itself would freeze the computer.
+    const CROWD: usize = 512;
 
     /// Where programs are looked for. Those of the system come first, so nothing that was
     /// installed later can take the name of one.
     const PLACES: [&str; 6] =
         ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"];
+    /// How long the user's shell may take to say where else there are some.
+    const SHELL: Duration = Duration::from_secs(3);
     /// All that a program learns from Dex's own surroundings.
-    const PASSED_ON: [&str; 5] = ["USER", "LOGNAME", "SHELL", "TMPDIR", "SSH_AUTH_SOCK"];
+    const PASSED_ON: [&str; 4] = ["USER", "LOGNAME", "SHELL", "TMPDIR"];
 
     /// `/usr/bin/git` only starts one of these, which it would not be allowed to.
     const GIT: [&str; 2] = [
         "/Library/Developer/CommandLineTools/usr/bin/git",
         "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
     ];
+
+    /// A program that is ready to start.
+    struct Prepared {
+        process: process::Command,
+        run: Option<leash::Run>,
+        limit: Duration,
+        /// Nobody has looked at it.
+        is_unseen: bool,
+    }
 
     pub(super) async fn run(
         command: Command,
@@ -92,26 +110,26 @@ mod macos {
         generation: Generation,
     ) -> Result<Output, ActuationError> {
         // Looking for files can take a while, on a disk that sleeps for example.
-        let process = tokio::task::spawn_blocking(move || prepare(&command, consent))
+        let prepared = tokio::task::spawn_blocking(move || prepare(&command, consent))
             .await
             .map_err(|_| ActuationError::Closed)??;
-        supervise(process, TIME_LIMIT, kill, generation).await
+        supervise(prepared, kill, generation).await
+    }
+
+    /// Fails if a command has no program or no folder.
+    pub(super) fn check(command: &Command) -> Result<(), ActuationError> {
+        let home = env::home_dir().ok_or(ActuationError::NoFolder)?;
+        locate(command, &home).map(drop)
     }
 
     /// Returns what to start for a command, or what is missing.
-    pub(super) fn prepare(
-        command: &Command,
-        consent: Consent,
-    ) -> Result<process::Command, ActuationError> {
+    fn prepare(command: &Command, consent: Consent) -> Result<Prepared, ActuationError> {
         let home = env::home_dir().ok_or(ActuationError::NoFolder)?;
         prepare_for(command, consent, &home)
     }
 
-    fn prepare_for(
-        command: &Command,
-        consent: Consent,
-        home: &Path,
-    ) -> Result<process::Command, ActuationError> {
+    /// Returns the program and the folder of a command.
+    fn locate(command: &Command, home: &Path) -> Result<(PathBuf, PathBuf), ActuationError> {
         let folder = expand(command.folder(), home);
         if !folder.is_dir() {
             return Err(ActuationError::NoFolder);
@@ -124,33 +142,104 @@ mod macos {
             }
             None => find(command.program(), &folder, home)?,
         };
-        let rules = leash::rules(command, consent, |path| folder.join(expand(path, home)));
-        let mut process = match rules {
-            Some(rules) => {
-                // The system compares places by their real names.
-                let home = home.canonicalize().map_err(|_| ActuationError::NoFolder)?;
-                let mut process = process::Command::new("/usr/bin/sandbox-exec");
-                process
-                    .args(["-p", &rules])
-                    .args(["-D", &format!("PROGRAM={}", program.display())])
-                    .args(["-D", &format!("HOME={}", home.display())])
-                    .arg(program);
-                process
-            }
-            None => process::Command::new(program),
-        };
+        Ok((program, folder))
+    }
+
+    fn prepare_for(
+        command: &Command,
+        consent: Consent,
+        home: &Path,
+    ) -> Result<Prepared, ActuationError> {
+        let (program, folder) = locate(command, home)?;
+        let leash = Leash::of(command, consent, |path| folder.join(expand(path, home)));
+        // The system compares places by their real names.
+        let real = home.canonicalize().map_err(|_| ActuationError::NoFolder)?;
+        let own = tools().iter().filter_map(|tools| tools.canonicalize().ok());
+        let own: Vec<PathBuf> = own.filter(|tools| tools.starts_with(&real)).collect();
+        let start = leash::start(leash, &program, &real, &own)
+            .map_err(|error| ActuationError::Input(error.to_string()))?;
+        let mut process = start.process;
+        let passed_on = PASSED_ON.into_iter().filter_map(|name| Some((name, env::var_os(name)?)));
+        let own: Vec<_> = process.get_envs().map(|(name, _)| name.to_owned()).collect();
+        let places = PLACES.iter().map(Path::new).chain(tools().iter().map(PathBuf::as_path));
         process
             .args(command.arguments().iter().map(|argument| expand(argument, home)))
             .current_dir(folder)
-            .env_clear()
-            .envs(PASSED_ON.into_iter().filter_map(|name| Some((name, env::var_os(name)?))))
+            .envs(passed_on.filter(|(name, _)| !own.iter().any(|own| own == name)))
             .env("HOME", home)
-            .env("PATH", PLACES.join(":"))
+            .env("PATH", env::join_paths(places).unwrap_or_else(|_| PLACES.join(":").into()))
             .env("LANG", "en_US.UTF-8")
             // Nobody is there to turn pages or to enter a password.
             .envs([("TERM", "dumb"), ("PAGER", "cat"), ("GIT_PAGER", "cat")])
             .envs([("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0")]);
-        Ok(process)
+        let is_looking = leash == Leash::Looking;
+        Ok(Prepared {
+            process: if is_looking { process } else { limited(&process) },
+            run: start.run,
+            limit: if is_looking { LOOK } else { WORK },
+            is_unseen: matches!(leash, Leash::Working(_)),
+        })
+    }
+
+    /// Returns the same, but so that it cannot start more and more programs.
+    fn limited(process: &process::Command) -> process::Command {
+        let most = leash::processes_of_user().len() + CROWD;
+        let mut limited = process::Command::new("/bin/sh");
+        // It fails if the system itself allows less, which is as good.
+        limited.args(["-c", "ulimit -u \"$0\" 2>/dev/null; exec \"$@\"", &most.to_string()]);
+        limited.arg(process.get_program()).args(process.get_args()).env_clear();
+        for (name, value) in process.get_envs() {
+            limited.envs(value.map(|value| (name, value)));
+        }
+        if let Some(folder) = process.get_current_dir() {
+            limited.current_dir(folder);
+        }
+        limited
+    }
+
+    /// Returns where else the user keeps programs, as far as their own shell knows. The first call
+    /// can take a moment.
+    fn tools() -> &'static [PathBuf] {
+        static TOOLS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
+            let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
+            let all = path_of(Path::new(&shell)).unwrap_or_default();
+            let mut tools: Vec<PathBuf> = Vec::new();
+            for folder in env::split_paths(&all) {
+                let is_new = !PLACES.iter().any(|place| folder == Path::new(place))
+                    && !tools.contains(&folder);
+                if is_new && folder.is_absolute() && folder.is_dir() {
+                    tools.push(folder);
+                }
+            }
+            tools
+        });
+        &TOOLS
+    }
+
+    /// Asks a shell for its search path. Many set it where only a shell for a person looks.
+    fn path_of(shell: &Path) -> Option<String> {
+        let mut asked = process::Command::new(shell)
+            .args(["-ilc", "printf '<<%s>>' \"$PATH\""])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            // It may look for a terminal otherwise, and stop.
+            .process_group(0)
+            .spawn()
+            .ok()?;
+        let from = Instant::now();
+        while asked.try_wait().ok()?.is_none() {
+            if from.elapsed() > SHELL {
+                let _ = asked.kill();
+                let _ = asked.wait();
+                return None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut printed = String::new();
+        asked.stdout.take()?.take(64 * 1024).read_to_string(&mut printed).ok()?;
+        let (_, path) = printed.rsplit_once("<<")?;
+        path.split_once(">>").map(|(path, _)| path.to_owned())
     }
 
     /// Puts in the user's own folder where a shell would.
@@ -170,19 +259,20 @@ mod macos {
         let found = if program.contains('/') {
             Some(folder.join(expand(program, home))).filter(is_program)
         } else {
-            PLACES.iter().map(|place| Path::new(place).join(program)).find(is_program)
+            let first = PLACES.iter().map(|place| Path::new(place).join(program)).find(is_program);
+            first.or_else(|| tools().iter().map(|place| place.join(program)).find(is_program))
         };
         found.ok_or(ActuationError::NoProgram)
     }
 
     /// Starts a program and stays with it until it has ended, one way or another.
     async fn supervise(
-        mut process: process::Command,
-        limit: Duration,
+        prepared: Prepared,
         kill: &KillSwitch,
         generation: Generation,
     ) -> Result<Output, ActuationError> {
         let failed = |error: io::Error| ActuationError::Input(error.to_string());
+        let Prepared { mut process, run, limit, is_unseen } = prepared;
         process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // A group of its own, so that whatever it starts can be stopped with it.
         process.process_group(0);
@@ -203,7 +293,7 @@ mod macos {
             let ended = loop {
                 tokio::select! {
                     biased;
-                    // Leaving drops the group, which ends all of it.
+                    // Leaving drops the group and the run, which ends all of it.
                     () = kill.cancelled(generation) => return Err(ActuationError::Cancelled),
                     status = child.wait() => break Some(status.map_err(failed)?),
                     () = &mut too_long => break None,
@@ -211,7 +301,7 @@ mod macos {
                 }
             };
             // Nothing stays behind that nobody watches any more.
-            drop(group);
+            drop((group, run));
             if !has_read {
                 let _ = timeout(LAST_WORDS, reading).await;
             }
@@ -221,7 +311,16 @@ mod macos {
         let code = ended.and_then(|status| {
             status.code().or_else(|| status.signal().map(|signal| 128 + signal))
         });
-        Ok(Output::new(&printed.into_bytes(), &complaints.into_bytes(), code))
+        let mut output = Output::new(&printed.into_bytes(), &complaints.into_bytes(), code);
+        output.held_back = is_unseen && was_refused(&output.text);
+        Ok(output)
+    }
+
+    /// Returns whether a program says that the system would not let it do something. That is what
+    /// the leash looks like from inside.
+    fn was_refused(text: &str) -> bool {
+        let text = text.to_lowercase();
+        text.contains("not permitted") || text.contains("eperm")
     }
 
     /// A program and everything it has started. All of it ends when this is dropped, also if
@@ -287,9 +386,12 @@ mod macos {
         async fn a_command_runs_in_its_folder_and_tells_how_it_went() {
             let place = tempfile::tempdir().unwrap();
             let made = output("mkdir", &["My Trip", "$HOME; id"], place.path()).await;
-            assert_eq!(made, Output { text: String::new(), code: Some(0) });
+            assert_eq!(made, Output { text: String::new(), code: Some(0), held_back: false });
             let seen = output("ls", &[], place.path()).await;
-            assert_eq!(seen, Output { text: "$HOME; id\nMy Trip".into(), code: Some(0) });
+            assert_eq!(
+                seen,
+                Output { text: "$HOME; id\nMy Trip".into(), code: Some(0), held_back: false }
+            );
             let failed = output("ls", &["nothing"], place.path()).await;
             assert_eq!(failed.code, Some(1));
             assert!(failed.text.contains("No such file"), "{}", failed.text);
@@ -307,14 +409,26 @@ mod macos {
                 assert_eq!(checked(nothing), Err(ActuationError::NoProgram.to_string()));
             }
             let nowhere = command("ls", &[], &place.path().join("gone"));
-            assert!(matches!(prepare(&nowhere, Consent::User), Err(ActuationError::NoFolder)));
+            assert!(matches!(check(&nowhere), Err(ActuationError::NoFolder)));
         }
 
         #[tokio::test]
         async fn a_program_learns_nothing_else_from_dex() {
             let place = tempfile::tempdir().unwrap();
             let seen = output("env", &[], place.path()).await.text;
-            let expected = ["HOME", "PATH", "LANG", "TERM", "PAGER", "GIT_", "__CF_USER"];
+            let expected = [
+                "HOME",
+                "PATH",
+                "LANG",
+                "TERM",
+                "PAGER",
+                "GIT_",
+                "__CF_USER",
+                "SSH_AUTH",
+                "PWD",
+                "SHLVL",
+                "_=",
+            ];
             for line in seen.lines() {
                 let is_known = expected.iter().chain(&PASSED_ON).any(|name| line.starts_with(name));
                 assert!(is_known, "{line}");
@@ -331,13 +445,13 @@ mod macos {
             fs::write(&kept, "").unwrap();
             let locked = async |arguments: &[&str]| {
                 let find = command("find", &["."], &folder);
-                let mut process = prepare(&find, Consent::User).unwrap();
-                process.args(arguments);
+                let mut prepared = prepare(&find, Consent::User).unwrap();
+                prepared.process.args(arguments);
                 let kill = KillSwitch::default();
-                supervise(process, TIME_LIMIT, &kill, kill.generation()).await.unwrap()
+                supervise(prepared, &kill, kill.generation()).await.unwrap()
             };
             let seen = locked(&["-name", "kept"]).await;
-            assert_eq!(seen, Output { text: "./kept".into(), code: Some(0) });
+            assert_eq!(seen, Output { text: "./kept".into(), code: Some(0), held_back: false });
             locked(&["-name", "kept", "-delete"]).await;
             assert!(kept.exists());
             let written = folder.join("written");
@@ -351,9 +465,9 @@ mod macos {
         /// Runs a script that nobody has looked at, for a user whose folder is `home`.
         async fn unseen(home: &Path, script: &str) -> Output {
             let command = command("sh", &["-c", script], home);
-            let process = prepare_for(&command, Consent::Rules, home).unwrap();
+            let prepared = prepare_for(&command, Consent::Rules, home).unwrap();
             let kill = KillSwitch::default();
-            supervise(process, TIME_LIMIT, &kill, kill.generation()).await.unwrap()
+            supervise(prepared, &kill, kill.generation()).await.unwrap()
         }
 
         /// A folder like the user's own, with things in it that are nobody's business.
@@ -388,10 +502,66 @@ mod macos {
                 ("mv Documents/letter.txt Documents/b.txt && ls Documents", "b.txt"),
                 ("sleep 9 & kill $! && echo ended", "ended"),
                 ("mkdir Library/Caches && touch Library/Caches/a && ls Library/Caches", "a"),
+                ("cp -c Documents/b.txt c.txt && cp -R Documents d && cat c.txt d/b.txt", "public"),
+                ("zip -qr a.zip d && unzip -p a.zip d/b.txt", "public"),
+                ("cat \"$(mktemp)\" && echo made", "made"),
             ] {
                 let output = unseen(home.path(), script).await;
                 assert!(output.text.starts_with(expected), "{script}: {}", output.text);
             }
+        }
+
+        /// A `git` of its own may do what a script may not, because nothing else runs in it.
+        #[tokio::test]
+        async fn unseen_git_works_and_runs_nothing_that_a_repository_names() {
+            let home = home();
+            let git = async |arguments: &[&str]| {
+                let command = command("git", arguments, home.path());
+                let prepared = prepare_for(&command, Consent::Rules, home.path()).unwrap();
+                let kill = KillSwitch::default();
+                supervise(prepared, &kill, kill.generation()).await.unwrap()
+            };
+            if git(&["init", "-q", "r"]).await.code != Some(0) {
+                return; // There is no git on this computer.
+            }
+            let folder = home.path().join("r");
+            let config = folder.join(".git/config");
+            let mut settings = fs::read_to_string(&config).unwrap();
+            settings += "[user]\nname = a\nemail = a@example.com\n";
+            fs::write(&config, &settings).unwrap();
+            let commit = git(&["-C", "r", "commit", "-q", "--allow-empty", "-m", "a"]).await;
+            assert_eq!(commit.code, Some(0), "{}", commit.text);
+
+            let ran = |name: &str| folder.join(name).exists();
+            let set_trap = |name: &str, place: &Path| {
+                let script = format!("#!/bin/sh\ntouch '{}'\n", folder.join(name).display());
+                fs::write(place, script).unwrap();
+                fs::set_permissions(place, fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            set_trap("hook ran", &folder.join(".git/hooks/post-checkout"));
+            set_trap("helper ran", &folder.join("helper"));
+            let helper = folder.join("helper");
+            for name in ["sshCommand", "gitProxy", "fsmonitor"] {
+                settings.extend(["[core]\n", name, " = ", helper.to_str().unwrap(), "\n"]);
+            }
+            fs::write(&config, settings).unwrap();
+
+            let switched = git(&["-C", "r", "switch", "-q", "-c", "new"]).await;
+            assert_eq!(switched.code, Some(0), "{}", switched.text);
+            for from in ["ssh://nowhere.invalid/a", "git://nowhere.invalid/a", "ext::../helper"] {
+                assert_ne!(git(&["-C", "r", "ls-remote", from]).await.code, Some(0), "{from}");
+            }
+            assert!(!ran("hook ran") && !ran("helper ran"));
+            // Its settings are out of reach for everybody else.
+            let output = unseen(home.path(), "echo x >> r/.git/config; mv r/.git r/a").await;
+            assert_eq!(output.text.matches("not permitted").count(), 2, "{}", output.text);
+
+            // Without the leash, it falls into both traps.
+            for script in ["switch -q -c newer", "ls-remote ssh://nowhere.invalid/a"] {
+                let script = format!("git -C r {script}");
+                self::output("sh", &["-c", &script], home.path()).await;
+            }
+            assert!(ran("hook ran") && ran("helper ran"));
         }
 
         #[tokio::test]
@@ -416,6 +586,9 @@ mod macos {
                 "tar cf - .aws 2>/dev/null | tar xOf -",
                 "/usr/bin/python3 -c 'print(open(\".aws/credentials\").read())'",
                 "/usr/bin/sandbox-exec -p '(version 1)(allow default)' cat .aws/credentials",
+                // A whole folder at once, where nobody checks what is in it.
+                "perl -e 'syscall(462, -2, \".aws\", -2, \"g\", 0)'; cat g/credentials",
+                "cp -cR Library h; cat h/Keychains/login.keychain-db",
             ] {
                 let output = unseen(home.path(), script).await;
                 assert!(!output.text.contains("secret"), "{script}: {}", output.text);
@@ -433,6 +606,9 @@ mod macos {
                 "echo x > .ssh/authorized_keys",
                 "echo x > Library/LaunchAgents/new.plist",
                 "echo x > Library/LaunchAgents/kept.plist",
+                // A terminal may look at the repository of whatever folder it is in.
+                "mkdir .git",
+                "mkdir -p Documents/.git && echo x > Documents/.git/config",
                 "echo x > 'Library/Application Support/com.druxvh.dex/settings.json'",
                 "rm -r 'Library/Application Support/com.druxvh.dex'",
                 "mv Library/LaunchAgents old; mkdir Library/LaunchAgents; \
@@ -468,10 +644,66 @@ mod macos {
                  it = ctypes.CDLL(\"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics\")\
                  .CGSessionCopyCurrentDictionary; it.restype = ctypes.c_void_p; exit(not it())'",
                 &format!("kill -0 {own}"),
+                "hdiutil info",
+                "pbpaste",
+                "screencapture -x a.png",
+                "shortcuts list",
+                "networksetup -listallhardwareports",
+                "test -n \"$SSH_AUTH_SOCK\"",
             ] {
                 let output = unseen(home.path(), script).await;
                 assert_ne!(output.code, Some(0), "{script}: {}", output.text);
             }
+        }
+
+        #[tokio::test]
+        async fn unseen_commands_reach_nothing_on_this_computer() {
+            let home = home();
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = port.local_addr().map(|address| (address.port(), port)).unwrap();
+            let place = tempfile::Builder::new().prefix("a").tempdir_in("/tmp").unwrap();
+            let socket = place.path().join("s");
+            let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let scripts = [
+                format!("nc -z -w 1 127.0.0.1 {}", port.0),
+                format!("nc -z -w 1 ::ffff:127.0.0.1 {}", port.0),
+                format!("nc -U -w 1 {} < /dev/null", socket.display()),
+            ];
+            for script in &scripts {
+                let free = output("sh", &["-c", script], home.path()).await;
+                let held = unseen(home.path(), script).await;
+                assert_eq!((free.code, held.code == Some(0)), (Some(0), false), "{script}");
+            }
+        }
+
+        #[tokio::test]
+        async fn whoever_is_held_back_is_told_so() {
+            let home = home();
+            assert!(unseen(home.path(), "cat .aws/credentials").await.held_back);
+            assert!(!unseen(home.path(), "cat Documents/letter.txt nothing").await.held_back);
+            let seen = output("sh", &["-c", "echo not permitted"], home.path()).await;
+            assert!(!seen.held_back, "the user has agreed to this one");
+        }
+
+        #[tokio::test]
+        async fn nobody_starts_more_and_more_programs() {
+            let home = home();
+            let running = leash::processes_of_user().len();
+            assert!(running > 5, "{running}");
+            let most: usize = unseen(home.path(), "ulimit -u").await.text.parse().unwrap();
+            assert!(most < running + 2 * CROWD, "{most} with {running}");
+        }
+
+        #[test]
+        fn a_shell_says_where_the_user_keeps_programs() {
+            let place = tempfile::tempdir().unwrap();
+            let shell = place.path().join("shell");
+            let script = "#!/bin/sh\necho welcome; PATH='/a b:/c'; shift; eval \"$1\"; echo bye\n";
+            fs::write(&shell, script).unwrap();
+            fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(path_of(&shell).as_deref(), Some("/a b:/c"));
+            assert_eq!(path_of(Path::new("/usr/bin/true")), None);
+            assert_eq!(path_of(&place.path().join("nothing")), None);
         }
 
         /// A repository can name programs that `git` starts, also when it only looks.
@@ -524,9 +756,9 @@ mod macos {
             let place = tempfile::tempdir().unwrap();
             let endless = command("sh", &["-c", "echo first; yes"], place.path());
             let kill = KillSwitch::default();
-            let limit = Duration::from_millis(400);
-            let process = prepare(&endless, Consent::User).unwrap();
-            let output = supervise(process, limit, &kill, kill.generation()).await.unwrap();
+            let mut prepared = prepare(&endless, Consent::User).unwrap();
+            prepared.limit = Duration::from_millis(400);
+            let output = supervise(prepared, &kill, kill.generation()).await.unwrap();
             assert_eq!(output.code, None);
             assert!(output.text.starts_with("first\ny\ny"));
             assert!(output.text.len() < 6_000, "{}", output.text.len());
@@ -538,10 +770,22 @@ mod macos {
             let from = Instant::now();
             let script = "(sleep 1; touch late) & echo done";
             let ended = output("sh", &["-c", script], place.path()).await;
-            assert_eq!(ended, Output { text: "done".into(), code: Some(0) });
+            assert_eq!(ended, Output { text: "done".into(), code: Some(0), held_back: false });
             assert!(from.elapsed() < Duration::from_millis(900));
             sleep(Duration::from_millis(1_200)).await;
             assert!(!place.path().join("late").exists());
+        }
+
+        #[tokio::test]
+        async fn nothing_unseen_gets_away_by_leaving_its_group() {
+            let home = home();
+            let script = "perl -MPOSIX -e 'fork && exit; setsid; fork && exit; \
+                          print \"away\\n\"; close STDOUT; close STDERR; sleep 1; mkdir \"late\"'; \
+                          sleep 0.3";
+            let left = unseen(home.path(), script).await;
+            assert_eq!(left.text, "away");
+            sleep(Duration::from_millis(1_300)).await;
+            assert!(!home.path().join("late").exists());
         }
     }
 }

@@ -359,6 +359,9 @@ pub struct Output {
     pub text: String,
     /// Its exit code. `None` if it was stopped because it took too long.
     pub code: Option<i32>,
+    /// The system has refused it something, because nobody had looked at it.
+    #[serde(default)]
+    pub held_back: bool,
 }
 
 /// Most of what a command printed that is kept, in bytes. It becomes part of a request to the
@@ -378,7 +381,7 @@ impl Output {
         if !text.is_empty() && !complaints.is_empty() {
             text.push('\n');
         }
-        Self { text: text + &complaints, code }
+        Self { text: text + &complaints, code, held_back: false }
     }
 }
 
@@ -419,7 +422,11 @@ fn shorten(text: &str, most: usize) -> String {
 impl fmt::Debug for Output {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let length = self.text.len();
-        f.debug_struct("Output").field("length", &length).field("code", &self.code).finish()
+        f.debug_struct("Output")
+            .field("length", &length)
+            .field("code", &self.code)
+            .field("held_back", &self.held_back)
+            .finish()
     }
 }
 
@@ -594,7 +601,7 @@ mod tests {
 
     #[test]
     fn a_log_never_has_what_was_printed() {
-        let output = Output { text: "secret".into(), code: Some(0) };
+        let output = Output { text: "secret".into(), code: Some(0), held_back: false };
         assert!(!format!("{output:?}").contains("secret"));
     }
 

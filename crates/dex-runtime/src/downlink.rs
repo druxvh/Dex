@@ -79,7 +79,7 @@ impl Downlink {
                             }
                         }
                         Some(AgentMessage::Caption(caption)) => {
-                            self.shared.note_question(&caption);
+                            self.shared.note(&caption);
                             if caption.speaker == Who::Agent && !hushed {
                                 self.narrate(&caption, &mut sentences);
                             }

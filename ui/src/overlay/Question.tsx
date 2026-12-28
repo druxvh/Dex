@@ -18,6 +18,8 @@ const WHY: Record<Reason, string> = {
   runs_command: "This command can change something",
   after_output: "Dex has read what a command printed, which may have misled it",
   ruinous_command: "This command can ruin the computer",
+  unsaid_command: "This would run in a terminal",
+  system_question: "macOS asks you this",
 };
 
 /** Asks the user to approve one action, showing exactly what would happen. */

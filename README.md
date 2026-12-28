@@ -126,8 +126,9 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
   **Ask always** asks before every action. **Full control** does everything you say and never asks.
-  A few things it refuses instead: typing passwords, changing its own settings, and erasing a disk or
-  all of a folder like Documents.
+  A few things it refuses instead: typing passwords, answering what macOS asks you, changing its own
+  settings, and erasing a disk or all of a folder like Documents. Commands that nobody has looked at
+  can't get at keys or at your applications, and into a terminal it only types what you said.
 - In **Guarded** it also asks before it opens a website, and shows you the whole address: the site
   learns everything in it.
 - You see what it does: the pointer glides with a ring around it, as fast as you like, and the notch

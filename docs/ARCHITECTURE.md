@@ -332,18 +332,27 @@ on in **Settings → General**; until then the model does not know of it, and th
   on it. `/usr/bin/sandbox-exec` locks these in as well: they cannot write, connect or start another
   program, for example one that a repository names in its configuration.
 - **Anything else asks**, and the question shows the whole command, quoted as in a terminal.
-- **With full control nobody is asked**, and nobody has seen the command either. So the sandbox keeps
-  it, and everything it starts, away from what would get it past the gate (`leash.rs`): passwords, keys,
-  what is in browsers and mail, Dex's own settings, what starts by itself, programs that give more
-  rights, other applications, and the window server, through which it could click and type. Everything
-  else works. `git push` and the like may use the user's keys, but not show them, and `open` opens
-  documents and folders. What the user has approved in another mode runs without any of this.
+- **With full control nobody is asked**, and nobody has seen the command either. So the sandbox of
+  macOS holds it back, with everything it starts (`dex-actuation/src/leash.sb`). It can work on the
+  user's files and reach servers on the network. It cannot read keys or what belongs to applications,
+  write what starts by itself or what others run, talk to anything else on this computer, or get at the
+  screen, the mouse, the clipboard and the microphone. These are lists of what is allowed, so what nobody
+  thought of is refused. What the user has approved in another mode runs without any of this.
+- **Keys are for `git` and `gh`**, and only with words that Dex knows (`leash.rs`). Each option has to be
+  on a list, and hooks and helpers of the repository are off meanwhile. Otherwise a repository could
+  name a program that runs next to the keys.
+- **A few commands run outside of the sandbox**, because macOS or Homebrew does the work: installing by
+  name with `brew`, opening documents and folders, settings of the Dock and the Finder, the Wi-Fi switch.
+  Each word of them has to be known as well.
 - **What nobody could undo is refused** where nobody is asked: `sudo`, erasing a disk, and erasing all of
-  the user's folder, `Documents`, `Library` or `Pictures` (`dex_core::taboo`). It reads the words of a
-  command, also behind `sh -c`. That catches mistakes, not somebody who hides one in a script.
+  the user's folder, the `Desktop`, `Documents`, `Library`, `Movies`, `Music` or `Pictures`
+  (`dex_core::taboo`). It reads the words of a command, also behind `sh -c`. That catches mistakes, not
+  somebody who hides one in a script.
 - **In the background** (`dex-actuation/src/commands.rs`), without a terminal, input, or anything from
-  Dex's own environment. It gets 30 seconds. Then, or as soon as the kill switch fires, the program and
-  everything it started is ended. Nothing it started outlives it.
+  Dex's own environment. It gets 30 seconds if it only looks, and five minutes otherwise. Then, or as
+  soon as the kill switch fires, the program and everything it started is ended, also what has moved
+  to a group of its own: the sandbox knows which processes belong to it. Programs are looked for where the
+  system has them, and then where the user's own shell does.
 - **Its output is untrusted.** The names of files can say anything. The model gets at most 5.5 kB of it,
   every line marked, and from then on until the end of the request the gate asks before _every_ action,
   another look included. With full control it does not. The output goes to the model and nowhere else: not to a window, the log or
@@ -413,6 +422,8 @@ it and the mode the user chose:
 | Commands that only look, if commands are on                   | no    | yes               | asks       | yes          |
 | Any other command, if commands are on                         | no    | asks              | asks       | yes          |
 | Commands that ruin the computer, if commands are on           | no    | asks              | asks       | never        |
+| A command for a terminal that the user has not said           | no    | asks              | asks       | never        |
+| What macOS itself asks, such as for a permission              | no    | asks              | asks       | never        |
 | Anything after the model has read what a command printed      | no    | asks              | asks       | yes          |
 | Dex's own windows                                             | no    | asks              | asks       | never        |
 | Double-clicks, except to select a word                        | no    | asks              | asks       | yes          |
@@ -422,9 +433,16 @@ it and the mode the user chose:
 
 **Full control** never asks. `evaluate` answers with yes or no there, and a test tries to make it do
 anything else. The model is told as well, so it does not ask on its own. What must not happen is refused:
-typing passwords, touching Dex's own windows, and ruining the computer. That leaves no protection
-against text on the screen that talks the model into something else, such as deleting a file or sending a
-message. The kill switch and the history are what remains, and the settings say so.
+typing passwords, touching Dex's own windows, answering what macOS asks the user, and ruining the
+computer. That leaves no protection against text on the screen that talks the model into something else,
+such as deleting a file or sending a message. The kill switch and the history are what remains, and the
+settings say so.
+
+**A terminal has no leash**, so with full control Dex types only three things into one: what the user has
+said, word for word, what everybody types in a project all day, such as `npm run dev`, and what only
+looks (`dex_core::terminal`). A page that talks the model into anything else gets no further than a
+command that macOS holds back. The gate gets the user's words from the speech recognition or the box, never
+from the model.
 
 Where an application does not say what has the focus, macOS still tells whether some password
 field is reading the keyboard. If so, Dex does not type.
@@ -458,12 +476,14 @@ Known limits:
 - Where an application reports nothing, there is nothing to compare. Dex says that it can't tell
   what an action would change, and asks each time.
 - In **Full control**, clicking Paste in a menu is not recognised as entering a password.
-- A terminal is a text field, so a program in it that reads single keys gets them unasked. In **Full
-  control** so do whole commands, whatever the switch for commands says.
+- A terminal is a text field, so in **Guarded** a program in it that reads single keys gets them unasked.
+- Terminals are known by their names, and those inside of an editor only if the editor says so.
 - A command that the user allows has all of the user's rights, and those that macOS gave Dex.
-- With full control a command can still delete files, use the network, and read what is in documents and
-  in the `.env` file of a project. The sandbox is only around commands: what Dex types into a terminal is
-  not in it.
+- With full control a command can still delete files, send them away, and read what is in documents and
+  in the `.env` file of a project. What it writes into a project runs with all rights once somebody starts
+  that project. Only a backup helps against the first, and only a look at the project against the last.
+- Apple does not support rules of one's own for its sandbox. They are tested on each build, and a
+  command does not run if macOS does not take them.
 - What the model says at the end of a request is part of the next one, and may repeat what a command
   printed.
 
