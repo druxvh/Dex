@@ -335,7 +335,12 @@ impl<H: Hands> Gate<H> {
             // The user has seen what this one is.
             Effect::Toggles if consent == Consent::User => None,
             // Whoever names the key wants just that.
-            Effect::Toggles if self.shared.names(media::KEYS) => None,
+            Effect::Toggles
+                if matches!(act.action, Action::Hotkey { .. })
+                    && self.shared.wants_pressed(media::KEYS) =>
+            {
+                None
+            }
             Effect::Toggles if playing == Some(true) && is_since(media::JUST_BEGUN) => {
                 // In another application it does something else. So it does with music in the
                 // background, most likely.
@@ -954,11 +959,13 @@ mod tests {
         let mut rig = Rig::with_hands(&["Video"], FREE, hands);
         rig.act(1, Action::PlayVideo { search: "halo".into() }).await;
         assert_eq!(rig.result().await, ActionStatus::Done);
-        say(&rig, "play some music");
-        rig.act(2, SPACE).await;
-        assert!(matches!(rig.result().await, ActionStatus::Failed { .. }));
+        for (id, words) in [(2, "play some K-pop"), (3, "play Space Oddity"), (4, "press play")] {
+            say(&rig, words);
+            rig.act(id, SPACE).await;
+            assert!(matches!(rig.result().await, ActionStatus::Failed { .. }), "{words}");
+        }
         say(&rig, "Dex, press the space bar.");
-        rig.act(3, SPACE).await;
+        rig.act(5, SPACE).await;
         assert_eq!(rig.result().await, ActionStatus::Done);
     }
 

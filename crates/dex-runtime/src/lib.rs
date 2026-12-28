@@ -248,12 +248,17 @@ impl Shared {
         said.iter().map(String::as_str).collect::<Vec<_>>().join("\n")
     }
 
-    /// Returns whether the last thing that the user said has one of these words in it.
-    fn names(&self, words: &[&str]) -> bool {
+    /// Returns whether the user has just asked for one of these keys to be pressed. "Play some K-pop"
+    /// has a "k" in it as well.
+    fn wants_pressed(&self, keys: &[&str]) -> bool {
         let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
-        said.back().is_some_and(|said| {
-            let mut said = said.split(|c: char| !c.is_alphanumeric());
-            said.any(|word| words.iter().any(|wanted| word.eq_ignore_ascii_case(wanted)))
+        let said = said.back().map(|said| said.to_lowercase()).unwrap_or_default();
+        let words: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).collect();
+        words.iter().enumerate().any(|(at, word)| {
+            let rest = &words[at + 1..];
+            let rest = rest.strip_prefix(&["the"]).unwrap_or(rest);
+            ["press", "hit", "push", "tap"].contains(word)
+                && rest.first().is_some_and(|key| keys.contains(key))
         })
     }
 

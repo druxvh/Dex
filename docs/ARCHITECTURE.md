@@ -219,8 +219,8 @@ Esc Esc or a new session ends it at once.
   shows arrows that move as fast as the page, and says at first what can be said.
 - **The user goes first.** Whoever scrolls themselves is left alone for a moment. A click or a key ends it, and
   so does anything else that Dex does in a window. Opening the box does not. In a feed, a video plays once
-  more if somebody has touched something in the last ten seconds, or writes a comment. What they do in
-  another window has nothing to do with it.
+  more if somebody has touched something in the last ten seconds, has just come back to it, or writes a
+  comment. What they do in another window has nothing to do with it.
 - **It knows the end**, by the scroll bar, or because nothing moves any more that Dex has found all over the page.
   An advertisement there may go on. If a page has nothing to go by, tiny pictures of it tell. After an hour
   without a word it stops as well. The display stays on as long as it goes on.

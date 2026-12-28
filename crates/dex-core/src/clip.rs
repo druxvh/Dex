@@ -118,6 +118,13 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Begins to watch the same video again, after nobody has seen it for a while. One that stands
+    /// still by now was paused, and is no photo.
+    #[must_use]
+    pub fn again(&self) -> Self {
+        Self { has_moved: self.has_moved, ..Self::default() }
+    }
+
     /// Takes in the next picture, also if nothing has changed. `at` only ever grows.
     pub fn look(&mut self, at: f32, picture: Picture) -> Option<End> {
         let (since, still) = *self.resting.get_or_insert((at, picture));

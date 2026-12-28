@@ -31,9 +31,11 @@ const REST: Duration = Duration::from_millis(1_400);
 const NOTICEABLE: f32 = 45.0;
 /// How long a page may stand still at its end, because more of it may load.
 const END: Duration = Duration::from_secs(6);
-/// Parts of a picture that have to change if everything else says that the page stands still. What is
-/// in front of a page that moves leaves room for that, and an advertisement in one that does not is
-/// smaller.
+/// The part of a page that pictures are taken of, in percent: its left, top, right and bottom edge. It
+/// is where `followed` looks as well. A column at the side can stay where it is while the text glides.
+const MIDDLE: [i32; 4] = [35, 30, 65, 75];
+/// Parts of a picture that have to change if everything else says that the page stands still. An
+/// advertisement in a page that does is smaller.
 const MOST: usize = GRID * GRID / 2;
 /// How long to believe that. It could be a large video at the end of a page.
 const DOUBT: Duration = Duration::from_mins(2);
@@ -106,6 +108,14 @@ struct Running {
     motion: Option<Motion>,
     /// What somebody has interrupted by speaking, and when.
     interrupted: Option<(Instant, Motion)>,
+}
+
+/// Returns a part of an area, whose edges are in percent of it.
+fn part([left, top, right, bottom]: [i32; 4], [x1, y1, x2, y2]: [i32; 4]) -> [i32; 4] {
+    let (width, height) = (right - left, bottom - top);
+    let across = |percent| left + width * percent / 100;
+    let down = |percent| top + height * percent / 100;
+    [across(x1), down(y1), across(x2), down(y2)]
 }
 
 /// Why it is over.
@@ -299,8 +309,9 @@ fn begin_page(
 struct Page {
     desktop: Desktop,
     display: Display,
-    /// The part of the display that it takes up, and the same in points on the desktop.
-    area: Rect,
+    /// The part of the display that pictures are taken of.
+    middle: Rect,
+    /// What the page takes up, in points on the desktop.
     edges: [i32; 4],
     controls: Controls,
     touches: Touches,
@@ -356,7 +367,7 @@ impl Page {
         Self {
             desktop,
             display,
-            area: display.area(place.area),
+            middle: display.area(part(place.area, MIDDLE)),
             edges: place.area,
             controls,
             touches: Touches::now(),
@@ -462,7 +473,7 @@ impl Page {
             return (self.failures >= MAX_FAILURES).then_some(Why::Gone);
         };
         self.failures = 0;
-        let glance = || (self.desktop.scroller.lookout.glance)(self.display.id, self.area);
+        let glance = || (self.desktop.scroller.lookout.glance)(self.display.id, self.middle);
         if self.trail.follow(way, Instant::now(), glance) {
             (self.moved, self.has_moved) = (Instant::now(), true);
             return None;
@@ -600,7 +611,7 @@ impl Video {
 
     /// Nobody has seen it until `at`, so everything before that says nothing.
     fn skip(&mut self, at: f32) {
-        (self.progress, self.clip, self.looked) = (Progress::default(), Clip::default(), at);
+        (self.progress, self.clip, self.looked) = (Progress::default(), self.clip.again(), at);
     }
 
     /// Returns whether the user does something with it right now.
@@ -649,15 +660,8 @@ impl Show {
         display: Display,
         generation: Generation,
     ) -> Self {
-        let [left, top, right, bottom] = place.area;
-        let (width, height) = (right - left, bottom - top);
         // All of these sites have it in the middle, higher than wide.
-        let spot = [
-            left + width * 2 / 5,
-            top + height * 12 / 100,
-            left + width * 3 / 5,
-            top + height * 70 / 100,
-        ];
+        let spot = part(place.area, [40, 12, 60, 70]);
         Self {
             desktop,
             feed,
@@ -758,6 +762,10 @@ impl Show {
             let Ok((Some(sight), is_in_front)) = asked.await else { return Now::Gone };
             if sight.address.as_deref().and_then(Feed::at) != Some(self.feed) {
                 return Now::Gone;
+            }
+            if is_in_front && !self.is_in_front {
+                // Somebody has just come back to it.
+                self.video.touched = Some(Instant::now());
             }
             self.is_in_front = is_in_front;
             if sight.address != self.video.address {
@@ -965,6 +973,19 @@ mod tests {
         video.skip(600.0);
         assert!(!watch(&mut video, 600.0, 615.0, true));
         assert!(watch(&mut video, 615.0, 640.0, true));
+        // They have paused it before that, so it is no photo.
+        let mut video = Video::new(None);
+        assert!(!watch(&mut video, 0.0, 8.0, true) && !watch(&mut video, 8.0, 12.0, false));
+        video.skip(42.0);
+        assert!(!watch(&mut video, 42.0, 200.0, false));
+        assert!(watch(&mut Video::new(None), 0.0, 12.0, false), "and this one is");
+    }
+
+    #[test]
+    fn pictures_show_the_middle_of_a_page() {
+        assert_eq!(part([0, 0, 1000, 800], MIDDLE), [350, 240, 650, 600]);
+        assert_eq!(part([100, 50, 300, 250], [40, 12, 60, 70]), [180, 74, 220, 190]);
+        assert_eq!(part([-1440, 0, 0, 900], [0, 0, 100, 100]), [-1440, 0, 0, 900]);
     }
 
     #[tokio::test(start_paused = true)]
