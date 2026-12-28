@@ -6,6 +6,9 @@ const DIE = /^roll(?: a| the| (\d{1,2}))? (?:dice|die)$/i;
 const BETWEEN =
   /^(?:(?:pick |choose )?(?:a )?(?:random )?number|(?:a )?random)(?: (?:between|from))? (\d{1,9}) ?(?:-|–|to|and) ?(\d{1,9})$/i;
 const ONE_OF = /^(?:pick|choose)(?: one)?(?: of| from| between) (.+)$/i;
+/** Choices that are somewhere on the screen, and something to do with the one that is picked. */
+const ELSEWHERE =
+  /\b(?:this|that|these|those|them|it|my|here|there|above|below|first|last|top|results?|options?|menu|list|page|screen|then)\b/i;
 const PASSWORD =
   /^(?:a )?(?:new |random |strong |secure |good )*password(?:(?: with| of)? (\d{1,3})(?: characters| letters| signs)?)?$/i;
 const UUID = /^(?:an? )?(?:new |random )?(?:uuid|guid)$/i;
@@ -72,10 +75,9 @@ export function chance(text: string): Answer | null {
     const number = String(low + random(high - low + 1));
     return card(`From ${low} to ${high}`, number, undefined, `${number}.`);
   }
-  const choices = ONE_OF.exec(said)?.[1]
-    ?.split(/\s*(?:,|\bor\b|\band\b)\s*/i)
-    .filter(Boolean);
-  if (choices && choices.length > 1) {
+  const among = ONE_OF.exec(said)?.[1] ?? "";
+  const choices = among.split(/\s*(?:,|\bor\b|\band\b)\s*/i).filter(Boolean);
+  if (choices.length > 1 && !ELSEWHERE.test(among)) {
     const choice = pick(choices);
     return card(`One of ${choices.length}`, choice, undefined, `I pick ${choice}.`);
   }

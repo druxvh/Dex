@@ -448,9 +448,22 @@ it("leaves requests to Dex", () => {
     "summarise this page",
     "scroll",
     "faster",
+    "what is 9/11?",
+    "what's 24/7",
+    "pick one of these songs and play it",
+    "choose from the menu and click save",
+    "can you pick one of these two shirts and add it to the cart",
+    "choose one of the top results or the last one",
   ]) {
     expect(ask(text), text).toBeNull();
   }
+});
+
+it("still works out what only looks like that", () => {
+  expect(ask("9/11")?.value).toBe("0.8181818182");
+  expect(ask("what is 9 / 12?")?.value).toBe("0.75");
+  expect(["pizza", "pasta"]).toContain(ask("choose between pizza and pasta")?.value);
+  expect(["a", "b", "the c"]).toContain(ask("pick one of a, b or the c")?.value);
 });
 
 it("is quick, whatever is typed", () => {

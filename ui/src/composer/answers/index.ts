@@ -19,6 +19,9 @@ const QUESTION =
   /^(?:what(?:'|’)?s |what is |what are |how much is |how much are |how much does )/i;
 const AFTER = /(?: please| for me| right now|(?<! from) now)$/i;
 
+/** Two numbers that are written as one. */
+const NAMED = /^\d+[-/]\d+$/;
+
 /** The most particular ones come first. Sums are the last, as almost anything can be one. */
 const READERS = [chance, code, colour, time, date, unit, money];
 /** Nobody types more into a small box, and it is read again with every letter. */
@@ -64,5 +67,7 @@ function work(text: string, moment: Moment): Answer | null {
       if (found) return found;
     }
   }
+  // "What is 9/11?" and "what's 24/7" are no sums. Whoever types nothing else wants one.
+  if (bare(said) !== said && NAMED.test(bare(said))) return null;
   return sum(bare(exact), moment) ?? sum(bare(said), moment);
 }

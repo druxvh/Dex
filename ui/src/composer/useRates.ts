@@ -6,6 +6,8 @@ import type { Host } from "./useBox";
 const FRESH_MS = 6 * 3_600_000;
 /** How long to wait before the next try after a failure. */
 const PAUSE_MS = 60_000;
+/** Older ones than this only come from somebody who could not get any others. No weekend is longer. */
+const OLD_MS = 5 * 24 * 3_600_000;
 
 /** What money is worth. Nobody is asked for it before somebody wants to know. */
 export function useRates(host: Host) {
@@ -21,7 +23,9 @@ export function useRates(host: Host) {
       .rates()
       .then(readRates, () => null)
       .then((fresh) => {
-        until.current = Date.now() + (fresh ? FRESH_MS : PAUSE_MS);
+        const days = [...(fresh?.values() ?? [])].map(({ day }) => Date.parse(day));
+        const isNew = Date.now() - Math.max(...days) < OLD_MS;
+        until.current = Date.now() + (isNew ? FRESH_MS : PAUSE_MS);
         loading.current = undefined;
         if (!fresh) return;
         latest.current = fresh;
