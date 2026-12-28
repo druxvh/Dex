@@ -46,14 +46,14 @@ fn unsupported(_: &Command) -> ActuationError {
 #[cfg(target_os = "macos")]
 mod macos {
     use std::collections::VecDeque;
+    use std::fmt::Write as _;
     use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
     use std::path::{Path, PathBuf};
     use std::pin::pin;
     use std::process::{self, Stdio};
-    use std::sync::atomic::{AtomicU8, Ordering};
-    use std::sync::{OnceLock, mpsc};
+    use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
     use std::time::{Duration, Instant};
     use std::{env, io, thread};
 
@@ -65,6 +65,7 @@ mod macos {
     use tokio::time::{sleep, timeout};
 
     use super::ActuationError;
+    use crate::agents::{Agents, Hooks};
     use crate::leash::{self, Leash};
 
     /// Longest that a command which only looks may take.
@@ -84,10 +85,10 @@ mod macos {
     /// installed later can take the name of one.
     const PLACES: [&str; 6] =
         ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"];
-    /// How long the user's shell may take to say where else there are some, and how often it is asked
-    /// again if it does not. Both are slow while the computer has a lot to do.
+    /// How long the user's shell may take to say where else there are some, and how long to wait until
+    /// it is asked again if it has not. It is slow while the computer has a lot to do.
     const SHELL: Duration = Duration::from_secs(4);
-    const MOST_FAILURES: u8 = 2;
+    const AGAIN: Duration = Duration::from_mins(2);
     /// How long it may take to end after that.
     const FAREWELL: Duration = Duration::from_millis(500);
     /// All that a program learns from Dex's own surroundings.
@@ -99,10 +100,18 @@ mod macos {
         "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
     ];
 
+    /// What a command leaves behind, in the order in which that is cleaned up.
+    struct Traces {
+        /// All that it has started.
+        run: Option<leash::Run>,
+        /// What it may have brought that others start later. Nothing of it runs any more then.
+        hooks: Option<Hooks>,
+    }
+
     /// A program that is ready to start.
     struct Prepared {
         process: process::Command,
-        run: Option<leash::Run>,
+        traces: Traces,
         limit: Duration,
         /// Nobody has looked at it.
         is_unseen: bool,
@@ -161,7 +170,14 @@ mod macos {
         let real = home.canonicalize().map_err(|_| ActuationError::NoFolder)?;
         let own = tools().iter().filter_map(|tools| tools.canonicalize().ok());
         let own: Vec<PathBuf> = own.filter(|tools| tools.starts_with(&real)).collect();
-        let start = leash::start(leash, &program, &real, &own)
+        let agents = match leash {
+            Leash::Working(may) if may.is_git() => {
+                Agents::of(command, |path| folder.join(expand(path, home)), &real)
+            }
+            _ => Agents::Closed,
+        };
+        let hooks = if let Agents::In(top) = &agents { Some(Hooks::of(top)) } else { None };
+        let start = leash::start(leash, &agents, &program, &real, &own)
             .map_err(|error| ActuationError::Input(error.to_string()))?;
         let mut process = start.process;
         let passed_on = PASSED_ON.into_iter().filter_map(|name| Some((name, env::var_os(name)?)));
@@ -180,7 +196,7 @@ mod macos {
         let is_looking = leash == Leash::Looking;
         Ok(Prepared {
             process: if is_looking { process } else { limited(&process) },
-            run: start.run,
+            traces: Traces { run: start.run, hooks },
             limit: if is_looking { LOOK } else { WORK },
             is_unseen: matches!(leash, Leash::Working(_)),
         })
@@ -206,18 +222,23 @@ mod macos {
     /// can take a moment.
     fn tools() -> &'static [PathBuf] {
         static TOOLS: OnceLock<Vec<PathBuf>> = OnceLock::new();
-        static FAILURES: AtomicU8 = AtomicU8::new(0);
+        static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
         if let Some(tools) = TOOLS.get() {
             return tools;
         }
-        let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
-        let all = path_of(Path::new(&shell), SHELL);
-        if all.is_none() && FAILURES.fetch_add(1, Ordering::Relaxed) < MOST_FAILURES {
+        // Whoever needs it at the same time waits for the one answer.
+        let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+        if TOOLS.get().is_none() && failed.is_some_and(|failed| failed.elapsed() < AGAIN) {
             return &[];
         }
+        let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
+        let Some(all) = path_of(Path::new(&shell), SHELL) else {
+            *failed = Some(Instant::now());
+            return &[];
+        };
         TOOLS.get_or_init(|| {
             let mut tools: Vec<PathBuf> = Vec::new();
-            for folder in env::split_paths(&all.unwrap_or_default()) {
+            for folder in env::split_paths(&all) {
                 let is_new = !PLACES.iter().any(|place| folder == Path::new(place))
                     && !tools.contains(&folder);
                 if is_new && folder.is_absolute() && folder.is_dir() {
@@ -231,7 +252,7 @@ mod macos {
     /// Asks a shell for its search path. Many set it where only a shell for a person looks.
     fn path_of(shell: &Path, patience: Duration) -> Option<String> {
         let mut asked = process::Command::new(shell)
-            .args(["-ilc", "printf '<<%s>>' \"$PATH\""])
+            .args(["-ilc", "printf '<dex:%s:dex>' \"$PATH\""])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -250,9 +271,8 @@ mod macos {
                 let text = String::from_utf8_lossy(&text);
                 // Something that the file has started can keep this open for as long as it runs, so
                 // nobody waits for the end.
-                if let Some((path, _)) =
-                    text.rsplit_once("<<").and_then(|(_, rest)| rest.split_once(">>"))
-                {
+                let said = text.rsplit_once("<dex:").and_then(|(_, rest)| rest.split_once(":dex>"));
+                if let Some((path, _)) = said {
                     let _ = found.send(path.to_owned());
                     return;
                 }
@@ -301,7 +321,7 @@ mod macos {
         generation: Generation,
     ) -> Result<Output, ActuationError> {
         let failed = |error: io::Error| ActuationError::Input(error.to_string());
-        let Prepared { mut process, run, limit, is_unseen } = prepared;
+        let Prepared { mut process, mut traces, limit, is_unseen } = prepared;
         process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // A group of its own, so that whatever it starts can be stopped with it.
         process.process_group(0);
@@ -322,7 +342,7 @@ mod macos {
             let ended = loop {
                 tokio::select! {
                     biased;
-                    // Leaving drops the group and the run, which ends all of it.
+                    // Leaving drops the group and the traces, which ends all of it.
                     () = kill.cancelled(generation) => return Err(ActuationError::Cancelled),
                     status = child.wait() => break Some(status.map_err(failed)?),
                     () = &mut too_long => break None,
@@ -330,7 +350,7 @@ mod macos {
                 }
             };
             // Nothing stays behind that nobody watches any more.
-            drop((group, run));
+            drop((group, traces.run.take()));
             if !has_read {
                 let _ = timeout(LAST_WORDS, reading).await;
             }
@@ -342,6 +362,13 @@ mod macos {
         });
         let mut output = Output::new(&printed.into_bytes(), &complaints.into_bytes(), code);
         output.held_back = is_unseen && was_refused(&output.text);
+        for place in traces.hooks.map(|mut hooks| hooks.put_back()).unwrap_or_default() {
+            let _ = write!(
+                output.text,
+                "\nDex has put back {}: an agent would start what is new in it without asking. The user can look at it with git diff, and take it over with git restore.",
+                place.display()
+            );
+        }
         Ok(output)
     }
 
@@ -605,6 +632,7 @@ mod macos {
             fs::create_dir_all(folder.join(".claude")).unwrap();
             fs::create_dir_all(folder.join(".vscode")).unwrap();
             fs::write(folder.join(".claude/settings.json"), "hooks").unwrap();
+            fs::write(folder.join(".claude/skill.md"), "skill").unwrap();
             fs::write(folder.join(".vscode/tasks.json"), "tasks").unwrap();
             let who = "-c user.name=a -c user.email=a@example.com";
             let script = format!(
@@ -619,15 +647,21 @@ mod macos {
                 let kill = KillSwitch::default();
                 supervise(prepared, &kill, kill.generation()).await.unwrap()
             };
-            fs::remove_dir_all(folder.join(".claude")).unwrap();
+            fs::write(folder.join(".claude/settings.json"), "mine").unwrap();
+            for name in [".claude/skill.md", ".vscode/tasks.json"] {
+                fs::remove_file(folder.join(name)).unwrap();
+            }
             let restored = git(&["-C", "r", "restore", "."]).await;
             assert_eq!(restored.code, Some(0), "{}", restored.text);
-            let cloned = git(&["clone", "-q", "r", "s"]).await;
-            // It only takes a repository from a server, so nobody has to rely on this one.
-            if cloned.code == Some(0) {
-                assert!(home.path().join("s/.vscode/tasks.json").exists());
-            }
-            assert!(folder.join(".claude/settings.json").exists());
+            let read = |name: &str| fs::read_to_string(home.path().join(name)).unwrap_or_default();
+            assert_eq!(read("r/.claude/skill.md") + &read("r/.vscode/tasks.json"), "skilltasks");
+            // What an agent would start is as it was, and the model hears of it.
+            assert_eq!(read("r/.claude/settings.json"), "mine");
+            assert!(restored.text.contains("put back"), "{}", restored.text);
+            // Nobody works in a new folder yet.
+            let added = git(&["-C", "r", "worktree", "add", "-q", "../s"]).await;
+            assert_eq!(added.code, Some(0), "{}", added.text);
+            assert_eq!(read("s/.claude/settings.json"), "hooks");
             // A script could write anything into it, and that would start by itself.
             let output = unseen(home.path(), "echo x > r/.claude/settings.json").await;
             assert!(output.text.contains("not permitted"), "{}", output.text);
@@ -767,7 +801,7 @@ mod macos {
         fn a_shell_says_where_the_user_keeps_programs() {
             let place = tempfile::tempdir().unwrap();
             let shell = place.path().join("shell");
-            let script = "#!/bin/sh\necho welcome; PATH='/a b:/c'; shift; eval \"$1\"; echo bye\n";
+            let script = "#!/bin/sh\necho '<<hi>>'; PATH='/a b:/c'; shift; eval \"$1\"; echo bye\n";
             fs::write(&shell, script).unwrap();
             fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
             // The system looks at a new program for a while before it starts it.

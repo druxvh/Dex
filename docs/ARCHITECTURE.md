@@ -370,7 +370,9 @@ on in **Settings → General**; until then the model does not know of it, and th
 - **A project is one of the user's files**, with its scripts, its tests and the hooks that are part of it. A
   command can change those, and the next `npm test` runs them. `git` shows what has changed. Three things
   are closed because nobody would notice: the hooks and settings in `.git`, and the folders of agents, such
-  as `.claude`, whose hooks start without a question. Only `git` itself brings those back.
+  as `.claude`, whose hooks start without a question. Only `git` itself may bring those folders back. If
+  something else would start then, Dex puts back what was there before and says so (`agents.rs`). In a new
+  folder, such as after `git clone`, everything stays: nobody works there yet.
 - **Keys are for `git` and `gh`**, and only with words that Dex knows (`leash.rs`). Each option has to be
   on a list, and hooks and helpers of the repository are off meanwhile. Otherwise a repository could
   name a program that runs next to the keys.

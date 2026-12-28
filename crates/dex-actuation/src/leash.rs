@@ -15,6 +15,8 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorks
 use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
 
+use crate::agents::Agents;
+
 /// Nothing but looking. The last two lines let the program itself start, and nothing else.
 const ONLY_LOOKING: &str = r#"
     (version 1)
@@ -60,6 +62,13 @@ pub(crate) enum May {
     GitHub,
     /// End something that has no windows.
     Signals,
+}
+
+impl May {
+    /// Returns whether it is for a `git`, or for a `gh` that starts one, of which each word is known.
+    pub(crate) const fn is_git(self) -> bool {
+        !matches!(self, Self::Nothing | Self::Signals)
+    }
 }
 
 /// For a `git` that may do more than others: nothing that a repository names runs next to it.
@@ -481,6 +490,7 @@ pub(crate) struct Start {
 /// the user keeps programs. All of these have to be real paths, because the system compares those.
 pub(crate) fn start(
     leash: Leash,
+    agents: &Agents,
     program: &Path,
     home: &Path,
     tools: &[PathBuf],
@@ -527,10 +537,12 @@ pub(crate) fn start(
     if has_keys {
         give("SERVER", agent.as_deref().unwrap_or(Path::new("/dev/null")));
     }
+    for (name, value) in agents.rules() {
+        give(name, &value);
+    }
     for (name, is_given) in [
         // `gh` can be what has the key to GitHub.
         ("GITHUB", has_keys || may == May::GitHub),
-        ("CHECKOUT", !matches!(may, May::Nothing | May::Signals)),
         ("REPOSITORY", matches!(may, May::Settings | May::ServerAndSettings | May::GitHub)),
         ("SIGNALS", may == May::Signals),
     ] {
@@ -539,7 +551,7 @@ pub(crate) fn start(
         }
     }
     process.arg("-p").arg(rules).arg(program);
-    if !matches!(may, May::Nothing | May::Signals) {
+    if may.is_git() {
         process.envs(agent.map(|agent| ("SSH_AUTH_SOCK", agent))).envs(ONLY_GIT);
         for (at, (name, value)) in ONLY_GIT_SETTINGS.into_iter().enumerate() {
             process.env(format!("GIT_CONFIG_KEY_{at}"), name);
@@ -688,7 +700,8 @@ mod tests {
         std::fs::create_dir_all(&tools).unwrap();
         let shell = Path::new("/bin/sh");
         let leash = Leash::Working(May::Nothing);
-        let mut start = start(leash, shell, &home, std::slice::from_ref(&tools)).unwrap();
+        let mut start =
+            start(leash, &Agents::Closed, shell, &home, std::slice::from_ref(&tools)).unwrap();
         let script = "cd tools; echo a > a; echo a > bin/git; mv bin b; ls . bin";
         let printed = start.process.args(["-c", script]).current_dir(&home).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&printed.stdout), ".:\na\nbin\n\nbin:\n");

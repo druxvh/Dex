@@ -10,8 +10,10 @@
 ; HOME       The user's own folder, by its real name.
 ; PLACE      A folder that only this command has, by its real name.
 ; RUN        A name that only this command has. It is how Dex finds all of it again.
-; CHECKOUT   Set for a `git` that brings back the files of a repository.
-; REPOSITORY Set for what has to change the settings of one, such as `git init`.
+; REPOSITORY Set for what has to change the settings of a repository, such as `git init`.
+; TOP        The folder of a repository, for a `git` that brings back files of it. Dex looks afterwards
+;            what that was, see `agents.rs`.
+; NEW        Set for a `git` that fills a new folder.
 ; SERVER     Set for a `git` that needs the user's keys. It is where the SSH agent listens.
 ; GITHUB     Set for a `gh` that needs the user's sign-in.
 ; SIGNALS    Set if it ends something that has no windows.
@@ -82,7 +84,10 @@
 (if (not (param "REPOSITORY")) (deny file-write* ; By its own name as well, or it could be swapped.
     (regex #"/\.git$") (regex #"/\.git/(.*/)?(hooks|config|config\.worktree)(/|$)")))
 ; Agents start what is in here when somebody opens the project. Editors ask before that.
-(if (not (param "CHECKOUT")) (deny file-write* (regex #"/\.(claude|codex|cursor|gemini)(/|$)")))
+(if (not (param "NEW")) (deny file-write* (regex #"/\.(claude|codex|cursor|gemini)(/|$)")))
+(if (param "TOP") (for-each
+    (lambda (name) (allow file-write* (subpath (string-append (param "TOP") name))))
+    '("/.claude" "/.codex" "/.cursor" "/.gemini")))
 
 ; It reads neither keys nor what is inside of applications. The names of files are no secret.
 (define secrets (require-all (require-not (vnode-type DIRECTORY)) (apply require-any (append

@@ -5,6 +5,8 @@
 //! that question through the accessibility API.
 
 mod accessibility;
+#[cfg(target_os = "macos")]
+mod agents;
 mod apps;
 mod commands;
 mod displays;
