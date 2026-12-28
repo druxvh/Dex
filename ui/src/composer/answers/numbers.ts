@@ -28,6 +28,19 @@ export function measured(value: number, locale: string | undefined): string {
   return shown(Number(value.toPrecision(4)), locale);
 }
 
+/** As Dex says it: "about 3.33", "minus 7". Nobody can listen to ten digits after the point. */
+export function said(value: number): string {
+  const size = Math.abs(value);
+  const digits = size >= 1000 ? 0 : 2;
+  const short = size !== 0 && size < 1 ? Number(size.toPrecision(3)) : Number(size.toFixed(digits));
+  const isExact = Math.abs(short - size) <= size * 1e-9;
+  const words = isExtreme(short)
+    ? ({ notation: "compact", compactDisplay: "long", maximumFractionDigits: 2 } as const)
+    : { maximumFractionDigits: 12 };
+  const number = new Intl.NumberFormat("en-US", words).format(short);
+  return `${isExact ? "" : "about "}${value < 0 ? "minus " : ""}${number}`;
+}
+
 const GROUPED = /^\d{1,3}(?:([,.'’\s])\d{3})(?:\1\d{3})*$/;
 
 /**

@@ -144,7 +144,8 @@ const BETWEEN = /^(?:how many )?(days?|weeks?) (?:between|from) (.+) (?:and|to|u
 const SHIFTED = new RegExp(`^(.+?) ?([+-]) ?(\\d{1,5}) ?${UNIT}$`);
 const FROM_NOW = new RegExp(`^(?:in )?(\\d{1,5}) ${UNIT}(?: (from now|from today|ago))?$`);
 const FROM_DAY = new RegExp(`^(\\d{1,5}) ${UNIT} (from|after|before) (.+)$`);
-const WEEKDAY = /^(?:what|which) (?:day|weekday)(?: of the week)? (?:is|was|will be) (.+)$/;
+const WEEKDAY =
+  /^(?:(?:what|which) (?:day|weekday|date)(?: of the week)?|when) (?:is|was|will be) (.+)$/;
 
 /** Answers "days until christmas", "today + 45 days", "3 weeks from now" and "what day is 25 dec". */
 export function date(text: string, moment: Moment): Answer | null {
@@ -155,7 +156,8 @@ export function date(text: string, moment: Moment): Answer | null {
   if (TODAY.test(said)) {
     const start = count({ year: now.year, month: 0, day: 1 });
     const answer = card("Today", now, now, moment, LONG);
-    return { ...answer, note: `Week ${weekOf(now)}, day ${count(now) - start + 1}` };
+    const note = `Week ${weekOf(now)}, day ${count(now) - start + 1}`;
+    return { ...answer, note, say: `Today is ${write(now, "en-US", LONG)}.` };
   }
   if (said === "tomorrow" || said === "yesterday") {
     const day = readDay(said, now);
@@ -219,6 +221,7 @@ function card(
     copy: value,
     note,
     details: [{ label: "ISO", value: iso(day) }],
+    say: `That is ${write(day, "en-US", LONG)}.`,
   };
 }
 
@@ -232,5 +235,5 @@ function span(asked: string, start: Day, end: Day, unit: string, { locale }: Mom
     ? many(days, "day")
     : `${many(weeks, "week")}${rest ? ` and ${many(rest, "day")}` : ""}`;
   const note = `${write(end, locale, SHORT)}${days >= 14 ? `, ${other}` : ""}`;
-  return { kind: "date", asked, value, copy: value, note };
+  return { kind: "date", asked, value, copy: value, note, say: `That is ${value}.` };
 }

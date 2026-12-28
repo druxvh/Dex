@@ -1,5 +1,7 @@
+import type { Rates } from "./money";
+
 /** What kind of thing was worked out. It decides the picture and the words around the answer. */
-export type AnswerKind = "sum" | "unit" | "date" | "time" | "colour" | "chance" | "code";
+export type AnswerKind = "sum" | "unit" | "money" | "date" | "time" | "colour" | "chance" | "code";
 
 /** Another way to write an answer, ready to be copied. */
 export type Detail = { label: string; value: string };
@@ -20,6 +22,8 @@ export type Answer = {
   swatch?: string;
   /** Each try gives another one. */
   again?: boolean;
+  /** The answer as somebody would say it, in English like everything Dex says. */
+  say?: string;
 };
 
 /** When and where somebody asks. */
@@ -29,4 +33,8 @@ export type Moment = {
   locale: string | undefined;
   /** The time zone of the user, such as "Europe/Rome". */
   zone: string;
+  /** What money is worth. Without them it is what it was when Dex was made. */
+  rates?: Rates;
+  /** The code of what the user pays with, if that is known. */
+  currency?: string | null;
 };

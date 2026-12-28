@@ -2,42 +2,60 @@ import { chance } from "./chance";
 import { code } from "./codes";
 import { colour } from "./colours";
 import { date } from "./dates";
+import { money, ownCurrency, type Rates } from "./money";
+import { withDigits } from "./numerals";
 import { sum } from "./sums";
 import type { Answer, Moment } from "./types";
 import { unit } from "./units";
 import { time } from "./zones";
 
+export { RATES_URL, type Rates, readRates } from "./money";
 export type { Answer, AnswerKind, Detail, Moment } from "./types";
 
 /** Words around a question that change nothing about its answer. */
 const BEFORE =
-  /^(?:(?:hey |ok )?dex[, ]+|please |can you |could you |tell me |calculate |compute |work out )/i;
-const QUESTION = /^(?:what(?:'|’)?s |what is |what are |how much is |how much are )/i;
+  /^(?:(?:hey |ok )?dex[, ]+|please |can you |could you |tell me |give me |show me |generate |create |make me |calculate |compute |work out )/i;
+const QUESTION =
+  /^(?:what(?:'|’)?s |what is |what are |how much is |how much are |how much does )/i;
+const AFTER = /(?: please| for me| right now|(?<! from) now)$/i;
 
 /** The most particular ones come first. Sums are the last, as almost anything can be one. */
-const READERS = [chance, code, colour, time, date, unit];
+const READERS = [chance, code, colour, time, date, unit, money];
 /** Nobody types more into a small box, and it is read again with every letter. */
 const LONGEST = 500;
 
-export const here = (): Moment => ({
+export const here = (rates?: Rates): Moment => ({
   now: new Date(),
   locale: undefined,
   zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  currency: ownCurrency(),
+  ...(rates ? { rates } : {}),
 });
 
 /**
- * Works out what can be worked out without asking anyone: sums, units, dates, times, colours,
- * chance and codes. Returns null for everything else, and for anything that might be a request.
+ * Works out what can be worked out without asking anyone: sums, units, money, dates, times,
+ * colours, chance and codes. Returns null for everything else, and for anything that might be a
+ * request.
  */
 export function answer(text: string, moment: Moment = here()): Answer | null {
   if (text.length > LONGEST) return null;
+  const found = work(text, moment);
+  if (found) return found;
+  // Whoever speaks says "twenty five", and some write it.
+  const written = withDigits(text);
+  return written === text ? null : work(written, moment);
+}
+
+function work(text: string, moment: Moment): Answer | null {
   let exact = text.trim();
   while (BEFORE.test(exact)) exact = exact.replace(BEFORE, "");
   // Who translates a text wants all of it, and "5!" is not 5.
   const translated = code(exact);
   if (translated) return translated;
-  const said = exact.replace(/[?!.\s]+$/, "");
+  let said = exact.replace(/[?!.\s]+$/, "");
   if (said === "") return null;
+  // "Now" is a question of its own.
+  if (!/^\S+$/.test(said)) said = said.replace(AFTER, "");
   const bare = (words: string) => words.replace(QUESTION, "").trim();
   // Some of them need the question: "what day is it".
   for (const words of new Set([said, bare(said)])) {

@@ -1,4 +1,4 @@
-import { measured, plain, read } from "./numbers";
+import { measured, plain, read, said as spoken } from "./numbers";
 import type { Answer, Moment } from "./types";
 
 /** A unit: how it is written, how many of the first one it is, and what else people call it. */
@@ -104,7 +104,17 @@ const HEAT: { symbol: string; names: string; from: (k: number) => number; to: Co
 type Convert = (value: number) => number;
 
 /** A unit that somebody named. The same word can stand for several. */
-type Found = { kind: number; symbol: string; name: string; from: Convert; to: Convert };
+type Found = {
+  kind: number;
+  symbol: string;
+  name: string;
+  /** The name for one of it. */
+  one: string;
+  from: Convert;
+  to: Convert;
+};
+
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 const same = (text: string) =>
   text
@@ -125,14 +135,17 @@ const UNITS = (() => {
   for (const [kind, all] of KINDS.entries()) {
     for (const [symbol, size, list] of all) {
       const names = list.split(", ");
-      const [name = symbol] = names;
+      const [name = symbol, other = name] = names;
+      // The shorter one, except of "miles per hour, mi/h".
+      const one = name.includes(" per ") || name.length < other.length ? name : other;
       const [from, to] = [(value: number) => value / size, (value: number) => value * size];
-      add([symbol, ...names], { kind, symbol, name, from, to });
+      add([symbol, ...names], { kind, symbol, name, one, from, to });
     }
   }
   for (const { symbol, names, from, to } of HEAT) {
     const [name = symbol] = names.split(", ");
-    add([symbol, ...names.split(", ")], { kind: -1, symbol, name, from, to });
+    const one = `degrees ${capital(name)}`;
+    add([symbol, ...names.split(", ")], { kind: -1, symbol, name, one, from, to });
   }
   return units;
 })();
@@ -185,15 +198,16 @@ function convert(
     const result = end.from(start.to(value));
     const write = (amount: number, symbol: string) =>
       `${measured(amount, locale)}${symbol.startsWith("°") ? "" : " "}${symbol}`;
+    const speak = (amount: number, { kind, name, one }: Found) =>
+      `${spoken(amount)} ${kind < 0 || Math.abs(amount) === 1 ? one : name}`;
     return {
       kind: "unit",
       asked: asked ?? write(value, start.symbol),
       value: write(result, end.symbol),
       copy: plain(Number(result.toPrecision(10))),
       note: asked ? `In ${end.name}` : `${capital(start.name)} in ${end.name}`,
+      say: `${asked ? "That" : speak(value, start)} is ${speak(result, end)}.`,
     };
   }
   return null;
 }
-
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
