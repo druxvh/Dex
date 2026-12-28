@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { Sheet } from "../bindings/Sheet";
 import { copyText } from "../lib/copy";
 import { useGlass } from "../lib/glass";
 import { type ComposerStart, ipc } from "../lib/ipc";
 import { lookStyle, PLAIN_LOOK } from "../lib/look";
 import { Box } from "./Box";
+import { grow, type Page, readingTime } from "./sheet";
 import { type Host, useBox } from "./useBox";
 
 const JUSTIFY = { left: "flex-start", center: "center", right: "flex-end" };
@@ -29,6 +31,12 @@ export function Composer() {
   const [open, setOpen] = useState(false);
   /** How long what it shows to a question stays, while it does. */
   const [stays, setStays] = useState<number | null>(null);
+  /** Nobody has opened the box, so the keyboard is somewhere else. */
+  const [isAside, setAside] = useState(false);
+  /** What somebody is saying to Dex meanwhile, which the box would hide otherwise. */
+  const [heard, setHeard] = useState<string | null>(null);
+  /** What Dex has read for the user. */
+  const [sheet, setSheet] = useState<Page | null>(null);
   const [start, setStart] = useState<ComposerStart>({ active: true, inset: 0, look: PLAIN_LOOK });
   const { look, active } = start;
   const { background, position } = look.appearance;
@@ -59,16 +67,17 @@ export function Composer() {
     };
   }, []);
   const box = useBox(host);
-  const { refresh, hear, show } = box;
-  const latest = useRef({ refresh, hear, show });
+  const { refresh, hear, show, setText } = box;
+  const latest = useRef({ refresh, hear, show, setText });
   useEffect(() => {
-    latest.current = { refresh, hear, show };
+    latest.current = { refresh, hear, show, setText };
   });
 
   useEffect(() => {
     const unfold = () => {
       latest.current.refresh();
       setStays(null);
+      setAside(false);
       ipc
         .composerReady()
         .then(setStart, console.error)
@@ -81,8 +90,18 @@ export function Composer() {
     };
     const away = () => {
       latest.current.refresh();
+      setHeard(null);
       setStays(null);
+      setAside(false);
+      setSheet(null);
       setOpen(false);
+    };
+    const show = async (start: () => Promise<void>) => {
+      await ipc.composerReady().then(setStart, console.error);
+      // Only after this the window is there, so that the box can be seen unfolding.
+      await start();
+      setAside(true);
+      setOpen(true);
     };
     const lookup = async (event: Event) => {
       const { id, text } = (event as CustomEvent<{ id: number; text: string }>).detail;
@@ -91,30 +110,48 @@ export function Composer() {
       const say = found.answer.say ?? HERE;
       // Whoever is typing here does not want to lose that. They hear the answer.
       if (document.hasFocus()) return ipc.answered(id, say);
+      setSheet(null);
       latest.current.show(found);
-      await ipc.composerReady().then(setStart, console.error);
-      // Only after this the window is there, so that the box can be seen unfolding.
-      await ipc.answered(id, say);
+      await show(() => ipc.answered(id, say));
       setStays(LINGER_MS + say.length * LETTER_MS);
-      setOpen(true);
     };
     const reply = (event: Event) => void lookup(event).catch(console.error);
+    let page: Page | null = null;
+    const read = (event: Event) => {
+      const part = (event as CustomEvent<Sheet>).detail;
+      page = grow(page, part);
+      setSheet(page);
+      if (part.type === "begins") {
+        setStays(null);
+        latest.current.setText(part.request);
+        // The window comes with this event.
+        show(async () => {}).catch(console.error);
+      }
+      if (part.type !== "ends") return;
+      if (page) setStays(readingTime(page));
+      else if (!document.hasFocus()) host.close?.();
+    };
     if (document.hasFocus()) unfold();
     const close = () => host.close?.();
     window.addEventListener("focus", unfold);
     window.addEventListener("blur", away);
     window.addEventListener("fold", close);
+    const listen = (event: Event) => setHeard((event as CustomEvent<string | null>).detail);
     window.addEventListener("lookup", reply);
+    window.addEventListener("sheet", read);
+    window.addEventListener("hearing", listen);
     return () => {
       window.removeEventListener("focus", unfold);
       window.removeEventListener("blur", away);
       window.removeEventListener("fold", close);
       window.removeEventListener("lookup", reply);
+      window.removeEventListener("sheet", read);
+      window.removeEventListener("hearing", listen);
     };
   }, [host]);
 
   // Clicks next to the box go to what is behind it, so it has to be known where it is.
-  const isShown = stays !== null && open;
+  const isShown = isAside && open;
   useEffect(() => {
     const element = panel.current;
     if (!isShown || !element) return;
@@ -143,6 +180,9 @@ export function Composer() {
         panel={panel}
         field={field}
         stays={stays === null ? null : { ms: stays, onEnd: () => host.close?.() }}
+        heard={heard}
+        // Whoever types something else is done with it.
+        sheet={sheet && sheet.request === box.text ? { page: sheet, copy: host.copy } : null}
       />
     </div>
   );

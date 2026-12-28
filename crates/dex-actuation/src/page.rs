@@ -4,14 +4,17 @@
 //! wherever it is by then, and leaves the pointer alone. It also counts as something the user did,
 //! which a page needs before it may play sound.
 //!
+//! It also reads all of a page or a document, with what is scrolled out of sight. There is nothing to
+//! copy and nothing to scroll for that: the application has the text and hands it out.
+//!
 //! Everything here is about another application. None of it may ever ask about Dex's own windows,
 //! see `accessibility.rs`.
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{Player, address, player, press_best, press_play};
+pub(crate) use macos::{Player, address, player, press_best, press_play, read};
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::{Player, address, player, press_best, press_play};
+pub(crate) use fallback::{Player, address, player, press_best, press_play, read};
 
 #[cfg(target_os = "macos")]
 #[expect(unsafe_code, reason = "the accessibility API is a C interface")]
@@ -23,12 +26,16 @@ mod macos {
 
     use dex_core::action::Key;
     use dex_core::kill::Generation;
+    use dex_core::reading::Text;
     use dex_core::video::{self, Link, Video};
+    use dex_core::web::WebAddress;
     use objc2_app_kit::NSWorkspace;
-    use objc2_application_services::{AXError, AXUIElement, AXValueType};
+    use objc2_application_services::{
+        AXError, AXTextMarkerRange, AXUIElement, AXValue, AXValueType,
+    };
     use objc2_core_foundation::{
-        CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL, CGPoint,
-        CGSize, ConcreteType,
+        CFArray, CFBoolean, CFDictionary, CFIndex, CFNumber, CFRange, CFRetained, CFString, CFType,
+        CFURL, CGPoint, CGSize, ConcreteType,
     };
 
     use crate::ActuationError;
@@ -179,8 +186,13 @@ mod macos {
         names.iter().any(|name| name.to_string() == action)
     }
 
-    /// Returns the page that takes up most of the window in front.
-    fn page() -> Option<Element> {
+    /// The application in front, which is never Dex, and its window.
+    struct Front {
+        name: String,
+        window: Element,
+    }
+
+    fn front() -> Option<Front> {
         let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
         let process = front.processIdentifier();
         if process == own_process() {
@@ -189,20 +201,34 @@ mod macos {
         // SAFETY: any process id is valid; for a dead process every question fails.
         let app = unsafe { AXUIElement::new_application(process) };
         ask_for_web_pages(&app);
-        let window: Element = attribute(&app, "AXFocusedWindow")?;
-        let page = largest_page(window)?;
-        // SAFETY: the element is valid. The limit holds for this object only.
-        let _ = unsafe { page.set_messaging_timeout(TIMEOUT_SECONDS) };
-        Some(page)
+        let window: Element =
+            attribute(&app, "AXFocusedWindow").or_else(|| attribute(&app, "AXMainWindow"))?;
+        let name = front.localizedName().map_or_default(|name| name.to_string());
+        Some(Front { name, window })
     }
 
-    fn largest_page(window: Element) -> Option<Element> {
+    /// Returns the page that takes up most of the window in front.
+    fn page() -> Option<Element> {
+        largest(front()?.window).page.map(|(_, page)| page)
+    }
+
+    /// What takes up most of a window, of each kind, and how much of it that is.
+    #[derive(Default)]
+    struct Largest {
+        page: Option<(f64, Element)>,
+        /// Something to write in, such as a document or a terminal.
+        field: Option<(f64, Element)>,
+        /// Anything else that scrolls, such as a PDF or a list.
+        area: Option<(f64, Element)>,
+    }
+
+    fn largest(window: Element) -> Largest {
         let questions = ["AXRole", "AXChildren", "AXPosition", "AXSize", "AXURL"]
             .map(CFString::from_static_str);
         let questions = CFArray::from_retained_objects(&questions);
         let mut queue = VecDeque::from([window]);
         let (start, mut frame) = (Instant::now(), None);
-        let mut largest: Option<(f64, Element)> = None;
+        let mut found = Largest::default();
         while let Some(element) = queue.pop_front().filter(|_| start.elapsed() < MAX_SEARCH) {
             let Some(answers) = answers(&element, questions.as_opaque()) else { continue };
             let role = answers.get(0).and_then(|role| role.downcast::<CFString>().ok());
@@ -214,23 +240,34 @@ mod macos {
                 Some([position.x, position.y, position.x + size.width, position.y + size.height])
             });
             let window = *frame.get_or_insert(area.unwrap_or_default());
-            if role == "AXWebArea" {
-                let address = answers.get(4).and_then(|url| url.downcast::<CFURL>().ok());
-                let address = address.map_or_default(|url| url.string().to_string());
-                let seen = area.map_or(0.0, |area| overlap(area, window));
-                if !TOOLS.iter().any(|tool| address.starts_with(tool))
-                    && largest.as_ref().is_none_or(|(other, _)| seen > *other)
-                {
-                    largest = Some((seen, element));
+            let seen = area.map_or(0.0, |area| overlap(area, window));
+            let address = answers.get(4).and_then(|url| url.downcast::<CFURL>().ok());
+            let address = address.map_or_default(|url| url.string().to_string());
+            let place = match role.as_str() {
+                "AXWebArea" if !TOOLS.iter().any(|tool| address.starts_with(tool)) => {
+                    Some(&mut found.page)
                 }
-                continue; // frames belong to the page around them
+                "AXTextArea" => Some(&mut found.field),
+                "AXScrollArea" => Some(&mut found.area),
+                _ => None,
+            };
+            if let Some(place) = place
+                && place.as_ref().is_none_or(|(other, _)| seen > *other)
+            {
+                *place = Some((seen, element.clone()));
             }
-            // Mail has thousands of rows next to its page.
-            if !["AXTable", "AXOutline", "AXToolbar", "AXMenuBar"].contains(&role.as_str()) {
+            // Frames belong to the page around them, and Mail has thousands of rows next to its page.
+            let is_closed = ["AXWebArea", "AXTable", "AXOutline", "AXToolbar", "AXMenuBar"];
+            if !is_closed.contains(&role.as_str()) {
                 queue.extend(list(answers.get(1).and_then(|list| list.downcast().ok())));
             }
         }
-        largest.map(|(_, page)| page)
+        if let Some((_, page)) = &found.page {
+            // One answer can hold all of a page.
+            // SAFETY: the element is valid. The limit holds for this object only.
+            let _ = unsafe { page.set_messaging_timeout(TIMEOUT_SECONDS) };
+        }
+        found
     }
 
     /// Returns how much of one area is in another.
@@ -238,6 +275,289 @@ mod macos {
         let width = area[2].min(other[2]) - area[0].max(other[0]);
         let height = area[3].min(other[3]) - area[1].max(other[1]);
         width.max(0.0) * height.max(0.0)
+    }
+
+    /// Longest text that is read, in bytes. It becomes part of a request to the model.
+    const MAX_TEXT: usize = 60_000;
+    /// How long an application may take until it says what is on its page. Chromium and Firefox only
+    /// begin with that once somebody wants to know.
+    const MAX_START: Duration = Duration::from_secs(3);
+    /// Longest time to go through a page, and most elements.
+    const MAX_WALK: Duration = Duration::from_millis(1_500);
+    const MAX_ELEMENTS: usize = 20_000;
+
+    /// What is around the text of a page.
+    const AROUND: [&str; 5] = [
+        "AXLandmarkBanner",
+        "AXLandmarkComplementary",
+        "AXLandmarkContentInfo",
+        "AXLandmarkNavigation",
+        "AXLandmarkSearch",
+    ];
+    /// Controls, and columns, which repeat the cells of the rows. What is in a field is what the user
+    /// has typed, and nobody asked about that.
+    const SKIPPED: [&str; 14] = [
+        "AXButton",
+        "AXCheckBox",
+        "AXColumn",
+        "AXComboBox",
+        "AXImage",
+        "AXMenu",
+        "AXMenuBar",
+        "AXMenuButton",
+        "AXPopUpButton",
+        "AXRadioButton",
+        "AXScrollBar",
+        "AXSlider",
+        "AXTextField",
+        "AXToolbar",
+    ];
+
+    /// Returns all of the text of the page or document in front, also what is out of sight.
+    ///
+    /// Blocks, for up to a few seconds if a browser begins with this only now.
+    pub(crate) fn read() -> Option<Text> {
+        let (start, mut before) = (Instant::now(), None);
+        loop {
+            let front = front()?;
+            let (text, address) = window_text(&front.window);
+            // Two answers of the same length mean that a page is complete.
+            let is_done = !text.trim().is_empty() && before == Some(text.len());
+            if is_done || start.elapsed() > MAX_START {
+                let is_cut = text.len() >= MAX_TEXT;
+                let site = address.and_then(|address| WebAddress::parse(&address).ok());
+                let title = self::text(&front.window, "AXTitle").filter(|title| !title.is_empty());
+                return (!text.trim().is_empty()).then(|| Text {
+                    title: title.unwrap_or(front.name),
+                    site: site.map(|site| site.site().to_owned()),
+                    text,
+                    is_cut,
+                });
+            }
+            before = Some(text.len());
+            sleep(Duration::from_millis(80));
+        }
+    }
+
+    /// Returns the text of whatever takes up most of a window, and its address if it is a page.
+    fn window_text(window: &Element) -> (String, Option<String>) {
+        let Largest { page, field, area } = largest(window.clone());
+        let beside = field.as_ref().map_or(0.0, |(size, _)| *size);
+        let mut address = None;
+        let mut text = match (page.filter(|(size, _)| *size >= beside), field, area) {
+            (Some((_, page)), ..) => {
+                address = attribute::<CFURL>(&page, "AXURL").map(|url| url.string().to_string());
+                page_text(&page)
+            }
+            (None, Some((_, field)), _) => field_text(&field).unwrap_or_default(),
+            (None, None, Some((_, area))) => walk(&area).0,
+            (None, None, None) => walk(window).0,
+        };
+        text.truncate(text.floor_char_boundary(MAX_TEXT));
+        (text, address)
+    }
+
+    /// Returns what is in a document, such as one of `TextEdit`, Notes or Pages. Of a terminal it is
+    /// the end, because that is what matters there.
+    fn field_text(field: &AXUIElement) -> Option<String> {
+        let most = CFIndex::try_from(MAX_TEXT).ok()?;
+        let length =
+            CFIndex::try_from(attribute::<CFNumber>(field, "AXNumberOfCharacters")?.as_i64()?);
+        let length = length.ok()?;
+        if length <= most {
+            return text(field, "AXValue");
+        }
+        let is_terminal = text(field, "AXRoleDescription").is_some_and(|it| it.contains("shell"));
+        // The answer is empty for a range that reaches beyond the text.
+        let range = CFRange { location: if is_terminal { length - most } else { 0 }, length: most };
+        // SAFETY: `range` is of the given type, and the call copies it.
+        let range = unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&range).cast()) }?;
+        Some(ask::<CFString>(field, "AXStringForRange", &range)?.to_string())
+    }
+
+    fn page_text(page: &Element) -> String {
+        let part = main_part(page).unwrap_or_else(|| page.clone());
+        // Only `WebKit` counts layouts, and only `WebKit` breaks lines between paragraphs if it hands
+        // out all of the text at once.
+        if attribute::<CFNumber>(page, "AXLayoutCount").is_some() {
+            return webkit_text(page, &part);
+        }
+        match walk(&part) {
+            (text, true) => text,
+            (text, false) => text_of(page, &part).unwrap_or(text), // "One paragraph.The next"
+        }
+    }
+
+    /// Returns the main part of a page, or the article that makes up most of it.
+    fn main_part(page: &AXUIElement) -> Option<Element> {
+        let mut longest: [Option<(i64, Element)>; 2] = [None, None];
+        // Articles are landmarks in Chromium, and have a key of their own elsewhere.
+        let parts = search(page, "AXLandmarkSearchKey");
+        for part in parts.into_iter().chain(search(page, "AXArticleSearchKey")) {
+            let subrole = text(&part, "AXSubrole").unwrap_or_default();
+            let kinds = ["AXLandmarkMain", "AXDocumentArticle"];
+            let Some(kind) = kinds.iter().position(|kind| *kind == subrole) else { continue };
+            let length = length_of(page, &part);
+            if longest[kind].as_ref().is_none_or(|(other, _)| length > *other) {
+                longest[kind] = Some((length, part));
+            }
+        }
+        let whole = length_of(page, page);
+        let [main, article] = longest;
+        let main = main.filter(|(length, _)| length * 5 > whole);
+        let around = main.as_ref().map_or(whole, |(length, _)| *length);
+        article.filter(|(length, _)| length * 2 > around).or(main).map(|(_, part)| part)
+    }
+
+    /// Asks a page something about the text of a part of it.
+    fn about<T: ConcreteType>(
+        page: &AXUIElement,
+        part: &AXUIElement,
+        name: &'static str,
+    ) -> Option<CFRetained<T>> {
+        let range: CFRetained<AXTextMarkerRange> =
+            ask(page, "AXTextMarkerRangeForUIElement", part)?;
+        ask(page, name, &range)
+    }
+
+    fn text_of(page: &AXUIElement, part: &AXUIElement) -> Option<String> {
+        let text = about::<CFString>(page, part, "AXStringForTextMarkerRange")?;
+        Some(text.to_string().replace('\u{fffc}', "")) // stands for pictures and controls
+    }
+
+    fn length_of(page: &AXUIElement, part: &AXUIElement) -> i64 {
+        let length = about::<CFNumber>(page, part, "AXLengthForTextMarkerRange");
+        length.and_then(|length| length.as_i64()).unwrap_or(0)
+    }
+
+    /// Takes the text in one answer, and what is around it out again.
+    fn webkit_text(page: &AXUIElement, part: &AXUIElement) -> String {
+        let mut all = text_of(page, part).unwrap_or_default();
+        for landmark in search(part, "AXLandmarkSearchKey") {
+            if text(&landmark, "AXSubrole").is_some_and(|name| AROUND.contains(&name.as_str()))
+                && let Some(noise) = text_of(page, &landmark).filter(|noise| noise.len() > 3)
+                && let Some(at) = all.find(&noise)
+            {
+                all.replace_range(at..at + noise.len(), "");
+            }
+        }
+        // The answer for a page leaves out the text of its frames.
+        for frame in search(part, "AXFrameSearchKey") {
+            all.extend(text_of(&frame, &frame).filter(|inner| inner.len() > 500));
+        }
+        all
+    }
+
+    /// Where an element was found.
+    #[derive(Debug, Clone, Copy, Default)]
+    struct Place {
+        in_article: bool,
+        in_table: bool,
+        in_header: bool,
+    }
+
+    /// What is next on the way through a page.
+    enum Step {
+        Visit(Element, Place),
+        End(&'static str),
+        /// Takes the text since this position out again if it only asks for consent.
+        Judge(usize),
+    }
+
+    /// Collects the text of a page in the order it is read. Returns whether that is all of it.
+    fn walk(root: &Element) -> (String, bool) {
+        let questions = ["AXRole", "AXSubrole", "AXChildren", "AXValue", "AXDescription"]
+            .map(CFString::from_static_str);
+        let questions = CFArray::from_retained_objects(&questions);
+        let (start, mut visited, mut out) = (Instant::now(), 0, String::new());
+        let mut steps = vec![Step::Visit(root.clone(), Place::default())];
+        while let Some(step) = steps.pop() {
+            let (element, place) = match step {
+                Step::Visit(element, place) => (element, place),
+                Step::End(end) => {
+                    separate(&mut out, end);
+                    continue;
+                }
+                Step::Judge(from) => {
+                    if is_consent(out.get(from..).unwrap_or_default()) {
+                        out.truncate(from);
+                    }
+                    continue;
+                }
+            };
+            if out.len() > MAX_TEXT {
+                break;
+            }
+            if visited >= MAX_ELEMENTS || start.elapsed() > MAX_WALK {
+                return (out, false);
+            }
+            visited += 1;
+            let Some(answers) = answers(&element, questions.as_opaque()) else { continue };
+            let text = |index: usize| {
+                let text = answers.get(index).and_then(|text| text.downcast::<CFString>().ok());
+                text.map_or_default(|text| text.to_string())
+            };
+            let (role, subrole) = (text(0), text(1));
+            if ["AXStaticText", "AXTextArea", "AXListMarker"].contains(&role.as_str()) {
+                out.push_str(&text(3)); // also the single spaces between words
+                continue;
+            }
+            let is_article = subrole == "AXDocumentArticle";
+            let is_noise = SKIPPED.contains(&role.as_str())
+                || AROUND.contains(&subrole.as_str())
+                || (is_article && place.in_article) // a comment, going by the HTML standard
+                || (role == "AXCell" && place.in_header) // repeats the first row
+                || (subrole == "AXLandmarkRegion" && text(4).to_lowercase().contains("comment"));
+            if is_noise && visited > 1 {
+                continue;
+            }
+            let children: Vec<Element> =
+                list(answers.get(2).and_then(|children| children.downcast().ok()));
+            if children.is_empty() && role != "AXWebArea" {
+                out.push_str(text(4).trim()); // iPad applications have a whole message here
+                separate(&mut out, "\n"); // and Chromium has a line break as an empty group
+                continue;
+            }
+            let end = match role.as_str() {
+                "AXCell" => "\t",
+                "AXLink" => "",
+                _ if subrole.ends_with("StyleGroup") => "", // a word in bold or italics
+                _ => "\n",
+            };
+            if end == "\n" {
+                separate(&mut out, end);
+            }
+            if subrole.ends_with("Dialog") || subrole == "AXLandmarkRegion" {
+                steps.push(Step::Judge(out.len()));
+            }
+            if role == "AXHeading" {
+                out.push_str("\n## ");
+            }
+            steps.push(Step::End(end));
+            let place = Place {
+                in_article: place.in_article || is_article,
+                in_table: role == "AXTable",
+                in_header: place.in_table && role == "AXGroup",
+            };
+            steps.extend(children.into_iter().rev().map(|child| Step::Visit(child, place)));
+        }
+        (out, true)
+    }
+
+    /// Returns whether a part of a page only wants to be allowed to keep cookies.
+    fn is_consent(text: &str) -> bool {
+        let text = text.to_lowercase();
+        text.len() < 3_000 && (text.contains("cookie") || text.contains("consent"))
+    }
+
+    /// Ends a line or a cell, once.
+    fn separate(out: &mut String, end: &str) {
+        if end == "\n" && out.ends_with('\t') {
+            out.pop();
+        }
+        if !out.is_empty() && !out.ends_with(['\n', '\t']) {
+            out.push_str(end);
+        }
     }
 
     /// Returns all elements of a kind in a page, in the order of the page, with one question.
@@ -294,6 +614,25 @@ mod macos {
             assert!((area([600.0, 500.0, 2_000.0, 2_000.0]) - 200_000.0).abs() < 1.0);
             assert!(area([2_000.0, 0.0, 3_000.0, 900.0]).abs() < 1.0, "next to it");
         }
+
+        #[test]
+        fn lines_and_cells_end_once() {
+            let mut out = String::new();
+            for (text, end) in
+                [("", "\n"), ("a", "\t"), ("b", "\t"), ("", "\n"), ("c", "\n"), ("", "\n")]
+            {
+                out.push_str(text);
+                separate(&mut out, end);
+            }
+            assert_eq!(out, "a\tb\nc\n");
+        }
+
+        #[test]
+        fn a_banner_about_cookies_is_no_text() {
+            assert!(is_consent("We value your privacy. Accept all cookies?"));
+            assert!(!is_consent("A recipe with flour and sugar"));
+            assert!(!is_consent(&format!("How cookies work. {}", "They do. ".repeat(500))));
+        }
     }
 }
 
@@ -316,6 +655,10 @@ mod fallback {
     }
 
     pub(crate) fn address() -> Option<String> {
+        None
+    }
+
+    pub(crate) fn read() -> Option<dex_core::reading::Text> {
         None
     }
 

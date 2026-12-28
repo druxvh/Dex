@@ -13,9 +13,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Allows, Exchange, Observation, Report, ToolCall, ToolResult, Units};
+use super::{Exchange, Observation, Report, ToolCall, ToolResult, Units};
 use crate::tools::View;
-use crate::{ServiceError, check, http, tools};
+use crate::{ServiceError, check, http};
 
 /// Longest line accepted from a server, so a broken one cannot exhaust memory.
 const MAX_LINE_BYTES: usize = 4 << 20;
@@ -105,7 +105,7 @@ impl Chat {
     }
 
     pub(super) fn begin(&self, history: &[Exchange], user: &str, seen: &Observation) -> Turn {
-        let instructions = seen.allows.instructions();
+        let instructions = seen.instructions();
         let mut messages = vec![json!({"role": "system", "content": instructions})];
         for exchange in history {
             messages.push(json!({"role": "user", "content": exchange.user}));
@@ -114,11 +114,19 @@ impl Chat {
         let mut content = show(seen, self.units);
         let shown = Some(Shown { message: messages.len(), parts: content.len() });
         // This stays when the screen is left out.
+        content.extend(seen.page().map(text));
         content.extend(seen.surroundings().map(text));
         content.push(text(user));
         messages.push(json!({"role": "user", "content": content}));
         let view = seen.view(self.units);
-        Turn { chat: self.clone(), messages, allows: seen.allows, view, shown }
+        let tools = seen.tools().into_iter().map(|tool| {
+            json!({"type": "function", "function": {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.schema,
+            }})
+        });
+        Turn { chat: self.clone(), messages, tools: tools.collect(), view, shown }
     }
 
     /// Asks for a reply. Waits when the server wants a pause, because otherwise a free plan
@@ -182,7 +190,8 @@ impl Chat {
 pub struct Turn {
     chat: Chat,
     messages: Vec<Value>,
-    allows: Allows,
+    /// What the model can call, in the format of the protocol.
+    tools: Vec<Value>,
     /// What the model saw last.
     view: View,
     /// Where that is in `messages`.
@@ -202,22 +211,15 @@ impl Turn {
         reports: &mpsc::Sender<Report>,
     ) -> Result<Vec<ToolCall>, ServiceError> {
         let service = self.chat.service;
-        let tools: Vec<Value> = tools::definitions(self.allows)
-            .into_iter()
-            .map(|tool| {
-                json!({"type": "function", "function": {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.schema,
-                }})
-            })
-            .collect();
-        let request = json!({
+        let mut request = json!({
             "model": self.chat.model,
             "messages": self.messages,
-            "tools": tools,
             "stream": true,
         });
+        // Servers refuse an empty list.
+        if !self.tools.is_empty() {
+            request["tools"] = self.tools.clone().into();
+        }
         let response = self.chat.send(request, reports).await?;
 
         let mut reply = Reply::default();

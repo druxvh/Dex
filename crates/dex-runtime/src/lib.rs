@@ -66,6 +66,10 @@ const APPS_PAUSE: Duration = Duration::from_secs(5);
 /// Longest list of applications, so that it fits into one message to a remote agent.
 const MAX_APPS_BYTES: usize = 8_000;
 
+/// Longest text of a page for a remote agent, for the same reason. Its letters can take twice as
+/// much on the way.
+const MAX_REMOTE_TEXT: usize = 6_000;
+
 /// Longest time to find out where the user is. Somebody waits for a window.
 const COMING: Duration = Duration::from_millis(250);
 
@@ -140,6 +144,8 @@ struct Session {
     uplink: mpsc::Sender<Uplink>,
     speaker: Option<Speaker>,
     desktop: Option<Desktop>,
+    /// The agent is somewhere else.
+    is_remote: bool,
     ended: CancellationToken,
 }
 
@@ -178,20 +184,31 @@ impl Shared {
     }
 
     /// Finds out something for the agent, and sends it back. The session goes on meanwhile.
-    fn find(&self, id: ActionId, query: Query) {
+    fn find(self: &Arc<Self>, id: ActionId, query: Query) {
         let Some(session) = self.session() else { return };
-        let finding = match query {
-            Query::Answer { text } => {
-                let answer = self.lookups.ask(id);
-                self.bus.publish(Event::Lookup { id, text });
-                async move { answer.await.map_or(Finding::Nothing, |say| Finding::Answer { say }) }
-            }
-        };
-        session.runtime.spawn(async move {
-            let finding = finding.await;
+        let shared = Arc::clone(self);
+        session.runtime.clone().spawn(async move {
+            let finding = shared.found(&session, id, query).await.unwrap_or_default();
             let _ =
                 session.uplink.send(Uplink::Message(ClientMessage::Found { id, finding })).await;
         });
+    }
+
+    async fn found(&self, session: &Session, id: ActionId, query: Query) -> Option<Finding> {
+        match query {
+            Query::Answer { text } => {
+                let answer = self.lookups.ask(id);
+                self.bus.publish(Event::Lookup { id, text });
+                answer.await.map(|say| Finding::Answer { say })
+            }
+            Query::Page => {
+                let mut text = session.desktop.as_ref()?.read().await?;
+                if session.is_remote {
+                    text.cut(MAX_REMOTE_TEXT);
+                }
+                Some(Finding::Page { text })
+            }
+        }
     }
 
     /// Notes whether Dex asks the user something. More can follow: "Should I? Just say yes."
@@ -497,16 +514,7 @@ impl Engine {
             Rules { mode: settings.control, commands: settings.commands, after_output: false };
         loops.spawn(actuate(Arc::clone(shared), rules, desktop.clone(), acts_rx, uplink.clone()));
 
-        let voice = match (&settings.voice, &speaker) {
-            (VoiceSetting::System, Some(speaker)) => {
-                let (narrator, work) = Narrator::new(Arc::clone(shared), speaker.clone());
-                loops.spawn(work);
-                Voice::Narrated(narrator)
-            }
-            (VoiceSetting::Server { .. }, _) => Voice::Received,
-            _ => Voice::None,
-        };
-
+        let voice = voice_for(&settings.voice, speaker.as_ref(), shared, &mut loops);
         let killer = Arc::clone(shared);
         let overrides = watch_overrides(move || killer.stop_now());
 
@@ -515,6 +523,7 @@ impl Engine {
             uplink,
             speaker: speaker.clone(),
             desktop,
+            is_remote: remote,
             ended: ended.clone(),
         };
         *shared.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
@@ -581,6 +590,24 @@ impl Engine {
                 None
             }
         }
+    }
+}
+
+/// Prepares the voice that the user chose.
+fn voice_for(
+    setting: &VoiceSetting,
+    speaker: Option<&Speaker>,
+    shared: &Arc<Shared>,
+    loops: &mut JoinSet<()>,
+) -> Voice {
+    match (setting, speaker) {
+        (VoiceSetting::System, Some(speaker)) => {
+            let (narrator, work) = Narrator::new(Arc::clone(shared), speaker.clone());
+            loops.spawn(work);
+            Voice::Narrated(narrator)
+        }
+        (VoiceSetting::Server { .. }, _) => Voice::Received,
+        _ => Voice::None,
     }
 }
 

@@ -126,3 +126,48 @@ it("leaves everything else to Dex, and whoever types alone", async () => {
   expect(answered).toHaveBeenCalledWith(1, "That is 4.");
   expect(field().value).toBe("write a long letter");
 });
+
+const send = (name: string, detail: unknown) =>
+  act(async () => void window.dispatchEvent(new CustomEvent(name, { detail })));
+
+it("shows what Dex has read, and copies all of it", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => void render(<Composer />));
+  await send("sheet", { type: "begins", request: "summarise this page" });
+  await waitFor(() => expect(isOpen()).toBe("true"));
+  expect(field().value).toBe("summarise this page");
+  await send("sheet", { type: "reads", source: "cats.example", is_whole: false });
+  screen.getByText("Reading cats.example…");
+  await send("sheet", { type: "adds", line: "# Cats" });
+  await send("sheet", { type: "adds", line: "- They sleep" });
+  expect(isForEyesOnly()).toBe(false);
+  await send("sheet", { type: "ends" });
+  expect(isForEyesOnly()).toBe(true);
+  screen.getByText("a part of it");
+  expect(document.activeElement).not.toBe(field());
+
+  // Whoever speaks to Dex sees that, and the text stays.
+  await send("hearing", "what about dogs");
+  expect(field().value).toBe("what about dogs");
+  screen.getByText("They sleep");
+  await send("hearing", null);
+  expect(field().value).toBe("summarise this page");
+
+  // It is still there for somebody who clicks on it, until they type.
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  screen.getByText("They sleep");
+  expect(isForEyesOnly()).toBe(false);
+  fireEvent.change(field(), { target: { value: "2 + 2" } });
+  expect(screen.queryByText("They sleep")).toBeNull();
+  screen.getByRole("option", { name: "2 + 2: 4" });
+});
+
+it("goes away again if there was nothing to read", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => void render(<Composer />));
+  await send("sheet", { type: "begins", request: "what's on my screen" });
+  await waitFor(() => expect(isOpen()).toBe("true"));
+  await send("sheet", { type: "ends" });
+  await waitFor(() => expect(closed).toHaveBeenCalled());
+  expect(isOpen()).toBe("false");
+});

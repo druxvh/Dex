@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dex_core::action::ActionId;
-use dex_core::event::{ActionRecord, ActionStatus, Caption, Event, Speaker};
+use dex_core::event::{ActionRecord, ActionStatus, AgentState, Caption, Event, Speaker};
 use dex_core::settings::Appearance;
 use dex_runtime::{Engine, StartError};
 use tauri::async_runtime::{spawn, spawn_blocking};
@@ -272,9 +272,17 @@ async fn forward_events(app: AppHandle) {
                 answer::look_up(&app, *id, text);
                 continue;
             }
+            Event::Sheet { part } => {
+                log(answer::read_out(&app, part));
+                continue;
+            }
+            // The box lies on the notch, so it shows what somebody is saying instead.
+            Event::Hearing { text } => log(answer::hear(&app, Some(text))),
+            Event::State { state } if *state != AgentState::Listening => {
+                log(answer::hear(&app, None));
+            }
             // Something new begins, and Dex may click where the last answer is.
-            Event::Hearing { .. }
-            | Event::Killed
+            Event::Killed
             | Event::Caption(Caption { speaker: Speaker::User, .. })
             | Event::Session { .. } => log(answer::dismiss(&app).map(drop)),
             _ => {}

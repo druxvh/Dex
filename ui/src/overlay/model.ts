@@ -146,6 +146,7 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
       return { ...overlay, highlights: [], work: null };
     case "appearance":
     case "lookup":
+    case "sheet":
     case "used":
       return overlay; // not something that happened to Dex
     case "problem":

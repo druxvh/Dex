@@ -930,6 +930,90 @@
     color: rgb(255 255 255 / 0.62);
   }
 
+  /* What Dex has read for the user. */
+  .sheet {
+    display: grid;
+    gap: 9px;
+    max-height: 420px;
+    padding: 17px 23px 19px;
+    overflow-y: auto;
+    border-top: 1px solid rgb(255 255 255 / 0.09);
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.22) transparent;
+  }
+
+  .sheet-title {
+    margin-bottom: 3px;
+    font-size: 19px;
+    font-weight: 600;
+    line-height: 25px;
+    letter-spacing: -0.018em;
+  }
+
+  .sheet-line {
+    position: relative;
+    font-size: 14.5px;
+    line-height: 21px;
+    color: rgb(255 255 255 / 0.78);
+  }
+
+  .sheet-line strong {
+    font-weight: 600;
+    color: #fff;
+  }
+
+  .sheet-line[data-type="heading"] {
+    margin-top: 5px;
+    font-weight: 600;
+    color: #fff;
+  }
+
+  .sheet-line[data-type="point"] {
+    padding-left: 17px;
+  }
+
+  .sheet-line[data-type="point"]::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    left: 1px;
+    width: 5px;
+    height: 5px;
+    border-radius: 1.5px;
+    background: var(--accent);
+  }
+
+  .sheet-extent {
+    margin-left: 9px;
+    color: rgb(255 255 255 / 0.5);
+  }
+
+  .sheet-waits {
+    display: grid;
+    gap: 11px;
+    padding: 5px 0;
+  }
+
+  .sheet-waits i {
+    display: block;
+    width: 88%;
+    height: 9px;
+    border-radius: 4px;
+    background: rgb(255 255 255 / 0.13);
+    animation: breathe 1.3s ease-in-out infinite alternate;
+  }
+
+  .sheet-waits i:nth-child(2) {
+    width: 94%;
+    animation-delay: 0.16s;
+  }
+
+  .sheet-waits i:nth-child(3) {
+    width: 61%;
+    animation-delay: 0.32s;
+  }
+
   /* The time that an answer stays, which stands still under the pointer. */
   .box-rest {
     display: block;
@@ -942,7 +1026,7 @@
     animation: run-out linear forwards;
   }
 
-  .box:hover .box-rest {
+  .box:is(:hover, [data-hears="true"]) .box-rest {
     animation-play-state: paused;
   }
 
@@ -1003,6 +1087,12 @@
 
   .box-choice .box-picked {
     border-radius: 7px;
+  }
+}
+
+@keyframes breathe {
+  from {
+    opacity: 0.45;
   }
 }
 

@@ -14,6 +14,7 @@ pub mod geometry;
 pub mod instant;
 pub mod kill;
 pub mod media;
+pub mod reading;
 pub mod safety;
 pub mod sentences;
 pub mod settings;

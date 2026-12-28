@@ -74,6 +74,12 @@ press <kbd>↵</kbd>. Much of what you type is worked out while you type, on you
 Or just say it: "Hey Dex, what's 100 dollars in rupees?" Dex tells you, and the box shows the answer for a
 moment without getting in your way. No AI model is asked for any of this, so it costs nothing.
 
+### Let it read for you
+
+"What's on my screen?", "summarise this page", "what is this email about?" Dex reads all of it, also what
+is scrolled out of sight, tells you in a sentence or two what it comes down to, and shows the points in
+the box. They stay for as long as it takes to read them, and one click copies them.
+
 ### Simple things happen at once
 
 "Open Safari, Notes and Spotify", "quit Mail", "open YouTube and play some jazz", "volume up", "mute",

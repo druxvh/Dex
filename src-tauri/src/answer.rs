@@ -1,4 +1,5 @@
-//! Shows in the box what was asked aloud, without taking the keyboard from anybody.
+//! Shows in the box what was asked aloud, or what Dex has read, without taking the keyboard from
+//! anybody.
 //!
 //! The user goes on working in another application meanwhile, and the window is larger than the box
 //! in it. So every click goes through, except right above the box: this follows the pointer for as
@@ -11,6 +12,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use dex_core::action::ActionId;
+use dex_core::reading::Sheet;
 use serde::Deserialize;
 use tauri::async_runtime::spawn;
 use tauri::{AppHandle, Manager as _, WebviewWindow};
@@ -61,6 +63,25 @@ pub(crate) fn look_up(app: &AppHandle, id: ActionId, text: &str) {
     if !matches!(asked, Some(Ok(()))) {
         app.state::<Dex>().engine.answer(id, None);
     }
+}
+
+/// Hands the page of the box what is new of something to read, and shows it when that begins.
+pub(crate) fn read_out(app: &AppHandle, part: &Sheet) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
+    let detail = serde_json::json!(part);
+    window.eval(format!("dispatchEvent(new CustomEvent('sheet', {{ detail: {detail} }}))"))?;
+    if matches!(part, Sheet::Begins { .. }) { show(app) } else { Ok(()) }
+}
+
+/// Tells the page of the box what somebody is saying to Dex while it shows an answer, or that they
+/// have stopped.
+pub(crate) fn hear(app: &AppHandle, text: Option<&str>) -> tauri::Result<()> {
+    if !app.state::<Dex>().answer.is_shown() {
+        return Ok(());
+    }
+    let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
+    let detail = serde_json::json!(text);
+    window.eval(format!("dispatchEvent(new CustomEvent('hearing', {{ detail: {detail} }}))"))
 }
 
 /// Brings the box to the front with an answer in it. Does nothing if the user is typing there.

@@ -27,6 +27,7 @@ use dex_core::command::Output;
 use dex_core::event::{Cue, DesktopContext};
 use dex_core::geometry::DisplayId;
 use dex_core::kill::{Generation, KillSwitch};
+use dex_core::reading::Text;
 use dex_core::safety::{Consent, Target};
 use dex_core::settings::PointerSpeed;
 use tokio::sync::oneshot;
@@ -183,6 +184,13 @@ impl Desktop {
         }
         self.run(move |hands| hands.perform(&action, target.as_ref(), generation)).await??;
         Ok(None)
+    }
+
+    /// Returns all of the text of the page or document in front, also what is scrolled out of sight,
+    /// or `None` if the application does not hand it out. Nothing on the screen changes.
+    pub async fn read(&self) -> Option<Text> {
+        // Not where the hands work, because a long page takes a while.
+        tokio::task::spawn_blocking(page::read).await.ok().flatten()
     }
 
     /// Returns the address of the web page in front, if there is one.

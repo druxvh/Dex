@@ -7,6 +7,7 @@ import type { Caption } from "./Caption";
 import type { Cue } from "./Cue";
 import type { DisplayId } from "./DisplayId";
 import type { Feeling } from "./Feeling";
+import type { Sheet } from "./Sheet";
 
 /**
  * Something that happened, for any loop or window that cares.
@@ -55,7 +56,11 @@ tasks: Array<string>, } | { "type": "feeling",
 /**
  * What it does to Dex.
  */
-feeling: Feeling, } | { "type": "lookup", 
+feeling: Feeling, } | { "type": "sheet", 
+/**
+ * What is new of it.
+ */
+part: Sheet, } | { "type": "lookup", 
 /**
  * Which question it is.
  */

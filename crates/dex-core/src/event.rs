@@ -7,6 +7,7 @@ use crate::action::{Action, ActionId};
 use crate::command::Output;
 use crate::geometry::{DisplayId, Point, Rect};
 use crate::kill::Generation;
+use crate::reading::{Sheet, Text};
 use crate::safety::Reason;
 use crate::settings::Appearance;
 
@@ -213,6 +214,11 @@ pub enum Event {
         /// What it does to Dex.
         feeling: Feeling,
     },
+    /// Something for the user to read in the box.
+    Sheet {
+        /// What is new of it.
+        part: Sheet,
+    },
     /// The agent asks whether the box has an answer to this, which would save the model.
     Lookup {
         /// Which question it is.
@@ -280,6 +286,8 @@ pub enum Query {
         /// What the user said.
         text: String,
     },
+    /// Everything there is to read in the page or document in front, also what is out of sight.
+    Page,
 }
 
 /// What the desktop has found out about a [`Query`].
@@ -293,6 +301,11 @@ pub enum Finding {
     Answer {
         /// What Dex says to it.
         say: String,
+    },
+    /// All of the text.
+    Page {
+        /// The text, which anybody can have written.
+        text: Text,
     },
 }
 
@@ -420,6 +433,11 @@ pub enum AgentMessage {
         id: ActionId,
         /// What the agent wants to know.
         query: Query,
+    },
+    /// Something for the user to read, apart from what Dex says.
+    Sheet {
+        /// What is new of it.
+        part: Sheet,
     },
     /// What the user has said so far.
     Hearing {

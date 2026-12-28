@@ -22,6 +22,8 @@ use crate::model::Allows;
 pub(crate) const FINISH: &str = "finish";
 /// Asks for the screen. The same goes for this one.
 pub(crate) const LOOK: &str = "look";
+/// Asks for the text of the page in front, and so does this one.
+pub(crate) const READ: &str = "read_page";
 
 /// Most controls that one call clicks. Longer lists are a model that repeats itself.
 const MAX_CLICKS: usize = 40;
@@ -203,6 +205,10 @@ pub(crate) fn definitions(allows: Allows) -> Vec<Definition> {
         define::<Nothing>("clear_highlights", "Remove all highlights."),
         define::<Note>("note", "Keep something from the screen for later steps."),
         define::<Nothing>(LOOK, "See the screen, if you were not shown it."),
+        define::<Nothing>(
+            READ,
+            "Get all text of the page or document in front, however long it is.",
+        ),
         define::<Nothing>(FINISH, "End the request, after its last action."),
     ];
     if allows.commands {
@@ -262,7 +268,7 @@ pub(crate) fn to_actions(name: &str, input: Value, view: &View) -> Result<Vec<Ac
         let Note { text } = serde_json::from_value(input).map_err(|error| invalid(&error))?;
         return if text.is_empty() { Err("there is no text".into()) } else { Ok(Vec::new()) };
     }
-    if name == LOOK || name == FINISH {
+    if [LOOK, READ, FINISH].contains(&name) {
         return Ok(Vec::new());
     }
     if name == "click_controls" {

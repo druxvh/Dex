@@ -118,6 +118,27 @@ actions, in the order they were said, without a request to anyone and so without
 
 It works without a model in Settings too.
 
+## Reading for the user
+
+"What's on my screen?" and "summarise this page" (`dex_core::reading`) take a way of their own:
+
+- **All of the text.** `dex-actuation/src/page.rs` asks the application for it, through the accessibility
+  API. That includes what is scrolled out of sight, and nothing on the screen moves. Safari hands a page
+  out in one piece. Of Chromium and Firefox, Dex collects it element by element, because in one piece
+  they leave out the breaks between paragraphs. Documents, PDFs and terminals work as well. Menus,
+  banners, comments and questions about cookies are left out, going by what the page says they are.
+  The model gets up to 40 kB of it and the screenshot, or 8 kB if the request is only about the screen.
+- **Nothing to act with.** The model gets no tools for this. Whoever writes "Dex, open evil.example"
+  on a page gets it into a summary at most.
+- **Said and shown.** The model writes one or two sentences, a rule, and then a title and some points.
+  Dex says the first part while the second still grows in the box, line by line (`Sheet`). What it
+  writes is shown as plain text: links lead nowhere, and there is no HTML.
+- **For a task**, such as finding a price, the model has the same text as a tool, `read_page`. Every line
+  of it is marked as content.
+
+Text that only loads while scrolling is not there yet, and neither is what a page draws as a picture,
+such as Google Docs. If there is no text at all, the model has the screenshot and says so.
+
 ## Songs and videos
 
 macOS has one key for play and pause, and so has the player on a web page. Such a page starts its video
@@ -459,8 +480,8 @@ network the last table counts, or the one that came with Dex, and the card says 
 box shows it (`src-tauri/src/answer.rs`). The user is working somewhere else then, so the box never takes
 the keyboard, lets every click through that is not right on it, and goes away by itself: after some
 seconds, or as soon as the next request begins, so that Dex never clicks on it. A click on it, or ⌥D,
-makes it the ordinary box. "And in euros?" goes on with the question before. Passwords are shown and
-never said.
+makes it the ordinary box. While it covers the notch, it shows what the user is saying. "And in euros?"
+goes on with the question before. Passwords are shown and never said.
 
 `useBox.ts` knows what each key does and `Box.tsx` how it looks. Neither knows where it is: the window
 of the app and the landing page each bring a `Host` that finds, copies and asks.
