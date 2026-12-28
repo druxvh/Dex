@@ -72,6 +72,16 @@ export const ipc = {
   closeComposer: () => invoke<void>("close_composer"),
   composerReady: () => invoke<ComposerStart>("composer_ready"),
   findApps: (text: string) => invoke<App[]>("find_apps", { text }),
+  /** What money is worth. The page checks it, as it comes from outside. */
+  loadRates: () => invoke<unknown>("load_rates"),
+  /**
+   * Answers what Dex asked in a `lookup` event: with what it should say, or with null if that is
+   * nothing the box knows. Shows the window of the box in the first case.
+   */
+  answered: (id: number, say: string | null) => invoke<void>("answered", { id, say }),
+  /** Where the box is in its window. Clicks next to it go to whatever is behind it. */
+  fitAnswer: (area: { x: number; y: number; width: number; height: number }) =>
+    invoke<void>("fit_answer", { area }),
   loadSettings: () => invoke<SettingsView>("load_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   /** Whether a key is stored. The key itself is never sent here. */

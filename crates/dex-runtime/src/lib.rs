@@ -7,6 +7,7 @@ mod actuate;
 mod approvals;
 pub mod apps;
 mod downlink;
+mod lookups;
 pub mod permissions;
 mod say;
 mod voice;
@@ -24,8 +25,8 @@ use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
 use dex_core::event::{
-    Abilities, AgentState, Attention, Caption, ClientMessage, Cue, DesktopContext, Event,
-    Speaker as Who,
+    Abilities, AgentState, Attention, Caption, ClientMessage, Cue, DesktopContext, Event, Finding,
+    Query, Speaker as Who,
 };
 use dex_core::geometry::{DisplayId, Rect};
 use dex_core::kill::{Generation, KillSwitch};
@@ -50,6 +51,7 @@ use tracing::{info, warn};
 use crate::actuate::actuate;
 use crate::approvals::Approvals;
 use crate::downlink::{Downlink, Voice};
+use crate::lookups::Lookups;
 use crate::voice::Narrator;
 
 /// Time between two looks at the frontmost application: at least the pause, and then until the
@@ -113,6 +115,7 @@ struct Shared {
     /// Dex has asked something since the user last spoke to it.
     asks: AtomicBool,
     approvals: Approvals,
+    lookups: Lookups,
     session: Mutex<Option<Session>>,
     /// The display that Dex looks at and draws on. `None` is the main one.
     display: watch::Sender<Option<DisplayId>>,
@@ -171,6 +174,23 @@ impl Shared {
     fn stay(&self) -> Stay<'_> {
         *self.stays.lock().unwrap_or_else(PoisonError::into_inner) = true;
         Stay(&self.stays)
+    }
+
+    /// Finds out something for the agent, and sends it back. The session goes on meanwhile.
+    fn find(&self, id: ActionId, query: Query) {
+        let Some(session) = self.session() else { return };
+        let finding = match query {
+            Query::Answer { text } => {
+                let answer = self.lookups.ask(id);
+                self.bus.publish(Event::Lookup { id, text });
+                async move { answer.await.map_or(Finding::Nothing, |say| Finding::Answer { say }) }
+            }
+        };
+        session.runtime.spawn(async move {
+            let finding = finding.await;
+            let _ =
+                session.uplink.send(Uplink::Message(ClientMessage::Found { id, finding })).await;
+        });
     }
 
     /// Notes whether Dex asks the user something. More can follow: "Should I? Just say yes."
@@ -372,6 +392,18 @@ impl Engine {
         session.uplink.send(Uplink::Message(message)).await.is_ok()
     }
 
+    /// Tells the agent that there is somebody who answers [`Event::Lookup`] with
+    /// [`Self::answer`]. Holds from the next session on.
+    pub fn offer_answers(&self) {
+        self.shared.lookups.offer();
+    }
+
+    /// Answers a [`Event::Lookup`] with what Dex is to say, or with `None` if it is nothing that
+    /// can be worked out.
+    pub fn answer(&self, id: ActionId, say: Option<String>) {
+        self.shared.lookups.answer(id, say);
+    }
+
     /// Approves or rejects the action the user is being asked about.
     ///
     /// Returns `false` if that question is no longer open.
@@ -446,7 +478,8 @@ impl Engine {
             if let Ok(display) = desktop.face(None).await {
                 shared.work_on(display);
             }
-            loops.spawn(announce(desktop.clone(), abilities(settings), uplink.clone()));
+            let abilities = abilities(settings, shared.lookups.are_offered());
+            loops.spawn(announce(desktop.clone(), abilities, uplink.clone()));
             if sees {
                 let screen = screen.subscribe();
                 loops.spawn(describe(
@@ -721,9 +754,10 @@ async fn pass_on(mut reported: mpsc::UnboundedReceiver<String>, bus: EventBus) {
 }
 
 /// Returns what the agent may count on, apart from the applications.
-fn abilities(settings: &Settings) -> Abilities {
+fn abilities(settings: &Settings, answers: bool) -> Abilities {
     Abilities {
         apps: Vec::new(),
+        answers,
         commands: settings.commands && settings.control != ControlMode::Guide,
         free: settings.control == ControlMode::FullControl,
     }
@@ -870,6 +904,7 @@ async fn describe(
 
 #[cfg(test)]
 mod tests {
+    use dex_core::event::AgentMessage;
     use dex_core::settings::{ModelChoice, Pace, Provider};
 
     use super::*;
@@ -1019,6 +1054,45 @@ mod tests {
         assert!(asks(Who::Agent, " Just say the colour."), "that is still to be answered");
         assert!(!asks(Who::User, "What time is it?"), "that is up to Dex");
         assert!(!asks(Who::Agent, "It is noon."));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_box_answers_instead_of_the_agent() {
+        let engine = Engine::default();
+        let mut events = engine.bus().subscribe();
+        let (desktop, mut agent) = dex_transport::local();
+        let ended = CancellationToken::new();
+        engine.connect(&silent(), desktop, JoinSet::new(), ended).await;
+        let query = Query::Answer { text: "2 + 2".into() };
+        for say in [Some("That is 4."), None] {
+            let id = ActionId(7);
+            let query = AgentMessage::Query { id, query: query.clone() };
+            agent.messages.send(query).await.unwrap();
+            let asked = Event::Lookup { id, text: "2 + 2".into() };
+            while events.recv().await.unwrap() != asked {}
+            engine.answer(id, say.map(str::to_owned));
+            let finding = say.map_or(Finding::Nothing, |say| Finding::Answer { say: say.into() });
+            let found = ClientMessage::Found { id, finding };
+            loop {
+                if let Uplink::Message(message @ ClientMessage::Found { .. }) =
+                    agent.uplink.recv().await.unwrap()
+                {
+                    assert_eq!(message, found);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_agent_learns_what_it_may_count_on() {
+        for control in [ControlMode::Guide, ControlMode::Guarded, ControlMode::FullControl] {
+            let settings = Settings { control, commands: true, ..Settings::default() };
+            let told = abilities(&settings, true);
+            assert_eq!(told.commands, control != ControlMode::Guide);
+            assert_eq!(told.free, control == ControlMode::FullControl);
+            assert!(told.answers && told.apps.is_empty());
+        }
     }
 
     #[tokio::test(start_paused = true)]

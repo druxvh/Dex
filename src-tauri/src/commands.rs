@@ -4,6 +4,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use dex_account::{Profile, Way, Ways};
+use dex_core::action::ActionId;
 use dex_core::event::Event;
 use dex_core::geometry::Rect;
 use dex_core::settings::{Appearance, KeySlot, ModelChoice, Settings};
@@ -13,13 +14,18 @@ use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, Manager as _, State, WebviewWindow};
 use tracing::warn;
 
+use crate::answer::{self, Area};
 use crate::glass::{self, Pane};
 use crate::history::Entry;
+use crate::rates::Row;
 use crate::suggest::Suggestion;
 use crate::{Dex, handle, windows};
 
 /// Longest typed request. Far more than anyone types, far less than what breaks a model.
 const MAX_REQUEST_CHARS: usize = 8_000;
+
+/// Longest answer that Dex says for the box.
+const MAX_ANSWER_CHARS: usize = 300;
 
 /// Entries of the history that settings shows.
 const HISTORY_SHOWN: u32 = 200;
@@ -106,6 +112,35 @@ pub(crate) async fn find_apps(dex: State<'_, Dex>, text: String) -> Result<Vec<S
     let suggestions = Arc::clone(&dex.suggestions);
     let find = move || suggestions.lock().unwrap_or_else(PoisonError::into_inner).find(&text);
     Ok(spawn_blocking(find).await?)
+}
+
+/// Returns what money is worth, or nothing if Dex has never heard.
+#[tauri::command]
+pub(crate) async fn load_rates(dex: State<'_, Dex>) -> Result<Option<Arc<[Row]>>> {
+    Ok(dex.rates.latest().await)
+}
+
+/// Answers a question of the agent with what Dex is to say, or with nothing. Whatever has an answer
+/// shows in the box.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri passes the handle and the state by value")]
+pub(crate) fn answered(
+    app: AppHandle,
+    dex: State<'_, Dex>,
+    id: ActionId,
+    say: Option<String>,
+) -> Result<()> {
+    let say = say.filter(|say| say.chars().count() <= MAX_ANSWER_CHARS);
+    let shown = say.as_ref().map_or(Ok(()), |_| answer::show(&app));
+    dex.engine.answer(id, say);
+    Ok(shown?)
+}
+
+/// Tells where the box is in its window, while it shows an answer.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri passes the handle by value")]
+pub(crate) fn fit_answer(app: AppHandle, area: Area) {
+    answer::fit(&app, area);
 }
 
 /// Blurs what is behind a part of the calling window. Runs on the main thread, because it is

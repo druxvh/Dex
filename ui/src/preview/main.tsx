@@ -57,6 +57,9 @@ mockIPC(
       const found = names.filter((name) => name.toLowerCase().startsWith(text.toLowerCase()));
       return found.map((name) => ({ name, icon: null }));
     }
+    // `dispatchEvent(new CustomEvent("lookup", { detail: { id: 1, text: "2 + 2" } }))` is what
+    // happens in the box when somebody asks that aloud.
+    if (command === "load_rates") return null;
     if (command === "load_history") return history;
     if (command === "load_settings") return settings;
     if (command === "has_key") return true;

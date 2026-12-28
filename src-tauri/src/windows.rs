@@ -10,7 +10,7 @@ use tauri::{
     WindowEvent,
 };
 
-use crate::Dex;
+use crate::{Dex, answer};
 
 pub(crate) const OVERLAY: &str = "overlay";
 pub(crate) const COMPOSER: &str = "composer";
@@ -52,11 +52,15 @@ pub(crate) fn fit_overlay(app: &AppHandle) -> tauri::Result<()> {
     app.get_webview_window(OVERLAY).map_or(Ok(()), |window| float(&window))
 }
 
-/// Shows the text field on the display where the user is, or folds it up if it is open.
+/// Shows the text field on the display where the user is, or folds it up if it is open. If it shows
+/// an answer, the user can type there from now on.
 pub(crate) fn toggle_composer(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(COMPOSER)
         && window.is_visible()?
     {
+        if app.state::<Dex>().answer.is_shown() {
+            return window.set_focus();
+        }
         return fold_composer(app, &window);
     }
     let app = app.clone();
@@ -84,17 +88,22 @@ pub(crate) fn create_composer(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(width, height)
         .focused(false)
         .visible(false)
+        // The first click on an answer already does what it says.
+        .accept_first_mouse(true)
         .build()?;
     raise(&window)?;
     let handle = app.clone();
-    window.on_window_event(move |event| {
+    window.on_window_event(move |event| match event {
+        WindowEvent::Focused(true) => crate::log(answer::adopt(&handle)),
         // Whoever clicks somewhere else is done with it, and has the focus where they want it.
-        if let WindowEvent::Focused(false) = event
-            && let Some(window) = handle.get_webview_window(COMPOSER)
-            && window.is_visible().unwrap_or(false)
-        {
-            crate::log(window.hide());
+        WindowEvent::Focused(false) => {
+            if let Some(window) = handle.get_webview_window(COMPOSER)
+                && window.is_visible().unwrap_or(false)
+            {
+                crate::log(window.hide());
+            }
         }
+        _ => {}
     });
     Ok(())
 }
@@ -129,7 +138,7 @@ fn fold_composer(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
 
 /// Returns where the composer goes: to the top of the display, on the side the user chose, because
 /// its box grows out of the notch.
-fn composer_place(app: &AppHandle) -> Option<LogicalPosition<f64>> {
+pub(crate) fn composer_place(app: &AppHandle) -> Option<LogicalPosition<f64>> {
     let (corner, width) = stage(app)?;
     let room = width - COMPOSER_SIZE.0;
     let dex = app.state::<Dex>();
@@ -178,13 +187,17 @@ fn from_top(bottom: f64, height: f64, main_height: f64) -> f64 {
 /// Hides the text field and gives the focus back to the application the user was in.
 pub(crate) fn hide_composer(app: &AppHandle) -> tauri::Result<()> {
     app.state::<Dex>().folding.store(false, Ordering::Relaxed);
+    // An answer never had the focus.
+    if answer::dismiss(app)? {
+        return Ok(());
+    }
     let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
     window.hide()?;
     release_focus(app)
 }
 
 #[cfg(target_os = "macos")]
-fn remember_focus(app: &AppHandle) {
+pub(crate) fn remember_focus(app: &AppHandle) {
     let front = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
     let dex = app.state::<Dex>();
     *dex.previous_app.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -192,7 +205,22 @@ fn remember_focus(app: &AppHandle) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn remember_focus(_app: &AppHandle) {}
+pub(crate) fn remember_focus(_app: &AppHandle) {}
+
+/// Returns the window behind one of Tauri's. Only for the main thread, `None` everywhere else.
+#[cfg(target_os = "macos")]
+pub(crate) fn appkit(
+    window: &WebviewWindow,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    objc2::MainThreadMarker::new()?;
+    let pointer = window.ns_window().ok()?;
+    #[expect(unsafe_code, reason = "Tauri hands out the window as a raw pointer")]
+    // SAFETY: `ns_window` returns the live NSWindow behind `window`, and AppKit may only be used on
+    // the main thread, which is where this is. The result keeps it alive.
+    unsafe {
+        objc2::rc::Retained::retain(pointer.cast())
+    }
+}
 
 /// Lets the user go on where they were, once one of Dex's windows is gone.
 #[cfg(target_os = "macos")]
@@ -331,19 +359,11 @@ fn screen(
 /// Puts the composer above the menu bar, the notch and its handle, on every space.
 #[cfg(target_os = "macos")]
 fn raise(window: &WebviewWindow) -> tauri::Result<()> {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
+    use objc2_app_kit::{NSStatusWindowLevel, NSWindowCollectionBehavior};
 
     let target = window.clone();
     window.run_on_main_thread(move || {
-        if MainThreadMarker::new().is_none() {
-            return;
-        }
-        let Ok(pointer) = target.ns_window() else { return };
-        #[expect(unsafe_code, reason = "Tauri hands out the window as a raw pointer")]
-        // SAFETY: `ns_window` returns the live NSWindow behind `target`, which outlives this
-        // closure, and AppKit may only be used on the main thread, which is where this runs.
-        let window = unsafe { &*pointer.cast::<NSWindow>() };
+        let Some(window) = appkit(&target) else { return };
         window.setLevel(NSStatusWindowLevel + 3);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -362,16 +382,12 @@ fn raise(_window: &WebviewWindow) -> tauri::Result<()> {
 #[cfg(target_os = "macos")]
 fn float(window: &WebviewWindow) -> tauri::Result<()> {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
+    use objc2_app_kit::{NSStatusWindowLevel, NSWindowCollectionBehavior};
 
     let target = window.clone();
     window.run_on_main_thread(move || {
         let Some(marker) = MainThreadMarker::new() else { return };
-        let Ok(pointer) = target.ns_window() else { return };
-        #[expect(unsafe_code, reason = "Tauri hands out the window as a raw pointer")]
-        // SAFETY: `ns_window` returns the live NSWindow behind `target`, which outlives this
-        // closure, and AppKit may only be used on the main thread, which is where this runs.
-        let window = unsafe { &*pointer.cast::<NSWindow>() };
+        let Some(window) = appkit(&target) else { return };
         window.setLevel(NSStatusWindowLevel + 1);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces

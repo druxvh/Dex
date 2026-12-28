@@ -3,17 +3,37 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PLAIN_LOOK } from "../lib/look";
 import { Composer } from "./Composer";
 
-const sendText = vi.hoisted(() => vi.fn<(text: string) => Promise<void>>());
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    disconnect() {}
+  },
+);
+
+const { sendText, answered, closed } = vi.hoisted(() => ({
+  sendText: vi.fn<(text: string) => Promise<void>>(),
+  answered: vi.fn<(id: number, say: string | null) => void>(),
+  closed: vi.fn<() => void>(),
+}));
 vi.mock("../lib/ipc", () => ({
   ipc: {
+    loadRates: async () => null,
+    fitAnswer: async () => {},
+    answered: async (id: number, say: string | null) => answered(id, say),
     composerReady: async () => ({ active: true, inset: 0, look: PLAIN_LOOK }),
     findApps: async () => [],
-    closeComposer: async () => {},
+    closeComposer: async () => closed(),
     setGlass: async () => {},
     sendText,
   },
 }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  answered.mockClear();
+  closed.mockClear();
+});
 
 const isOpen = () => document.querySelector(".box")?.getAttribute("data-open");
 
@@ -39,4 +59,70 @@ it("opens again if a request is refused right away", async () => {
 it("stays folded if its window is gone by then", async () => {
   await askWith(false);
   expect(isOpen()).toBe("false");
+});
+
+/** What Dex does when somebody asks something aloud. */
+async function hear(text: string, id = 1) {
+  const event = new CustomEvent("lookup", { detail: { id, text } });
+  await act(async () => void window.dispatchEvent(event));
+  await waitFor(() => expect(answered).toHaveBeenCalled());
+}
+const field = () => screen.getByRole<HTMLInputElement>("combobox");
+const isForEyesOnly = () => document.querySelector(".box-rest") !== null;
+
+it("shows an answer to what is asked aloud, and does not take the keyboard", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => void render(<Composer />));
+  await hear("What is 47 times 19?", 7);
+  expect(answered).toHaveBeenCalledWith(7, "That is 893.");
+  await waitFor(() => expect(isOpen()).toBe("true"));
+  expect(field().value).toBe("What is 47 times 19?");
+  expect(document.activeElement).not.toBe(field());
+  screen.getByRole("option", { name: "47 times 19: 893" });
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  expect(isForEyesOnly()).toBe(true);
+  // React listens for the second name here, because jsdom knows no animations.
+  for (const name of ["animationend", "webkitAnimationEnd"]) {
+    fireEvent(document.querySelector(".box-rest") as Element, new Event(name, { bubbles: true }));
+  }
+  expect(isOpen()).toBe("false");
+  await waitFor(() => expect(closed).toHaveBeenCalled());
+});
+
+it("becomes the box that a key opens once the user clicks on it", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => void render(<Composer />));
+  await hear("2 + 2");
+  await waitFor(() => expect(isForEyesOnly()).toBe(true));
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  expect(isForEyesOnly()).toBe(false);
+  expect(document.activeElement).toBe(field());
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+});
+
+it("shows what Dex says, also if it is left to chance", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => void render(<Composer />));
+  await hear("pick a number between 1 and 999999999");
+  const said = answered.mock.lastCall?.[1]?.replace(/\D/g, "");
+  await waitFor(() => screen.getByRole("option", { name: `From 1 to 999999999: ${said}` }));
+  answered.mockClear();
+  await hear("password 20");
+  expect(answered).toHaveBeenCalledWith(1, "Here it is.");
+});
+
+it("leaves everything else to Dex, and whoever types alone", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => void render(<Composer />));
+  await hear("write a poem", 3);
+  expect(answered).toHaveBeenCalledWith(3, null);
+  expect(isOpen()).toBe("false");
+
+  answered.mockClear();
+  focus.mockReturnValue(true);
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  fireEvent.change(field(), { target: { value: "write a long letter" } });
+  await hear("2 + 2");
+  expect(answered).toHaveBeenCalledWith(1, "That is 4.");
+  expect(field().value).toBe("write a long letter");
 });

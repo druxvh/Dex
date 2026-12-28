@@ -930,6 +930,22 @@
     color: rgb(255 255 255 / 0.62);
   }
 
+  /* The time that an answer stays, which stands still under the pointer. */
+  .box-rest {
+    display: block;
+    height: 2px;
+    margin: 0 7px 5px;
+    border-radius: 2px;
+    background: var(--accent);
+    opacity: 0.55;
+    transform-origin: left;
+    animation: run-out linear forwards;
+  }
+
+  .box:hover .box-rest {
+    animation-play-state: paused;
+  }
+
   .box-does {
     flex: 1;
     min-width: 0;
@@ -987,6 +1003,12 @@
 
   .box-choice .box-picked {
     border-radius: 7px;
+  }
+}
+
+@keyframes run-out {
+  to {
+    transform: scaleX(0);
   }
 }
 

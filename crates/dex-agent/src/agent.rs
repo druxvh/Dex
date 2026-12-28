@@ -11,7 +11,7 @@ use dex_core::attention::{self, Order};
 use dex_core::command::Output;
 use dex_core::event::{
     Abilities, ActionStatus, AgentMessage, AgentState, Attention, Caption, ClientMessage,
-    DesktopContext, Speaker,
+    DesktopContext, Finding, Query, Speaker,
 };
 use dex_core::geometry::DisplayId;
 use dex_core::instant;
@@ -55,6 +55,10 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// empty for a while before it is complete.
 const OPENING: (Duration, Duration, Duration) =
     (Duration::from_millis(1_500), Duration::from_millis(600), Duration::from_millis(3_000));
+/// How long the box may take to work something out. It can have to ask for the rates of the day.
+const LOOKUP: Duration = Duration::from_millis(1_800);
+/// Longest request, in bytes, that can be a matter of calculation.
+const LONGEST_SUM: usize = 200;
 /// Pause between the parts of one step, such as the click on a field and the text for it.
 const WITHIN: Duration = Duration::from_millis(80);
 /// How long to wait for the first picture after a rest.
@@ -114,15 +118,15 @@ impl Agent {
     pub async fn run(self, end: AgentEnd) {
         let AgentEnd { mut uplink, screen, messages, speech } = end;
         let (context_tx, context) = watch::channel(DesktopContext::default());
-        let (results_tx, results) = mpsc::channel(16);
+        let (replies_tx, replies) = mpsc::channel(16);
         let mut listener = self.ears.clone().map(Listener::new);
         let mut desk = Desk {
             agent: Arc::new(self),
             screen,
             context_tx,
             context,
-            results_tx,
-            results: Arc::new(tokio::sync::Mutex::new(results)),
+            replies_tx,
+            replies: Arc::new(tokio::sync::Mutex::new(replies)),
             messages,
             speech,
             history: Vec::new(),
@@ -133,6 +137,7 @@ impl Agent {
             waiting: VecDeque::new(),
             apps: Arc::default(),
             allows: Allows::default(),
+            has_box: false,
         };
         let mut was_engaged = false;
         loop {
@@ -185,9 +190,9 @@ struct Desk {
     screen: watch::Receiver<Option<Frame>>,
     context_tx: watch::Sender<DesktopContext>,
     context: watch::Receiver<DesktopContext>,
-    results_tx: mpsc::Sender<(ActionId, Outcome)>,
+    replies_tx: mpsc::Sender<(ActionId, Reply)>,
     /// A turn owns the receiver while it runs. The lock is never contended.
-    results: Arc<tokio::sync::Mutex<mpsc::Receiver<(ActionId, Outcome)>>>,
+    replies: Arc<tokio::sync::Mutex<mpsc::Receiver<(ActionId, Reply)>>>,
     messages: mpsc::Sender<AgentMessage>,
     speech: mpsc::Sender<AudioChunk>,
     history: Vec<Exchange>,
@@ -203,6 +208,8 @@ struct Desk {
     /// What is installed on the desktop.
     apps: Arc<[String]>,
     allows: Allows,
+    /// The desktop can work something out without a model.
+    has_box: bool,
 }
 
 impl Desk {
@@ -222,16 +229,21 @@ impl Desk {
                     listener.know(running, &self.apps);
                 }
             }
-            Uplink::Message(ClientMessage::Abilities(Abilities { apps, commands, free })) => {
+            Uplink::Message(ClientMessage::Abilities(abilities)) => {
+                let Abilities { apps, commands, free, answers } = abilities;
                 self.apps = apps.into();
                 self.allows = Allows { commands, free };
+                self.has_box = answers;
                 if let Some(listener) = listener {
                     listener.know(&self.context_tx.borrow().running, &self.apps);
                 }
             }
+            // Full only if a turn stopped reading, and then nobody needs it.
             Uplink::Message(ClientMessage::ActionResult { id, status, output }) => {
-                // Full only if a turn stopped reading, and then nobody needs it.
-                let _ = self.results_tx.try_send((id, (status, output)));
+                let _ = self.replies_tx.try_send((id, Reply::Done((status, output))));
+            }
+            Uplink::Message(ClientMessage::Found { id, finding }) => {
+                let _ = self.replies_tx.try_send((id, Reply::Found(finding)));
             }
             Uplink::Message(ClientMessage::Cancel) => {
                 self.recording = None;
@@ -388,7 +400,7 @@ impl Desk {
             history: self.history.clone(),
             screen: self.screen.clone(),
             context: self.context.clone(),
-            results: Arc::clone(&self.results),
+            replies: Arc::clone(&self.replies),
             messages: self.messages.clone(),
             speech: self.speech.clone(),
             progress: Arc::clone(&progress),
@@ -397,6 +409,7 @@ impl Desk {
             renewed: self.renewed.subscribe(),
             apps: Arc::clone(&self.apps),
             allows: self.allows,
+            has_box: self.has_box,
             is_about_window: false,
             printed: Printed::Nothing,
             sees: false,
@@ -493,7 +506,7 @@ struct Turn {
     history: Vec<Exchange>,
     screen: watch::Receiver<Option<Frame>>,
     context: watch::Receiver<DesktopContext>,
-    results: Arc<tokio::sync::Mutex<mpsc::Receiver<(ActionId, Outcome)>>>,
+    replies: Arc<tokio::sync::Mutex<mpsc::Receiver<(ActionId, Reply)>>>,
     messages: mpsc::Sender<AgentMessage>,
     speech: mpsc::Sender<AudioChunk>,
     progress: Arc<Mutex<Progress>>,
@@ -503,6 +516,8 @@ struct Turn {
     /// Never shown to the model, except for those that the request may be about.
     apps: Arc<[String]>,
     allows: Allows,
+    /// See [`Desk::has_box`].
+    has_box: bool,
     /// The request needs the title of the window.
     is_about_window: bool,
     printed: Printed,
@@ -514,6 +529,13 @@ struct Turn {
 
 /// What became of an action, and what it printed if it was a command.
 type Outcome = (ActionStatus, Option<Output>);
+
+/// What the desktop sends back for something with an identifier.
+#[derive(Debug)]
+enum Reply {
+    Done(Outcome),
+    Found(Finding),
+}
 
 /// How far something that a command printed has come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -570,7 +592,7 @@ impl Turn {
             self.do_at_once(actions.into_iter().skip(done)).await;
             return Ok(());
         }
-        if let Some(answer) = sums::answer(&told) {
+        if let Some(answer) = self.work_out(&told).await {
             return self.say(answer).await;
         }
 
@@ -635,6 +657,40 @@ impl Turn {
             conversation.answer(results, seen.as_ref());
         }
         Err(ServiceError::Stopped(format!("no result after {MAX_STEPS} steps")))
+    }
+
+    /// Returns what can be said to a request that is a matter of calculation. The box shows it, if
+    /// there is one.
+    async fn work_out(&mut self, request: &str) -> Option<String> {
+        if self.has_box && request.len() <= LONGEST_SUM {
+            let query = Query::Answer { text: request.to_owned() };
+            if let Finding::Answer { say } = self.find(query, LOOKUP).await {
+                info!("worked out without the model");
+                return Some(say);
+            }
+        }
+        sums::answer(request)
+    }
+
+    /// Asks the desktop something, and waits so long for an answer.
+    async fn find(&mut self, query: Query, patience: Duration) -> Finding {
+        self.next_action += 1;
+        let id = ActionId(self.next_action);
+        let mut replies = self.replies.lock().await;
+        if self.messages.send(AgentMessage::Query { id, query }).await.is_err() {
+            return Finding::Nothing;
+        }
+        let found = async {
+            while let Some((of, reply)) = replies.recv().await {
+                match reply {
+                    Reply::Found(finding) if of == id => return finding,
+                    // Of an interrupted turn.
+                    _ => debug!(%of, "ignored a late reply"),
+                }
+            }
+            Finding::Nothing
+        };
+        timeout(patience, found).await.unwrap_or_default()
     }
 
     /// Says something that needs no model.
@@ -944,16 +1000,17 @@ impl Turn {
         let generation = self.generation.max(*self.renewed.borrow());
         let after_output = self.printed == Printed::Read;
         self.progress.lock().unwrap_or_else(PoisonError::into_inner).acted = true;
-        let mut results = self.results.lock().await;
+        let mut replies = self.replies.lock().await;
         let display = self.display;
         let act = AgentMessage::Act { id, action, after_output, generation, display };
         self.messages.send(act).await.ok()?;
-        // Results of an interrupted turn may still be in the queue.
-        while let Some((of, (status, output))) = results.recv().await {
-            if of != id {
-                debug!(%of, "ignored a late result");
+        // Replies to an interrupted turn may still be in the queue, and to a question that nobody
+        // waits for any more.
+        while let Some((of, reply)) = replies.recv().await {
+            let (Reply::Done((status, output)), true) = (reply, of == id) else {
+                debug!(%of, "ignored a late reply");
                 continue;
-            }
+            };
             if !matches!(status, ActionStatus::AwaitingApproval { .. } | ActionStatus::Running) {
                 return Some((status, output));
             }
@@ -1438,6 +1495,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_the_box_knows_needs_no_model() {
+        let (mut desktop, server) = start_with_model().await;
+        let abilities = Abilities { answers: true, ..Abilities::default() };
+        let abilities = ClientMessage::Abilities(abilities);
+        desktop.uplink.send(Uplink::Message(abilities)).await.unwrap();
+        for (request, knows) in [("Hey Dex, 100 dollars in rupees", true), ("a poem", false)] {
+            ask(&desktop, request).await;
+            let mut said = String::new();
+            loop {
+                match desktop.messages.recv().await.unwrap() {
+                    AgentMessage::Query { id, query: Query::Answer { text } } => {
+                        assert!(request.ends_with(&text), "{text}");
+                        let say = "It is 9,283 rupees.".to_owned();
+                        let finding =
+                            if knows { Finding::Answer { say } } else { Finding::Nothing };
+                        // One that is late belongs to nobody.
+                        for id in [ActionId(id.0 - 1), id] {
+                            let found = ClientMessage::Found { id, finding: finding.clone() };
+                            desktop.uplink.send(Uplink::Message(found)).await.unwrap();
+                        }
+                    }
+                    AgentMessage::Caption(Caption { speaker: Speaker::Agent, delta, .. }) => {
+                        said.push_str(&delta);
+                    }
+                    message if is_idle(&message) => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(said, if knows { "It is 9,283 rupees." } else { "Sure." });
+            let requests = server.received_requests().await.unwrap().len();
+            assert_eq!(requests, usize::from(!knows), "{request}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_box_that_does_not_react_is_not_waited_for() {
+        let (mut turn, _screen, _context, mut desktop) = turn();
+        let (_replies, replies) = mpsc::channel(1);
+        turn.replies = Arc::new(tokio::sync::Mutex::new(replies));
+        turn.has_box = true;
+        let from = Instant::now();
+        assert_eq!(turn.work_out("2 plus 2").await.as_deref(), Some("That is 4."));
+        assert_eq!(from.elapsed(), LOOKUP);
+        assert!(matches!(desktop.messages.try_recv(), Ok(AgentMessage::Query { .. })));
+        // Nobody calculates with a whole letter.
+        assert_eq!(turn.work_out(&"a ".repeat(LONGEST_SUM)).await, None);
+        assert!(desktop.messages.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn one_unclear_part_hands_the_whole_request_to_the_model() {
         let (mut desktop, server) = start_with_model().await;
         ask(&desktop, "open Notes and write a poem").await;
@@ -1848,8 +1955,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_parts_of_a_step_run_in_order_until_one_fails() {
         let (mut turn, _screen, _context, mut desktop) = turn();
-        let (results, results_rx) = mpsc::channel(1);
-        turn.results = Arc::new(tokio::sync::Mutex::new(results_rx));
+        let (replies, replies_rx) = mpsc::channel(1);
+        turn.replies = Arc::new(tokio::sync::Mutex::new(replies_rx));
         let key = |key| Action::Hotkey { modifiers: Vec::new(), key };
         let call = |id: &str, actions| ToolCall {
             id: id.into(),
@@ -1868,7 +1975,7 @@ mod tests {
                 let failed = ActionStatus::Failed { message: "no such key".into() };
                 let status = if key == Key::Home { failed } else { ActionStatus::Done };
                 done.push(key);
-                results.send((id, (status, None))).await.unwrap();
+                replies.send((id, Reply::Done((status, None)))).await.unwrap();
                 if done.len() == 2 {
                     break;
                 }
@@ -1962,7 +2069,7 @@ mod tests {
             history: Vec::new(),
             screen,
             context,
-            results: Arc::new(tokio::sync::Mutex::new(mpsc::channel(1).1)),
+            replies: Arc::new(tokio::sync::Mutex::new(mpsc::channel(1).1)),
             messages: end.messages,
             speech: end.speech,
             progress: Arc::default(),
@@ -1971,6 +2078,7 @@ mod tests {
             renewed: watch::channel(Generation::default()).1,
             apps: Arc::default(),
             allows: Allows::default(),
+            has_box: false,
             is_about_window: false,
             printed: Printed::Nothing,
             sees: false,

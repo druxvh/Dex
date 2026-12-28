@@ -213,6 +213,13 @@ pub enum Event {
         /// What it does to Dex.
         feeling: Feeling,
     },
+    /// The agent asks whether the box has an answer to this, which would save the model.
+    Lookup {
+        /// Which question it is.
+        id: ActionId,
+        /// What the user said.
+        text: String,
+    },
     /// The user started speaking over the agent.
     BargeIn,
     /// The kill switch fired.
@@ -260,6 +267,32 @@ pub struct Control {
     pub center: crate::geometry::Point,
 }
 
+/// Something the agent wants to know from the desktop. Nothing changes there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Query {
+    /// What the box makes of a text, such as a sum or an amount of money. If it has an answer, the
+    /// box also shows it.
+    Answer {
+        /// What the user said.
+        text: String,
+    },
+}
+
+/// What the desktop has found out about a [`Query`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Finding {
+    /// Nothing, or not in time.
+    #[default]
+    Nothing,
+    /// The box shows an answer.
+    Answer {
+        /// What Dex says to it.
+        say: String,
+    },
+}
+
 /// What Dex can do on a desktop, and what the user lets it do.
 ///
 /// All of this only helps the agent. What is allowed is up to the desktop.
@@ -273,6 +306,8 @@ pub struct Abilities {
     pub commands: bool,
     /// The user wants no questions: Dex has full control. The model must not ask any either.
     pub free: bool,
+    /// There is a box that can work something out: see [`Query::Answer`].
+    pub answers: bool,
 }
 
 /// Which words are meant for Dex.
@@ -328,6 +363,13 @@ pub enum ClientMessage {
         #[serde(default)]
         output: Option<Output>,
     },
+    /// What came of a [`AgentMessage::Query`].
+    Found {
+        /// Which one.
+        id: ActionId,
+        /// What it is.
+        finding: Finding,
+    },
     /// The desktop has stopped, as [`AgentMessage::Stop`] asked. What the user said after that may
     /// have the old stamp, and needs this one.
     Stopped {
@@ -368,6 +410,13 @@ pub enum AgentMessage {
         /// `None` if it looked at none, and then it is the one with the focused window.
         #[serde(default)]
         display: Option<DisplayId>,
+    },
+    /// A question to the desktop.
+    Query {
+        /// Identifier to use in [`ClientMessage::Found`].
+        id: ActionId,
+        /// What the agent wants to know.
+        query: Query,
     },
     /// What the user has said so far.
     Hearing {

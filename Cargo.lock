@@ -1280,6 +1280,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "reqwest 0.13.5",
  "rusqlite",
  "secrecy",
  "serde",
@@ -1294,6 +1295,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "wiremock",
 ]
 
 [[package]]

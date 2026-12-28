@@ -91,6 +91,9 @@ impl Downlink {
                                 return;
                             }
                         }
+                        Some(AgentMessage::Query { id, query }) => {
+                            self.shared.find(id, query);
+                        }
                         Some(AgentMessage::Hearing { text }) => {
                             self.shared.bus.publish(Event::Hearing { text });
                         }

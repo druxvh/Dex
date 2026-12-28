@@ -414,13 +414,25 @@ notch is, and nothing once the notch has settled. Other systems get a darker tin
 ⌥D, or a click on the notch, opens a field that grows out of the notch (`ui/src/composer`). While
 somebody types, it suggests in this order:
 
-- **An answer.** `answers/` works out sums, percentages, units, dates, times elsewhere, colours, dice,
-  passwords and codes, in the page itself. Nothing of that leaves the Mac, costs a token or gets into
-  the history. A text that could be a request, such as "open 2 tabs", gets no answer. Currencies
-  aren't converted, because rates would have to come from somewhere.
+- **An answer.** `answers/` works out sums, percentages, units, money, dates, times elsewhere, colours,
+  dice, passwords and codes, in the page itself. Nothing of that leaves the Mac, costs a token or gets
+  into the history. A text that could be a request, such as "open 2 tabs", gets no answer.
 - **Applications** whose names the text begins. The page may only look for them (`find_apps`). Picking
   one sends "open Safari" as a request like any other, so it passes the same rules.
 - **Dex**, with the text as a request. ⌘↵ picks that at once.
+
+**What money is worth** comes from [Frankfurter](https://frankfurter.dev), which needs no key
+(`src-tauri/src/rates.rs`). Dex gets one table with every currency, when somebody first asks about money
+and then every six hours. So the server learns that somebody wants to know, and not what. Without a
+network the last table counts, or the one that came with Dex, and the card says which day it is from.
+
+**Asked aloud**, the same questions get the same answers. The agent asks the desktop first
+(`Query::Answer`), and only what the box doesn't know goes on to the model. Dex says the answer and the
+box shows it (`src-tauri/src/answer.rs`). The user is working somewhere else then, so the box never takes
+the keyboard, lets every click through that is not right on it, and goes away by itself: after some
+seconds, or as soon as the next request begins, so that Dex never clicks on it. A click on it, or ⌥D,
+makes it the ordinary box. "And in euros?" goes on with the question before. Passwords are shown and
+never said.
 
 `useBox.ts` knows what each key does and `Box.tsx` how it looks. Neither knows where it is: the window
 of the app and the landing page each bring a `Host` that finds, copies and asks.

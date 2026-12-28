@@ -61,6 +61,7 @@ press <kbd>↵</kbd>. Much of what you type is worked out while you type, on you
 | Type                                 | And get                                 |
 | ------------------------------------ | --------------------------------------- |
 | `15% of 240`, `₹1,200 + 18%`         | the sum                                 |
+| `$100 in rupees`, `euro rate`        | 160 currencies, with the rates of today |
 | `10 km in miles`, `5'11 in cm`       | lengths, weights, data and much more    |
 | `3pm London in Tokyo`                | times elsewhere                         |
 | `45 days from today`                 | dates                                   |
@@ -69,6 +70,9 @@ press <kbd>↵</kbd>. Much of what you type is worked out while you type, on you
 
 <kbd>↵</kbd> copies the answer, <kbd>⌘K</kbd> shows what else can be done with it, and
 <kbd>⌘↵</kbd> asks Dex whatever you typed.
+
+Or just say it: "Hey Dex, what's 100 dollars in rupees?" Dex tells you, and the box shows the answer for a
+moment without getting in your way. No AI model is asked for any of this, so it costs nothing.
 
 ### Simple things happen at once
 

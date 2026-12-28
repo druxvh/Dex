@@ -3,10 +3,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod answer;
 mod commands;
 mod glass;
 mod handle;
 mod history;
+mod rates;
 mod speed;
 mod store;
 mod suggest;
@@ -18,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dex_core::action::ActionId;
-use dex_core::event::{ActionRecord, ActionStatus, Event};
+use dex_core::event::{ActionRecord, ActionStatus, Caption, Event, Speaker};
 use dex_core::settings::Appearance;
 use dex_runtime::{Engine, StartError};
 use tauri::async_runtime::{spawn, spawn_blocking};
@@ -31,8 +33,10 @@ use tracing::{error, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::account::Account;
+use crate::answer::Answer;
 use crate::commands::Permission;
 use crate::history::{History, Recorder};
+use crate::rates::Rates;
 use crate::store::Store;
 use crate::suggest::Suggestions;
 
@@ -67,6 +71,10 @@ struct Dex {
     folding: AtomicBool,
     /// Finds applications while somebody types.
     suggestions: Arc<Mutex<Suggestions>>,
+    /// What money is worth.
+    rates: Rates,
+    /// What the box shows to something that was asked aloud.
+    answer: Answer,
 }
 
 fn main() {
@@ -79,6 +87,9 @@ fn main() {
             commands::overlay_ready,
             commands::composer_ready,
             commands::find_apps,
+            commands::load_rates,
+            commands::answered,
+            commands::fit_answer,
             commands::set_glass,
             commands::notch_bounds,
             commands::send_text,
@@ -130,6 +141,8 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
         previous_app: Mutex::default(),
         folding: AtomicBool::default(),
         suggestions: Arc::default(),
+        rates: Rates::new(app.path().app_cache_dir()?.join("rates.json")),
+        answer: Answer::default(),
     });
 
     let app = app.handle();
@@ -139,6 +152,7 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
     spawn(account::renew(app.clone()));
     windows::create_overlay(app)?;
     windows::create_composer(app)?;
+    app.state::<Dex>().engine.offer_answers();
     let toggle_item = create_tray(app)?;
     spawn(follow_session(app.clone(), toggle_item));
 
@@ -253,6 +267,18 @@ async fn forward_events(app: AppHandle) {
             Event::Session { .. } => None,
             _ => asking,
         };
+        match &event {
+            Event::Lookup { id, text } => {
+                answer::look_up(&app, *id, text);
+                continue;
+            }
+            // Something new begins, and Dex may click where the last answer is.
+            Event::Hearing { .. }
+            | Event::Killed
+            | Event::Caption(Caption { speaker: Speaker::User, .. })
+            | Event::Session { .. } => log(answer::dismiss(&app).map(drop)),
+            _ => {}
+        }
         // Before the window hears of it, and before anything is drawn there.
         if matches!(event, Event::Session { active: true } | Event::Display { .. }) {
             log(windows::fit_overlay(&app));

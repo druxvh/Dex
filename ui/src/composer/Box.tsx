@@ -30,12 +30,19 @@ type Props = {
   panel?: Ref<HTMLDivElement>;
   field?: Ref<HTMLInputElement>;
   onFocus?: () => void;
+  /**
+   * How many milliseconds it stays, if it only shows an answer, and what happens then. There is
+   * nothing about keys in it meanwhile, because the keyboard is somewhere else.
+   */
+  stays?: { ms: number; onEnd: () => void } | null;
 };
 
 /** The box: a field, and what can be done with what is typed into it. */
 export function Box(props: Props) {
   const { box, look, open, hangs = true, fromNotch = true, inset = 0, panel, field } = props;
-  const { text, results, picked, problem, copied, menu, result } = box;
+  const { stays = null } = props;
+  const { text, picked, problem, copied, menu, result } = box;
+  const results = stays === null ? box.results : box.results.filter(({ answer }) => answer);
   const id = useId();
   const { appearance } = look;
   const { background } = appearance;
@@ -48,7 +55,13 @@ export function Box(props: Props) {
   const corners = hangs
     ? { borderBottomLeftRadius: radius, borderBottomRightRadius: radius }
     : { borderRadius: 14 };
-  const mood: Mood = problem ? "worried" : copied ? "happy" : "idle";
+  const mood: Mood = problem
+    ? "worried"
+    : copied
+      ? "happy"
+      : stays !== null && open
+        ? "speaking"
+        : "idle";
   // They follow the text, and then the line that is picked.
   const toward =
     text === "" ? null : { x: Math.min(1, 0.3 + text.length / FAR), y: Math.min(1, picked / 3) };
@@ -118,7 +131,7 @@ export function Box(props: Props) {
                 );
               })}
             </div>
-            <Footer box={box} />
+            {stays === null ? <Footer box={box} /> : <Rest key={text} {...stays} />}
             {/* Says the answer to those who cannot see it. */}
             <p role="status" className="sr-only">
               {result.answer && `${result.answer.asked}: ${result.answer.value}`}
@@ -171,6 +184,18 @@ function Line({ id, result, isPicked, onPick, onRun, order }: LineProps & { orde
       <span className="box-title">{result.title}</span>
       <span className="box-hint">{result.hint}</span>
     </motion.div>
+  );
+}
+
+/** How long an answer still stays. It waits for whoever has the pointer on it. */
+function Rest({ ms, onEnd }: { ms: number; onEnd: () => void }) {
+  return (
+    <span
+      className="box-rest"
+      style={{ animationDuration: `${ms}ms` }}
+      onAnimationEnd={onEnd}
+      aria-hidden="true"
+    />
   );
 }
 

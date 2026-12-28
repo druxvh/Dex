@@ -145,6 +145,7 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
       // They are fractions of the display that Dex has left.
       return { ...overlay, highlights: [], work: null };
     case "appearance":
+    case "lookup":
     case "used":
       return overlay; // not something that happened to Dex
     case "problem":
