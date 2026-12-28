@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dex_actuation::{ActuationError, Desktop};
-use dex_core::action::{Action, ActionId};
+use dex_core::action::{Action, ActionId, Playback};
 use dex_core::command::Output;
 use dex_core::event::{ActionRecord, ActionStatus, ClientMessage, Event};
 use dex_core::geometry::DisplayId;
@@ -68,6 +68,8 @@ pub(crate) trait Hands: Send + Sync + 'static {
     /// Returns whether another application is sending sound to the speakers, or `None` if nobody
     /// can tell.
     fn is_playing(&self) -> impl Future<Output = Option<bool>> + Send;
+    /// Returns whether something plays that a key can pause.
+    fn plays_media(&self) -> impl Future<Output = bool> + Send;
     /// Returns whether the page in front begins to play without a click.
     fn starts_by_itself(&self) -> impl Future<Output = bool> + Send;
     /// Acts only if `target`, as [`Self::target_of`] returned it, is still what would be hit.
@@ -112,6 +114,10 @@ impl Hands for Option<Desktop> {
         tokio::task::spawn_blocking(playback::others_play).await.unwrap_or(None)
     }
 
+    async fn plays_media(&self) -> bool {
+        tokio::task::spawn_blocking(playback::players_play).await.unwrap_or(false)
+    }
+
     async fn starts_by_itself(&self) -> bool {
         let Some(desktop) = self else { return false };
         desktop.address().await.is_some_and(|address| video::starts_by_itself(&address))
@@ -143,8 +149,15 @@ struct Gate<H> {
     shared: Arc<Shared>,
     rules: Rules<'static>,
     hands: H,
-    /// When Dex last did something that can start a video.
-    opened: Mutex<Option<Instant>>,
+    opened: Mutex<Option<Opened>>,
+}
+
+/// What Dex last did that can start a video.
+#[derive(Debug, Clone, Copy)]
+struct Opened {
+    at: Instant,
+    /// Something played before that, and may be all that plays now.
+    over_music: bool,
 }
 
 impl<H: Hands> Gate<H> {
@@ -225,12 +238,17 @@ impl<H: Hands> Gate<H> {
                 consent = Consent::User;
             }
         }
-        if let Some(status) = self.spare(act, target.as_ref()).await {
+        if let Some(status) = self.spare(act, target.as_ref(), consent).await {
             return Some(silent(status));
         }
         self.publish(act, summary.to_owned(), ActionStatus::Running);
         if media::opens(&act.action) {
-            *self.opened.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+            let mut over_music = self.hands.is_playing().await == Some(true);
+            if over_music && matches!(act.action, Action::PlayVideo { .. }) {
+                over_music = !self.make_room(act, consent).await;
+            }
+            let opened = Opened { at: Instant::now(), over_music };
+            *self.opened.lock().unwrap_or_else(PoisonError::into_inner) = Some(opened);
         }
         let done = self.hands.perform(act.action.clone(), target, consent, act.generation).await;
         Some(silent(match done {
@@ -254,9 +272,25 @@ impl<H: Hands> Gate<H> {
         }))
     }
 
+    /// Pauses what plays, because whoever asks for another song does not want to hear two at once.
+    /// Returns whether it did.
+    async fn make_room(&self, act: &Act, consent: Consent) -> bool {
+        let pause = Action::Playback { to: Playback::Pause };
+        let is_allowed =
+            consent == Consent::User || evaluate(&pause, None, self.rules) == Verdict::Allow;
+        is_allowed
+            && self.hands.plays_media().await
+            && self.hands.perform(pause, None, consent, act.generation).await.is_ok()
+    }
+
     /// Returns what became of an action that would pause what has just begun, or change nothing.
     /// `None` means that it is worth doing.
-    async fn spare(&self, act: &Act, target: Option<&Target>) -> Option<ActionStatus> {
+    async fn spare(
+        &self,
+        act: &Act,
+        target: Option<&Target>,
+        consent: Consent,
+    ) -> Option<ActionStatus> {
         let effect = Effect::of(&act.action, target)?;
         let mut playing = self.hands.is_playing().await;
         if effect == Effect::Stops {
@@ -264,7 +298,7 @@ impl<H: Hands> Gate<H> {
             return (playing == Some(false)).then_some(ActionStatus::Done);
         }
         let opened = *self.opened.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_since = |time| opened.is_some_and(|opened| opened.elapsed() < time);
+        let is_since = |time| opened.is_some_and(|opened| opened.at.elapsed() < time);
         if playing != Some(true) && is_since(media::LOADING) && self.hands.starts_by_itself().await
         {
             while playing != Some(true) && is_since(media::LOADING) {
@@ -280,8 +314,14 @@ impl<H: Hands> Gate<H> {
         }
         match effect {
             Effect::Starts if playing == Some(true) => Some(ActionStatus::Done),
+            // The user has seen what this one is.
+            Effect::Toggles if consent == Consent::User => None,
             Effect::Toggles if playing == Some(true) && is_since(media::JUST_BEGUN) => {
-                Some(ActionStatus::Failed { message: media::PLAYS_ALREADY.to_owned() })
+                // With music in the background, this is most likely about something else.
+                let is_about_it = opened.is_some_and(|opened| !opened.over_music)
+                    || self.hands.starts_by_itself().await;
+                is_about_it
+                    .then(|| ActionStatus::Failed { message: media::PLAYS_ALREADY.to_owned() })
             }
             _ => None,
         }
@@ -377,6 +417,8 @@ mod tests {
         plays_after: Arc<Mutex<Option<usize>>>,
         /// The page in front has a player.
         is_player: bool,
+        /// Whatever plays is people who talk to each other.
+        is_call: bool,
     }
 
     /// A display that has been unplugged.
@@ -408,7 +450,8 @@ mod tests {
             consent: Consent,
             _: Generation,
         ) -> Result<Option<Output>, ActuationError> {
-            assert!(target.is_some(), "knows what was approved");
+            let is_media = matches!(action, Action::Playback { .. });
+            assert!(target.is_some() || is_media, "knows what was approved");
             *self.consent.lock().unwrap() = Some(consent);
             let mut changes = self.changes.lock().unwrap();
             if *changes > 0 {
@@ -431,6 +474,10 @@ mod tests {
                 return Some(false);
             }
             Some(looks.is_some())
+        }
+
+        async fn plays_media(&self) -> bool {
+            !self.is_call
         }
 
         async fn starts_by_itself(&self) -> bool {
@@ -747,7 +794,10 @@ mod tests {
         actions: &[Action],
     ) -> (ActionStatus, Vec<Action>) {
         let plays_after = Arc::new(Mutex::new(plays_after));
-        let hands = FakeHands { plays_after, is_player, ..FakeHands::default() };
+        run_with(FakeHands { plays_after, is_player, ..FakeHands::default() }, actions).await
+    }
+
+    async fn run_with(hands: FakeHands, actions: &[Action]) -> (ActionStatus, Vec<Action>) {
         let mut rig = Rig::with_hands(&["Pause (k)"], FREE, hands);
         let mut last = ActionStatus::Running;
         for (id, action) in (1..).zip(actions) {
@@ -781,6 +831,39 @@ mod tests {
                 "{action} while it plays: {plays}"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_song_replaces_the_one_that_plays() {
+        let play = Action::PlayVideo { search: "halo".into() };
+        for (plays, is_call, expected) in [
+            (Some(0), false, vec![PAUSE, play.clone()]),
+            // The key would start some music in the middle of it.
+            (Some(0), true, vec![play.clone()]),
+            (None, false, vec![play.clone()]),
+        ] {
+            let plays_after = Arc::new(Mutex::new(plays));
+            let hands = FakeHands { plays_after, is_call, ..FakeHands::default() };
+            assert_eq!(run_with(hands, slice::from_ref(&play)).await.1, expected);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn music_in_the_background_keeps_nobody_from_the_space_bar() {
+        let click = Action::Click {
+            at: Point::CENTER,
+            button: MouseButton::Left,
+            double: false,
+            name: None,
+            into: false,
+        };
+        // It shows a file in the Finder.
+        let (status, performed) = while_playing(Some(0), false, &[click.clone(), SPACE]).await;
+        assert_eq!((status, performed.len()), (ActionStatus::Done, 2));
+        // On the page of a video, it can have begun meanwhile.
+        let (status, performed) = while_playing(Some(0), true, &[click, SPACE]).await;
+        assert!(matches!(status, ActionStatus::Failed { .. }), "{status:?}");
+        assert_eq!(performed.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

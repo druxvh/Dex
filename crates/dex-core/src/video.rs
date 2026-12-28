@@ -91,10 +91,19 @@ pub fn search(words: &str) -> Result<WebAddress, NotAWebsite> {
 /// Returns whether an address is the page with the results for `words`.
 #[must_use]
 pub fn is_search(address: &str, words: &str) -> bool {
-    on_youtube(address).is_some_and(|url| {
-        url.path() == "/results"
-            && url.query_pairs().any(|(name, value)| name == "search_query" && value == words)
+    on_youtube(address).filter(is_results).is_some_and(|url| {
+        url.query_pairs().any(|(name, value)| name == "search_query" && value == words)
     })
+}
+
+/// Returns whether an address is a page with the results of any search.
+#[must_use]
+pub fn has_results(address: &str) -> bool {
+    on_youtube(address).as_ref().is_some_and(is_results)
+}
+
+fn is_results(url: &Url) -> bool {
+    url.path() == "/results"
 }
 
 /// Returns the position of the best result among the links of a page, and the video behind it.
@@ -147,8 +156,10 @@ mod tests {
             assert!(page.as_str().ends_with(ONLY_VIDEOS), "{page}");
             assert!(is_search(page.as_str(), words), "{page}");
             assert!(!is_search(page.as_str(), "something else"));
+            assert!(has_results(page.as_str()));
         }
         assert!(!is_search("https://evil.example/results?search_query=a", "a"));
+        assert!(!has_results("https://evil.example/results?search_query=a") && !has_results(FIRST));
         assert!(!is_search(FIRST, "a"));
     }
 

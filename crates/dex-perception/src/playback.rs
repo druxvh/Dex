@@ -15,6 +15,53 @@ pub fn others_play() -> Option<bool> {
     None
 }
 
+/// Returns whether what plays comes from something that plays songs and videos, and not from a call or
+/// a game. The key for play and pause reaches only those: with nothing else it would start the music.
+///
+/// Blocks for a few milliseconds.
+#[must_use]
+pub fn players_play() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::names_of_playing().iter().any(|name| is_player(name));
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Returns whether an identifier belongs to a browser or a player, or to a part of one.
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "nothing names them"))]
+fn is_player(identifier: &str) -> bool {
+    const PLAYERS: [&str; 26] = [
+        "ai.perplexity.comet",
+        "app.zen-browser",
+        "com.amazon.music",
+        "com.apple.music",
+        "com.apple.podcasts",
+        "com.apple.quicktimeplayer",
+        "com.apple.safari",
+        "com.apple.tv",
+        "com.apple.webkit",
+        "com.brave.browser",
+        "com.colliderli.iina",
+        "com.deezer",
+        "com.google.chrome",
+        "com.kagi.kagimacos",
+        "com.microsoft.edgemac",
+        "com.openai.atlas",
+        "com.operasoftware",
+        "com.soundcloud",
+        "com.spotify",
+        "com.tidal",
+        "com.vivaldi",
+        "company.thebrowser",
+        "org.chromium",
+        "org.mozilla",
+        "org.videolan.vlc",
+        "tv.plex",
+    ];
+    let identifier = identifier.to_lowercase();
+    PLAYERS.iter().any(|player| identifier.starts_with(player))
+}
+
 /// Returns whether the sound comes out of headphones with a cable, so that no microphone hears it.
 /// Those without one look like any other wireless speaker.
 #[must_use]
@@ -35,22 +82,56 @@ mod macos {
         AudioObjectPropertyAddress, AudioObjectPropertySelector, kAudioDevicePropertyDataSource,
         kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyProcessObjectList,
         kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-        kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+        kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
         kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
     };
+
+    use objc2_core_foundation::{CFRetained, CFString};
 
     /// What the built-in output calls its socket.
     const HEADPHONES: u32 = u32::from_be_bytes(*b"hdpn");
 
     /// `None` if the system does not know the property.
     pub(super) fn others_play() -> Option<bool> {
+        playing().map(|playing| !playing.is_empty())
+    }
+
+    /// Returns the identifiers of all applications that play something.
+    pub(super) fn names_of_playing() -> Vec<String> {
+        let playing = playing().unwrap_or_default().into_iter();
+        playing.filter_map(name).collect()
+    }
+
+    /// Returns what other applications play with.
+    fn playing() -> Option<Vec<AudioObjectID>> {
         let system = AudioObjectID::try_from(kAudioObjectSystemObject).ok()?;
-        let processes = read_list(system, kAudioHardwarePropertyProcessObjectList)?;
+        let mut processes = read_list(system, kAudioHardwarePropertyProcessObjectList)?;
         let own = std::process::id();
-        Some(processes.into_iter().any(|process| {
+        processes.retain(|&process| {
             read(process, kAudioProcessPropertyIsRunningOutput) == Some(1)
                 && read(process, kAudioProcessPropertyPID) != Some(own)
-        }))
+        });
+        Some(processes)
+    }
+
+    #[expect(unsafe_code, reason = "CoreAudio has no safe interface")]
+    fn name(process: AudioObjectID) -> Option<String> {
+        let mut name: *const CFString = null();
+        let mut size = u32::try_from(size_of_val(&name)).ok()?;
+        // SAFETY: all pointers are to live values, and this property is one reference to a text.
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                process,
+                NonNull::from(&global(kAudioProcessPropertyBundleID)),
+                0,
+                null(),
+                NonNull::from(&mut size),
+                NonNull::from(&mut name).cast(),
+            )
+        };
+        let name = NonNull::new(name.cast_mut()).filter(|_| status == 0)?;
+        // SAFETY: on success the caller owns the reference.
+        Some(unsafe { CFRetained::from_raw(name) }.to_string())
     }
 
     pub(super) fn is_on_headphones() -> bool {
@@ -143,7 +224,23 @@ mod macos {
             let system = AudioObjectID::try_from(kAudioObjectSystemObject).unwrap();
             assert_eq!(read(system, 0), None);
             assert_eq!(read_list(system, 0), None);
-            let _ = (others_play(), is_on_headphones()); // whatever this computer is playing
+            // Whatever this computer is playing.
+            let _ = (others_play(), names_of_playing(), is_on_headphones());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_is_no_player() {
+        for player in ["com.brave.Browser.helper", "com.apple.WebKit.GPU", "com.spotify.client"] {
+            assert!(is_player(player), "{player}");
+        }
+        for other in ["us.zoom.xos", "com.microsoft.teams2", "com.apple.FaceTime", ""] {
+            assert!(!is_player(other), "{other}");
         }
     }
 }

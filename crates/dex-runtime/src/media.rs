@@ -53,13 +53,13 @@ impl Effect {
     }
 }
 
-/// Returns whether a button is called "Play (k)", "Pause keyboard shortcut k" or the like. "Play
-/// all" and "Play next" do more than that.
+/// Returns whether a button is called "Play (k)", "Play keyboard shortcut k" or the like. "Play all"
+/// and "Play next" do more than that, and whoever presses "Pause" means it.
 fn is_play_button(name: &str) -> bool {
     let name = name.to_lowercase();
     let is_word = |word: &&str| !word.is_empty();
     let mut words = name.split(|c: char| !c.is_alphanumeric()).filter(is_word);
-    matches!(words.next(), Some("play" | "pause"))
+    words.next() == Some("play")
         && words.all(|word| ["k", "video", "keyboard", "shortcut", "space"].contains(&word))
 }
 
@@ -106,7 +106,8 @@ mod tests {
             (press(&[], Key::Char('j')), None, None),
             (press(&[], Key::Space), Some(Target { editable: true, ..named("Search") }), None),
             (click.clone(), Some(named("Play (k)")), Some(Effect::Toggles)),
-            (click.clone(), Some(named("Pause keyboard shortcut k")), Some(Effect::Toggles)),
+            (click.clone(), Some(named("Play keyboard shortcut k")), Some(Effect::Toggles)),
+            (click.clone(), Some(named("Pause (k)")), None),
             (click.clone(), Some(named("Play")), Some(Effect::Toggles)),
             (click.clone(), Some(named("Play all")), None),
             (click.clone(), Some(named("Player settings")), None),

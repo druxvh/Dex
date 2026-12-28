@@ -210,6 +210,11 @@ pub(crate) fn open(
     wait_for(|| progress(&app.path), &check, PATIENCE)
 }
 
+/// Returns the process of the user's browser, if it is open.
+pub(crate) fn browser_process() -> Option<i32> {
+    running(&browser()?.path)
+}
+
 /// Opens a website in the user's browser.
 pub(crate) fn visit(
     address: &WebAddress,

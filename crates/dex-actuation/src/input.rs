@@ -128,8 +128,13 @@ impl Hands {
         generation: Generation,
     ) -> Result<(), ActuationError> {
         let result = self.carry_out(action, approved, generation);
-        (self.on_cue)(Cue::Rest);
+        self.rest();
         result
+    }
+
+    /// Takes the marks off the screen, because the hands have nothing more to do.
+    pub(crate) fn rest(&mut self) {
+        (self.on_cue)(Cue::Rest);
     }
 
     fn carry_out(
@@ -202,6 +207,8 @@ impl Hands {
                 if *to != Playback::Pause && page::press_play(self, generation)? {
                     return Ok(());
                 }
+                // Looking for that takes a while.
+                self.check(generation)?;
                 // It works for whatever played last, like the one on the keyboard.
                 self.enigo.key(enigo::Key::MediaPlayPause, Direction::Click).map_err(refused)
             }

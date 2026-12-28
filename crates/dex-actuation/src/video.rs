@@ -3,20 +3,23 @@
 //! Every way to start a video by hand also pauses one that is running, and a page starts its video
 //! by itself, a moment after it was opened. So Dex presses one result, and then waits. Only if the
 //! browser does not let the page begin does it press the button that the page shows for that.
+//!
+//! All of this happens in the browser, wherever the user is by then: whoever goes on with their work
+//! does not get the browser in front of it a second time.
 
 use std::time::Duration;
 
 use dex_core::kill::Generation;
-use dex_core::video;
+use dex_core::video::{self, Video};
 use tokio::time::{Instant, sleep};
 
-use crate::page::{self, Player};
+use crate::page::{self, Player, Shows};
 use crate::{ActuationError, Desktop, apps};
 
 /// How long a search may take to show its results.
 const RESULTS: Duration = Duration::from_secs(9);
-/// How long the page of a video may take to show a player.
-const PLAYER: Duration = Duration::from_millis(3_500);
+/// How long the browser may take to leave the results after one was pressed.
+const LEAVING: Duration = Duration::from_millis(3_500);
 /// How long to look whether the video starts by itself.
 const START: Duration = Duration::from_secs(9);
 /// How long the button to start it has to be there. It can show for a moment while a page loads.
@@ -43,36 +46,50 @@ pub(crate) async fn play(
             None => wait(desktop, generation).await?,
         }
     };
-    if !is_pressed || !has_player(desktop, generation).await? {
+    if !is_pressed || has_stayed(desktop, &video, generation).await? {
         let address = video.address().map_err(|error| ActuationError::Input(error.to_string()))?;
         desktop.run(move |hands| apps::visit(&address, || hands.check(generation))).await??;
     }
     // Nobody has to wait for this. If Dex is stopped meanwhile, it leaves the page alone.
     let desktop = desktop.clone();
-    tokio::spawn(async move { help(&desktop, generation).await });
+    tokio::spawn(async move { help(&desktop, video, generation).await });
     Ok(())
 }
 
-/// Returns whether the page in front gets a player soon.
-async fn has_player(desktop: &Desktop, generation: Generation) -> Result<bool, ActuationError> {
+/// Returns whether the browser still shows the results, although one of them was pressed. If it shows
+/// anything else, the press has worked, and opening the video as well would play it twice.
+async fn has_stayed(
+    desktop: &Desktop,
+    video: &Video,
+    generation: Generation,
+) -> Result<bool, ActuationError> {
     let start = Instant::now();
-    while start.elapsed() < PLAYER {
-        if desktop.run(|_| page::player()).await? != Player::Missing {
-            return Ok(true);
+    loop {
+        let wanted = video.clone();
+        let shows = desktop.run(move |_| page::shows(&wanted)).await?;
+        if shows == Shows::Video {
+            return Ok(false);
+        }
+        if start.elapsed() > LEAVING {
+            return Ok(shows == Shows::Results);
         }
         wait(desktop, generation).await?;
     }
-    Ok(false)
 }
 
 /// Starts the video if the browser keeps the page from doing it.
-async fn help(desktop: &Desktop, generation: Generation) -> Result<(), ActuationError> {
+async fn help(
+    desktop: &Desktop,
+    video: Video,
+    generation: Generation,
+) -> Result<(), ActuationError> {
     let start = Instant::now();
     let mut since: Option<Instant> = None;
     while start.elapsed() < START {
-        if desktop.run(|_| page::player()).await? == Player::Blocked {
+        let wanted = video.clone();
+        if desktop.run(move |_| page::player(&wanted)).await? == Player::Blocked {
             if since.get_or_insert_with(Instant::now).elapsed() > BLOCKED {
-                desktop.run(move |hands| page::press_play(hands, generation)).await??;
+                desktop.run(move |hands| page::press_play_of(hands, &video, generation)).await??;
                 return Ok(());
             }
         } else {

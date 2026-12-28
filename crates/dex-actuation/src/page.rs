@@ -12,12 +12,14 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    Element, Largest, Player, address, front, largest, player, press, press_best, press_play, read,
-    search,
+    Element, Largest, Player, Shows, address, front, largest, player, press, press_best,
+    press_play, press_play_of, read, search, shows,
 };
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::{Player, address, player, press_best, press_play, read};
+pub(crate) use fallback::{
+    Player, Shows, address, player, press_best, press_play, press_play_of, read, shows,
+};
 
 #[cfg(target_os = "macos")]
 #[expect(unsafe_code, reason = "the accessibility API is a C interface")]
@@ -72,21 +74,47 @@ mod macos {
         Running,
     }
 
-    /// Returns the address of the page in front.
-    pub(crate) fn address() -> Option<String> {
-        attribute::<CFURL>(&*page()?, "AXURL").map(|url| url.string().to_string())
+    /// What the browser shows after one of the results of a search was pressed.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Shows {
+        /// The results, as if nothing had happened.
+        Results,
+        /// The video.
+        Video,
+        /// Something else, or nobody can tell.
+        Other,
     }
 
-    /// Presses the best result for `words`, if the page in front has any. Returns which video that
+    /// Returns the address of the page in front.
+    pub(crate) fn address() -> Option<String> {
+        address_of(&*page()?)
+    }
+
+    fn address_of(page: &AXUIElement) -> Option<String> {
+        attribute::<CFURL>(page, "AXURL").map(|url| url.string().to_string())
+    }
+
+    /// Returns what the browser shows, wherever the user is.
+    pub(crate) fn shows(video: &Video) -> Shows {
+        let address = browser_page().and_then(|page| address_of(&page)).unwrap_or_default();
+        if Video::at(&address).as_ref() == Some(video) {
+            Shows::Video
+        } else if video::has_results(&address) {
+            Shows::Results
+        } else {
+            Shows::Other
+        }
+    }
+
+    /// Presses the best result for `words`, if the browser shows any. Returns which video that
     /// is, and whether it was pressed. If not, it can still be opened by its address.
     pub(crate) fn press_best(
         hands: &mut Hands,
         words: &str,
         generation: Generation,
     ) -> Result<Option<(Video, bool)>, ActuationError> {
-        let Some(page) = page() else { return Ok(None) };
-        let at = attribute::<CFURL>(&page, "AXURL").map(|url| url.string().to_string());
-        if !at.is_some_and(|at| video::is_search(&at, words)) {
+        let Some(page) = browser_page() else { return Ok(None) };
+        if !address_of(&page).is_some_and(|at| video::is_search(&at, words)) {
             return Ok(None);
         }
         let mut elements = search(&page, "AXLinkSearchKey");
@@ -110,9 +138,9 @@ mod macos {
         }
     }
 
-    /// Returns how far the player of the page in front is.
-    pub(crate) fn player() -> Player {
-        let Some(page) = page() else { return Player::Missing };
+    /// Returns how far the player of a video is, if the browser shows that one.
+    pub(crate) fn player(video: &Video) -> Player {
+        let Some(page) = page_of(video) else { return Player::Missing };
         let buttons = search(&page, "AXButtonSearchKey");
         if buttons.iter().any(|button| is_large_play(button)) {
             return Player::Blocked;
@@ -124,18 +152,44 @@ mod macos {
         if is_there { Player::Running } else { Player::Missing }
     }
 
-    /// Presses the large button that a page shows if the browser did not let it start. It is gone
-    /// once a video has started, so this can't pause one. Returns whether there was one.
+    /// Presses the large button that the page of a video shows if the browser did not let it start.
+    /// Returns whether there was one.
+    pub(crate) fn press_play_of(
+        hands: &mut Hands,
+        video: &Video,
+        generation: Generation,
+    ) -> Result<bool, ActuationError> {
+        page_of(video).map_or(Ok(false), |page| press_large_play(hands, &page, generation))
+    }
+
+    /// The same for whatever video is in front. Other websites have such a button for a video among
+    /// other things, and any page can call one of its own like that.
     pub(crate) fn press_play(
         hands: &mut Hands,
         generation: Generation,
     ) -> Result<bool, ActuationError> {
-        let Some(page) = page() else { return Ok(false) };
-        let buttons = search(&page, "AXButtonSearchKey");
+        let page = page()
+            .filter(|page| address_of(page).is_some_and(|address| Video::at(&address).is_some()));
+        page.map_or(Ok(false), |page| press_large_play(hands, &page, generation))
+    }
+
+    /// The button is gone once a video has started, so this can't pause one.
+    fn press_large_play(
+        hands: &mut Hands,
+        page: &Element,
+        generation: Generation,
+    ) -> Result<bool, ActuationError> {
+        let buttons = search(page, "AXButtonSearchKey");
         match buttons.iter().find(|button| is_large_play(button)) {
             Some(button) => press(hands, button, generation),
             None => Ok(false),
         }
+    }
+
+    /// Returns the page of a video, if the browser shows it.
+    fn page_of(video: &Video) -> Option<Element> {
+        let page = browser_page()?;
+        (Video::at(&address_of(&page)?).as_ref() == Some(video)).then_some(page)
     }
 
     fn is_large_play(button: &AXUIElement) -> bool {
@@ -161,8 +215,9 @@ mod macos {
         element: &Element,
         generation: Generation,
     ) -> Result<bool, ActuationError> {
+        let can_press = offers(element, "AXPress");
         hands.check(generation)?;
-        if offers(element, "AXPress") {
+        if can_press {
             // SAFETY: the element and the name are valid objects.
             let status = unsafe { element.perform_action(&CFString::from_static_str("AXPress")) };
             return Ok(status == AXError::Success);
@@ -215,6 +270,17 @@ mod macos {
     /// Returns the page that takes up most of the window in front.
     fn page() -> Option<Element> {
         largest(front()?.window).page.map(|(_, page)| page)
+    }
+
+    /// The same for the window that the user's browser has in front, which can be behind others.
+    fn browser_page() -> Option<Element> {
+        let process = crate::apps::browser_process()?;
+        // SAFETY: any process id is valid; for a dead process every question fails.
+        let app = unsafe { AXUIElement::new_application(process) };
+        ask_for_web_pages(&app);
+        let window: Element =
+            attribute(&app, "AXFocusedWindow").or_else(|| attribute(&app, "AXMainWindow"))?;
+        largest(window).page.map(|(_, page)| page)
     }
 
     /// What takes up most of a window, of each kind, and how much of it that is.
@@ -667,8 +733,30 @@ mod fallback {
         None
     }
 
-    pub(crate) fn player() -> Player {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Shows {
+        #[expect(dead_code, reason = "nothing can tell")]
+        Results,
+        #[expect(dead_code, reason = "nothing can tell")]
+        Video,
+        Other,
+    }
+
+    pub(crate) fn shows(_video: &Video) -> Shows {
+        Shows::Other
+    }
+
+    pub(crate) fn player(_video: &Video) -> Player {
         Player::Missing
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "the same as on macOS")]
+    pub(crate) fn press_play_of(
+        _hands: &mut Hands,
+        _video: &Video,
+        _generation: Generation,
+    ) -> Result<bool, ActuationError> {
+        Ok(false)
     }
 
     #[expect(clippy::unnecessary_wraps, reason = "the same as on macOS")]
