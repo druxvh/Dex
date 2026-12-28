@@ -148,6 +148,8 @@ pub struct Observation {
     pub allows: Allows,
     /// The screen can be seen, but the model has to ask for it.
     pub held_back: bool,
+    /// Dex listens to what the Mac plays, because the user has asked for that.
+    pub listens: bool,
     /// What the model is there for.
     pub purpose: Purpose,
 }
@@ -216,12 +218,26 @@ impl Observation {
         View { size, controls }
     }
 
+    /// Returns what the model has to know about that, or it would say that it has stopped.
+    const fn hearing(&self) -> &'static str {
+        if self.listens {
+            " Dex is listening to the sound for the user. Only they can end that, by saying: that's \
+             enough."
+        } else {
+            ""
+        }
+    }
+
     fn describe(&self, units: Units) -> String {
         let (width, height) = self.size(units);
         let context = &self.context;
         let mut text = match units {
             _ if self.held_back => format!("Call {} if you need to see the screen.", tools::LOOK),
-            _ if width == 0 => return "The screen is not visible right now.".to_owned(),
+            _ if width == 0 => {
+                let mut text = "The screen is not visible right now.".to_owned();
+                text.push_str(self.hearing());
+                return text;
+            }
             Units::Pixels => format!("Screenshot: {width}x{height} pixels."),
             Units::Thousandths => {
                 format!(
@@ -239,6 +255,7 @@ impl Observation {
         if context.is_playing {
             text.push_str(" Sound is playing.");
         }
+        text.push_str(self.hearing());
         if !self.held_back && !context.controls.is_empty() {
             text.push_str("\nControls:");
             for (number, control) in (1..).zip(&context.controls) {
@@ -523,6 +540,7 @@ mod tests {
             similar: vec!["Photoshop".into()],
             allows: Allows::default(),
             held_back: false,
+            listens: false,
             purpose: Purpose::Act,
         };
         let text = seen.describe(Units::Pixels);

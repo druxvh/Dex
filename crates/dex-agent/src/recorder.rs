@@ -7,12 +7,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dex_core::action::ActionId;
 use dex_core::kill::Generation;
 use dex_core::media::MIC_SAMPLE_RATE;
 use dex_core::sound::Span;
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::sync::{Notify, watch};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::ServiceError;
 use crate::listener::{Hear, SHORTEST};
@@ -25,6 +27,8 @@ const SECOND: usize = MIC_SAMPLE_RATE as usize;
 const PIECE: usize = SECOND * 25;
 /// A piece ends at the quietest place in its last seconds, so that no word is cut in half.
 const SEAM: usize = SECOND * 5;
+/// The same if somebody asks about it in between. People go on talking while that takes a moment.
+const SHORT_SEAM: usize = SECOND * 2;
 /// Length of what counts as a place.
 const PLACE: usize = SECOND / 10;
 /// How much to listen to for a question about this moment.
@@ -55,6 +59,10 @@ const GAP: &str = "[some of it is missing here]";
 /// How much of the end of the text is for a question in between, in bytes. Those are about ten
 /// minutes.
 const SO_FAR: usize = 8_000;
+/// How long such a question waits until the last of it has become words.
+const CATCHING_UP: Duration = Duration::from_secs(8);
+/// What may be missing of it then.
+const TAIL: usize = SHORT_SEAM + SHORTEST;
 
 /// What the user wants to know about what is playing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,12 +83,52 @@ pub(crate) enum Ending {
     Failed(ServiceError),
 }
 
+/// What has become words until now.
+#[derive(Default)]
+struct Words {
+    /// The last minutes of it.
+    text: String,
+    /// Length of the sound that is in there, and of all there is.
+    until: usize,
+    length: usize,
+}
+
+/// Leads to what was said until now, for a question in between.
+#[derive(Clone)]
+pub(crate) struct SoFar {
+    words: watch::Receiver<Words>,
+    hurry: Arc<Notify>,
+}
+
+/// Leaves out what was said.
+impl fmt::Debug for SoFar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SoFar").finish_non_exhaustive()
+    }
+}
+
+impl SoFar {
+    /// Returns the last minutes of what was said, and how many seconds are missing at the end of that.
+    /// What was said just now becomes words first, unless that takes too long.
+    pub(crate) async fn read(mut self) -> (String, usize) {
+        let length = self.words.borrow().length;
+        self.hurry.notify_one();
+        let has_caught_up = |words: &Words| words.until + TAIL >= length;
+        let _ = timeout(CATCHING_UP, self.words.wait_for(has_caught_up)).await;
+        let words = self.words.borrow();
+        let missing = length.saturating_sub(words.until + TAIL).div_ceil(SECOND);
+        (words.text.clone(), missing)
+    }
+}
+
 /// Puts a piece into words, and gives it back.
 type Work = BoxFuture<'static, (Arc<[i16]>, Result<Transcript, ServiceError>)>;
 
 /// What has been heard so far.
 pub(crate) struct Recorder<H> {
     ears: H,
+    /// What the desktop knows it by.
+    pub(crate) id: ActionId,
     /// Nobody gets anything out of this before it is known what for.
     pub(crate) wish: Option<Wish>,
     began: Instant,
@@ -92,6 +140,10 @@ pub(crate) struct Recorder<H> {
     /// When the last of it came. Silence comes as well, unless something is wrong.
     last: Instant,
     text: String,
+    /// The same for questions in between, and whether there is one that waits for the last of it.
+    words: watch::Sender<Words>,
+    hurry: Arc<Notify>,
+    is_urgent: bool,
     /// A piece on its way to become words.
     work: Option<Work>,
     /// How often the server has failed with that one, and how many are lost since it last worked.
@@ -111,9 +163,10 @@ impl<H> fmt::Debug for Recorder<H> {
 }
 
 impl<H: Hear> Recorder<H> {
-    pub(crate) fn new(ears: H) -> Self {
+    pub(crate) fn new(ears: H, id: ActionId) -> Self {
         Self {
             ears,
+            id,
             wish: None,
             began: Instant::now(),
             samples: Vec::new(),
@@ -121,6 +174,9 @@ impl<H: Hear> Recorder<H> {
             quiet: 0,
             last: Instant::now(),
             text: String::new(),
+            words: watch::Sender::default(),
+            hurry: Arc::default(),
+            is_urgent: false,
             work: None,
             failures: 0,
             lost: 0,
@@ -130,10 +186,9 @@ impl<H: Hear> Recorder<H> {
         }
     }
 
-    /// Returns the last minutes of what was said until now.
-    pub(crate) fn so_far(&self) -> String {
-        let from = self.text.ceil_char_boundary(self.text.len().saturating_sub(SO_FAR));
-        self.text[from..].to_owned()
+    /// Returns what leads to the words until now, while it goes on.
+    pub(crate) fn so_far(&self) -> SoFar {
+        SoFar { words: self.words.subscribe(), hurry: Arc::clone(&self.hurry) }
     }
 
     /// The Mac has played this.
@@ -149,6 +204,8 @@ impl<H: Hear> Recorder<H> {
         self.quiet = if is_quiet { self.quiet + samples.len() } else { 0 };
         self.length += samples.len();
         self.samples.extend_from_slice(samples);
+        let length = self.length;
+        self.words.send_modify(|words| words.length = length);
         let (longest, over) = match self.wish.as_ref().map(|wish| wish.span) {
             Some(Span::Moment) => (MOMENT, OVER),
             Some(Span::Whole) => (LONGEST, OVER),
@@ -184,6 +241,7 @@ impl<H: Hear> Recorder<H> {
                 }
             }
             let end = if self.has_begun() { self.last + GONE } else { self.began + PATIENCE };
+            let hurry = Arc::clone(&self.hurry);
             tokio::select! {
                 (piece, heard) = async {
                     match &mut self.work {
@@ -197,10 +255,12 @@ impl<H: Hear> Recorder<H> {
                             (self.failures, self.lost) = (0, 0);
                             self.has_words |= !heard.text.trim().is_empty();
                             self.add(&heard.text);
+                            self.pass(piece.len());
                         }
                         Err(error) => self.fail(piece, error),
                     }
                 }
+                () = hurry.notified() => self.is_urgent = true,
                 () = sleep_until(end), if !self.is_over => self.end(),
             }
         }
@@ -228,6 +288,7 @@ impl<H: Hear> Recorder<H> {
         self.lost += 1;
         self.error = Some(error);
         self.add(GAP);
+        self.pass(piece.len());
         if self.lost >= MOST_LOST {
             self.end();
             self.samples.clear();
@@ -237,9 +298,11 @@ impl<H: Hear> Recorder<H> {
     /// Returns the next sound that is to become words, if there is enough of it.
     fn next_piece(&mut self) -> Option<Vec<i16>> {
         let end = if self.samples.len() >= PIECE {
-            seam(&self.samples[..PIECE])
+            seam(&self.samples[..PIECE], SEAM)
         } else if self.is_over {
             self.samples.len()
+        } else if std::mem::take(&mut self.is_urgent) && self.samples.len() > TAIL {
+            seam(&self.samples, SHORT_SEAM)
         } else {
             return None;
         };
@@ -247,6 +310,7 @@ impl<H: Hear> Recorder<H> {
         let piece = std::mem::replace(&mut self.samples, rest);
         let is_quiet = piece.iter().all(|sample| sample.unsigned_abs() <= SILENCE);
         if piece.len() < SHORTEST || is_quiet {
+            self.pass(piece.len());
             // Speech recognition makes something up if there is nothing.
             return if self.samples.is_empty() { None } else { self.next_piece() };
         }
@@ -269,17 +333,24 @@ impl<H: Hear> Recorder<H> {
             self.text.push('\n');
         }
         self.text.push_str(heard);
+        let from = self.text.ceil_char_boundary(self.text.len().saturating_sub(SO_FAR));
+        self.words.send_modify(|words| self.text[from..].clone_into(&mut words.text));
+    }
+
+    /// So much more of the sound is dealt with.
+    fn pass(&self, samples: usize) {
+        self.words.send_modify(|words| words.until += samples);
     }
 }
 
-/// Returns where to cut a piece: in the middle of the quietest place near its end.
-fn seam(piece: &[i16]) -> usize {
-    let from = piece.len() - SEAM;
+/// Returns where to cut a piece: in the middle of the quietest place within so much of its end.
+fn seam(piece: &[i16], within: usize) -> usize {
+    let from = piece.len() - within;
     let loudness =
         |place: &[i16]| place.iter().map(|sample| u64::from(sample.unsigned_abs())).sum::<u64>();
     let places = piece[from..].as_chunks::<PLACE>().0.iter();
     // Of several, the last one, so that the piece is as long as possible.
-    let quietest = places.enumerate().min_by_key(|(at, place)| (loudness(*place), SEAM - at));
+    let quietest = places.enumerate().min_by_key(|(at, place)| (loudness(*place), within - at));
     quietest.map_or(piece.len(), |(at, _)| from + at * PLACE + PLACE / 2)
 }
 
@@ -329,7 +400,7 @@ mod tests {
     fn recorder(ears: &FakeEars, span: Span) -> Recorder<FakeEars> {
         let generation = Generation::default();
         let wish = Wish { request: "listen to this".into(), span, generation };
-        Recorder { wish: Some(wish), ..Recorder::new(ears.clone()) }
+        Recorder { wish: Some(wish), ..Recorder::new(ears.clone(), ActionId(1)) }
     }
 
     /// Plays so many seconds, a tenth at a time, and lets it work meanwhile. Returns the text if it
@@ -433,14 +504,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_text_so_far_is_there_while_it_goes_on() {
+    async fn a_question_in_between_is_about_what_was_said_just_now() {
         let ears = FakeEars::default();
         let mut recorder = recorder(&ears, Span::Live);
-        assert_eq!(recorder.so_far(), "");
-        assert_eq!(play(&mut recorder, 500, 60).await, None);
-        assert_eq!(recorder.so_far(), "piece 1\npiece 2");
+        assert_eq!(recorder.so_far().read().await, (String::new(), 0));
+        assert_eq!(play(&mut recorder, 500, 40).await, None);
+        assert_eq!(ears.lengths.lock().unwrap().len(), 1, "the rest is too short so far");
+        let asked = Instant::now();
+        let answer = tokio::spawn(recorder.so_far().read());
+        tokio::task::yield_now().await;
+        assert_eq!(play(&mut recorder, 500, 1).await, None);
+        assert_eq!(answer.await.unwrap(), ("piece 1\npiece 2".to_owned(), 0));
+        assert!(asked.elapsed() < CATCHING_UP);
+        let heard: usize = ears.lengths.lock().unwrap().iter().sum();
+        assert!(heard + TAIL >= 40 * SECOND, "{heard}");
+        // It goes on as if nobody had asked, and nothing is said twice or left out.
+        assert_eq!(play(&mut recorder, 500, 30).await, None);
+        recorder.end();
+        assert_eq!(text(recorder.finish().await), "piece 1\npiece 2\npiece 3\npiece 4");
+        assert_eq!(ears.lengths.lock().unwrap().iter().sum::<usize>(), 71 * SECOND);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_asks_learns_what_is_missing() {
+        let ears = FakeEars::default();
+        let mut recorder = recorder(&ears, Span::Live);
+        assert_eq!(play(&mut recorder, 500, 40).await, None);
+        // Nobody works on it, as if the server took forever.
+        let (words, missing) = recorder.so_far().read().await;
+        assert_eq!(words, "piece 1");
+        assert!((12..=20).contains(&missing), "{missing}");
         recorder.text = "\u{e4}".repeat(SO_FAR);
-        assert!(recorder.so_far().len() <= SO_FAR);
+        recorder.add("and so on");
+        assert!(recorder.so_far().read().await.0.len() <= SO_FAR);
     }
 
     #[test]
@@ -448,7 +544,7 @@ mod tests {
         let mut piece = vec![1_000; PIECE];
         let gap = PIECE - 2 * SECOND;
         piece[gap..gap + PLACE].fill(3);
-        assert_eq!(seam(&piece), gap + PLACE / 2);
-        assert_eq!(seam(&vec![0; PIECE]), PIECE - PLACE / 2, "as long as possible");
+        assert_eq!(seam(&piece, SEAM), gap + PLACE / 2);
+        assert_eq!(seam(&vec![0; PIECE], SEAM), PIECE - PLACE / 2, "as long as possible");
     }
 }

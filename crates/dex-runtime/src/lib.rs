@@ -224,7 +224,7 @@ impl Shared {
                 }
                 Some(Finding::Page { text })
             }
-            Query::Sound { generation } => Some(sound::share(self, session, generation).await),
+            Query::Sound { generation } => Some(sound::share(self, session, id, generation).await),
         }
     }
 
@@ -273,13 +273,15 @@ impl Shared {
     fn stop_now(&self) {
         // Even if the message never arrives, the agent's actions are already stale.
         self.kill.trigger();
+        self.listening.end_any();
         self.fall_silent(ClientMessage::Cancel);
     }
 
     /// Stops because the user said so. The agent knows, and gets back what to do instead.
     ///
     /// Does nothing if everything since `asked` was stopped already, because then nothing may
-    /// start again either.
+    /// start again either. If Dex listens to the Mac, the agent has ended that before, or goes on with it
+    /// for a question about it.
     fn stop_for(&self, then: Option<String>, asked: Generation) {
         if let Some(generation) = self.kill.renew(asked) {
             self.fall_silent(ClientMessage::Stopped { generation, then });
@@ -288,7 +290,6 @@ impl Shared {
 
     fn fall_silent(&self, message: ClientMessage) {
         self.hush();
-        self.listening.end();
         let Some(session) = self.session() else { return };
         if let Some(desktop) = &session.desktop {
             desktop.forget();

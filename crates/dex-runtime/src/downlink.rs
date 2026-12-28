@@ -94,7 +94,7 @@ impl Downlink {
                         Some(AgentMessage::Query { id, query }) => {
                             self.shared.find(id, query);
                         }
-                        Some(AgentMessage::HeardEnough) => self.shared.listening.end(),
+                        Some(AgentMessage::HeardEnough { id }) => self.shared.listening.end(id),
                         Some(AgentMessage::Sheet { part }) => {
                             self.shared.bus.publish(Event::Sheet { part });
                         }

@@ -468,8 +468,11 @@ pub enum AgentMessage {
         /// What the agent wants to know.
         query: Query,
     },
-    /// The agent need not hear any more of what the Mac plays: see [`Query::Sound`].
-    HeardEnough,
+    /// The agent need not hear any more of what the Mac plays.
+    HeardEnough {
+        /// The [`Query::Sound`] that this was for. Another one can have begun meanwhile.
+        id: ActionId,
+    },
     /// Something for the user to read, apart from what Dex says.
     Sheet {
         /// What is new of it.

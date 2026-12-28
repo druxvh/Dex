@@ -192,7 +192,8 @@ pub fn wanted(text: &str) -> Option<Reading> {
             || word.chars().all(|c| c.is_ascii_digit())
             || [&STARTS[..], &OTHERS, &THINGS, &POINTERS].iter().any(|list| list.contains(word))
     };
-    if !(STARTS.contains(&all[0]) || is_summary(all[0])) || !all.iter().all(belongs) {
+    let begins = STARTS.contains(&all[0]) || is_summary(all[0]);
+    if !begins || !all.iter().all(belongs) || has_work(&all) {
         return None;
     }
 
@@ -224,6 +225,27 @@ fn points_at_something(words: &str, pointers: &[&str]) -> bool {
     let words: Vec<&str> = words.split(' ').collect();
     let mut pointing = words.iter().enumerate().filter(|(_, word)| pointers.contains(word));
     pointing.any(|(at, _)| words[at + 1..].iter().take(2).any(|word| THINGS.contains(word)))
+}
+
+/// Returns whether words ask for more than reading, although each of them can belong to that: "sum this
+/// up and email it to me", "make a document with the key points".
+fn has_work(words: &[&str]) -> bool {
+    let is_work = |pair: &[&str]| match pair {
+        ["and" | "then", next] => {
+            ["open", "email", "mail", "text", "post", "create"].contains(next)
+        }
+        // "The tab that I have open" is fine.
+        ["open", next] => ["a", "it", "my", "that", "the", "this"].contains(next),
+        ["email" | "mail" | "text" | "post", next] => ["it", "me", "us"].contains(next),
+        _ => false,
+    };
+    let makes = |(at, word): (usize, &&str)| {
+        let mut rest = words[at + 1..].iter().filter(|word| **word != "me").take(3);
+        ["create", "make", "get"].contains(word)
+            && rest.next().is_some_and(|next| ["a", "an"].contains(next))
+            && rest.any(|word| THINGS.contains(word))
+    };
+    words.windows(2).any(is_work) || words.iter().enumerate().any(makes)
 }
 
 /// Returns whether there is something else to do.
@@ -432,6 +454,14 @@ mod tests {
             "what do you see in the top left corner",
             "explain this code",
             "summarise this in a new document",
+            "summarise this page and email it to me",
+            "summarise this article and post it on my blog",
+            "summarise this page and text it to me",
+            "summarise this page, email it to me",
+            "create a document with a summary of this page",
+            "make me a doc with the key points of this article",
+            "summarise this email and open the website",
+            "read this email and open the document",
         ] {
             assert_eq!(wanted(text), None, "{text}");
         }

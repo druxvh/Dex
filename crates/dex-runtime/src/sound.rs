@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use dex_core::action::ActionId;
 use dex_core::event::{Event, Finding};
 use dex_core::kill::Generation;
 use dex_core::media::AudioChunk;
@@ -33,7 +34,9 @@ pub(crate) struct Listening(Mutex<Current>);
 struct Current {
     /// How many there have been. The last one has this number.
     count: u64,
-    /// Ends that one.
+    /// What the agent knows that one by.
+    id: Option<ActionId>,
+    /// Ends it.
     over: Option<CancellationToken>,
 }
 
@@ -42,9 +45,19 @@ impl Listening {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ends the recording, if there is one.
-    pub(crate) fn end(&self) {
+    /// Ends the recording, whichever it is.
+    pub(crate) fn end_any(&self) {
         if let Some(over) = self.current().over.take() {
+            over.cancel();
+        }
+    }
+
+    /// Ends one recording, unless another one has begun already.
+    pub(crate) fn end(&self, id: ActionId) {
+        let mut current = self.current();
+        if current.id == Some(id)
+            && let Some(over) = current.over.take()
+        {
             over.cancel();
         }
     }
@@ -53,9 +66,10 @@ impl Listening {
     /// cancelled.
     ///
     /// Returns `None` if nobody wants it any more. Whoever stops Dex first makes that so, and then
-    /// calls [`Self::end`], so one of the two always notices the other.
+    /// calls [`Self::end_any`], so one of the two always notices the other.
     fn begin(
         &self,
+        id: ActionId,
         session: &CancellationToken,
         is_wanted: impl FnOnce() -> bool,
     ) -> Option<(u64, CancellationToken)> {
@@ -67,7 +81,7 @@ impl Listening {
         if let Some(last) = current.over.replace(over.clone()) {
             last.cancel();
         }
-        current.count += 1;
+        (current.count, current.id) = (current.count + 1, Some(id));
         Some((current.count, over))
     }
 
@@ -86,6 +100,7 @@ impl Listening {
 pub(crate) async fn share(
     shared: &Arc<Shared>,
     session: &Session,
+    id: ActionId,
     generation: Generation,
 ) -> Finding {
     let refused = |message: &str| Finding::Refused { message: message.to_owned() };
@@ -111,7 +126,7 @@ pub(crate) async fn share(
     });
     match recording.await {
         Ok(Ok(recording)) => {
-            let Some((number, over)) = shared.listening.begin(&session.ended, is_wanted) else {
+            let Some((number, over)) = shared.listening.begin(id, &session.ended, is_wanted) else {
                 let _ = spawn_blocking(move || drop::<Recording>(recording)).await;
                 return Finding::Nothing;
             };
@@ -169,7 +184,7 @@ mod tests {
     async fn nothing_is_passed_on_once_it_is_over() {
         let listening = Listening::default();
         let session = CancellationToken::new();
-        let (first, over) = listening.begin(&session, || true).unwrap();
+        let (first, over) = listening.begin(ActionId(1), &session, || true).unwrap();
         let (pieces, recorded) = mpsc::channel(8);
         let (uplink, mut agent) = mpsc::channel(8);
         let passing = tokio::spawn({
@@ -181,7 +196,7 @@ mod tests {
         assert_eq!(agent.recv().await, Some(Uplink::Sound(piece.clone())));
 
         // Another recording ends this one, and so does whoever wants no more of it.
-        let (second, next) = listening.begin(&session, || true).unwrap();
+        let (second, next) = listening.begin(ActionId(2), &session, || true).unwrap();
         assert!(over.is_cancelled() && !next.is_cancelled());
         let mut shows = Vec::new();
         for number in [first, second] {
@@ -191,10 +206,15 @@ mod tests {
         passing.await.unwrap();
         assert!(pieces.send(piece).await.is_err());
         assert_eq!(agent.recv().await, None);
-        listening.end();
+        listening.end(ActionId(1));
+        assert!(!next.is_cancelled(), "that was about the one before");
+        listening.end(ActionId(2));
         assert!(next.is_cancelled());
-        assert!(listening.begin(&session, || false).is_none(), "nobody wants it any more");
-        let (_, last) = listening.begin(&session, || true).unwrap();
+        assert!(
+            listening.begin(ActionId(3), &session, || false).is_none(),
+            "nobody wants it any more"
+        );
+        let (_, last) = listening.begin(ActionId(4), &session, || true).unwrap();
         session.cancel();
         assert!(last.is_cancelled(), "the session is over");
     }

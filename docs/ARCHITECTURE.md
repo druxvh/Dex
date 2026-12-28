@@ -185,11 +185,15 @@ and the notch shows three moving bars for as long as it gets it.
 - **Other things go on.** The recorder (`dex-agent/src/recorder.rs`) works next to the tasks. It has the sound
   put into words in pieces of about 25 seconds, by the speech server that the user has chosen. The
   sound is gone after that, and the words are gone after the answer.
-- **It ends** with "that's enough", which needs no name, when it has been silent for six seconds, or after an
-  hour. In a meeting people may think, so there it takes 90 seconds. "What song is this?" takes 20
-  seconds. "Dex, stop" ends it without a summary. It never begins for somebody who has changed their mind
-  while macOS still asked: the request has a stamp.
-- **A question in between** ends nothing. "What did I miss?" is answered from what was said until then.
+- **It ends** with "that's enough" or "stop listening to the meeting", which need no name, when it has been
+  silent for six seconds, or after an hour. In a meeting people may think, so there it takes 90 seconds.
+  "What song is this?" takes 20 seconds. "Dex, stop" ends it without a summary, and "stop, that's enough"
+  with one. It never begins for somebody who has changed their mind while macOS still asked: the request
+  has a stamp.
+- **The summary gets there.** Nobody else knows what was said by then. So if somebody speaks before Dex has
+  said a word of it, it comes after whatever they want. It comes once, also if they ask for it meanwhile.
+- **A question in between** ends nothing. For "what did he just say?" the last of it becomes words first,
+  which takes a second or two. If that takes too long, the model learns how much is missing at the end.
 - **Nothing is left out in silence.** A piece that the speech server fails with gets there again, up to three
   times. If it is lost all the same, the text says so, and the model does as well.
 - **What was said is content**, like the text of a page. The model gets it without any tools, and the answer
