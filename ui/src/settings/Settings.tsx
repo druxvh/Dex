@@ -74,7 +74,8 @@ export function Settings() {
     };
   }, [refresh]);
 
-  const isMissing = view !== null && !(view.screen_allowed && view.control_allowed);
+  const isMissing =
+    view !== null && !(view.screen_allowed && view.control_allowed && view.sound_allowed !== false);
   useEffect(() => {
     if (!isMissing) return;
     // System Settings usually stays in front, so do not wait for the focus.
@@ -346,6 +347,14 @@ export function Permissions({ view }: { view: SettingsView }) {
         allowed={view.control_allowed}
         onOpen={() => ipc.openPermission("control")}
       />
+      {view.sound_allowed !== null && (
+        <Permission
+          title="System Audio Recording"
+          hint="Lets Dex hear you over a video or a song. It only listens to them itself when you ask."
+          allowed={view.sound_allowed}
+          onOpen={() => ipc.openPermission("sound")}
+        />
+      )}
     </Card>
   );
 }
@@ -427,7 +436,7 @@ function Permission(props: {
           className="button"
           onClick={() => props.onOpen().catch(console.error)}
         >
-          Open System Settings
+          Allow
         </button>
       )}
     </Row>

@@ -3,14 +3,17 @@
 //! Input and output share one worker because the echo canceller has to know what the
 //! speakers play in order to remove it from what the microphone hears. That is what lets
 //! the user interrupt Dex while it is talking.
+//!
+//! While other applications play something, the same goes for that: a video must neither drown the
+//! user's voice nor be taken for it.
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, SupportedStreamConfig};
@@ -21,7 +24,10 @@ use tokio::sync::mpsc;
 use tracing::{error, warn};
 use voice_activity_detector::VoiceActivityDetector;
 
+use crate::canceller::{Canceller, Clean};
 use crate::gate::{Edge, START_AFTER, SpeechGate, Start, VAD_CHUNK};
+use crate::loopback::{self, Access, Loopback, LoopbackError};
+use crate::playback;
 
 /// Samples per 10 ms block, the unit WebRTC's audio code works in.
 const BLOCK: usize = MIC_SAMPLE_RATE as usize / 100;
@@ -30,6 +36,16 @@ const PRE_ROLL: usize = START_AFTER + 8;
 
 /// Longest delay between dropping [`Audio`] and the devices closing.
 const STOP_POLL: Duration = Duration::from_millis(200);
+
+/// Time between two looks at whether other applications play something.
+const LOOK: Duration = Duration::from_millis(400);
+/// How long to go on once they are quiet, because the next song may follow.
+const LINGER: Duration = Duration::from_secs(5);
+/// What the Mac plays comes a hundred times a second, even if it is silence. After so long without
+/// anything, the device is gone.
+const GONE: Duration = Duration::from_secs(2);
+/// Time until the next attempt if macOS refuses.
+const RETRY: Duration = Duration::from_secs(30);
 
 /// Audio hardware could not be used.
 #[derive(Debug, thiserror::Error)]
@@ -137,6 +153,10 @@ impl Drop for Audio {
 enum Block {
     Recorded(Vec<i16>),
     Played(Vec<i16>),
+    /// Everything that the Mac plays, Dex included, at [`loopback::RATE`].
+    AllPlayed(Vec<i16>),
+    /// Other applications are quiet again.
+    Quiet,
 }
 
 /// Rates the device callbacks run at.
@@ -169,9 +189,15 @@ pub fn open(heard: Option<(mpsc::Sender<Heard>, Start)>) -> Result<Audio, AudioE
     let speaker = Speaker::new(out_config.sample_rate());
     let stop = Arc::new(AtomicBool::new(false));
     // Half a second of slack before blocks are dropped.
-    let (blocks_tx, blocks_rx) = sync_channel(100);
+    let (blocks_tx, blocks_rx) = sync_channel(150);
     let (opened_tx, opened_rx) = sync_channel::<Result<(), AudioError>>(1);
 
+    if input.is_some() {
+        let (blocks, stopped) = (blocks_tx.clone(), Arc::clone(&stop));
+        thread::Builder::new()
+            .name("dex-loopback".into())
+            .spawn(move || follow_others(&blocks, &stopped))?;
+    }
     let (queue, stopped) = (Arc::clone(&speaker.queue), Arc::clone(&stop));
     thread::Builder::new().name("dex-audio".into()).spawn(move || {
         // Streams are tied to the thread that created them on some platforms.
@@ -298,6 +324,77 @@ fn open_output(
     }
 }
 
+/// What the Mac plays, on its way to the echo canceller.
+struct Reference {
+    _loopback: Loopback,
+    /// How many pieces of it have come.
+    count: Arc<AtomicU32>,
+    /// How many there were at the last look, and when that was less.
+    seen: (u32, Instant),
+}
+
+impl Reference {
+    fn open(blocks: SyncSender<Block>) -> Result<Self, LoopbackError> {
+        const BLOCK: usize = loopback::RATE as usize / 100;
+        let count = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&count);
+        let mut pending = Vec::with_capacity(BLOCK * 4);
+        let loopback = Loopback::open(&[], move |samples| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            pending.extend(samples.iter().map(|sample| i16::from_sample_(*sample)));
+            while pending.len() >= BLOCK {
+                let rest = pending.split_off(BLOCK);
+                let full = std::mem::replace(&mut pending, rest);
+                let _ = blocks.try_send(Block::AllPlayed(full));
+            }
+        })?;
+        Ok(Self { _loopback: loopback, count, seen: (0, Instant::now()) })
+    }
+
+    /// Returns whether nothing has come for a while.
+    fn is_gone(&mut self) -> bool {
+        let count = self.count.load(Ordering::Relaxed);
+        if count != self.seen.0 {
+            self.seen = (count, Instant::now());
+        }
+        self.seen.1.elapsed() > GONE
+    }
+}
+
+/// Fetches what the Mac plays for as long as other applications play something, if the user lets
+/// Dex hear it. Never asks them.
+///
+/// There is no need for it while nobody plays anything, and macOS shows a dot in the menu bar as long
+/// as it goes on.
+fn follow_others(blocks: &SyncSender<Block>, stop: &AtomicBool) {
+    let mut reference: Option<Reference> = None;
+    let mut last: Option<Instant> = None;
+    let mut rests_until: Option<Instant> = None;
+    while !stop.load(Ordering::Relaxed) {
+        let is_allowed = loopback::access() == Access::Allowed;
+        // Nobody else hears what comes out of headphones.
+        if is_allowed && playback::others_play() == Some(true) && !playback::is_on_headphones() {
+            last = Some(Instant::now());
+        }
+        let is_wanted = last.is_some_and(|last| last.elapsed() < LINGER);
+        let has_ended = !is_wanted || reference.as_mut().is_some_and(Reference::is_gone);
+        if has_ended && reference.take().is_some() {
+            let _ = blocks.send(Block::Quiet); // fails only once the session is over
+        }
+        let may_open = rests_until.is_none_or(|until| Instant::now() > until);
+        if is_wanted && reference.is_none() && may_open {
+            match Reference::open(blocks.clone()) {
+                Ok(open) => reference = Some(open),
+                Err(error) => {
+                    warn!(%error);
+                    rests_until = Some(Instant::now() + RETRY);
+                }
+            }
+        }
+        thread::sleep(LOOK);
+    }
+}
+
 /// Cleans up the microphone signal and reports speech until told to stop.
 fn listen(
     blocks: &Receiver<Block>,
@@ -307,21 +404,30 @@ fn listen(
     rates: Rates,
 ) {
     let (mut from_mic, mut from_speaker) = (AudioResampler::default(), AudioResampler::default());
+    let mut from_loopback = AudioResampler::default();
 
     while !stop.load(Ordering::Relaxed) {
         // The timeout only exists to notice `stop` when a device stalls.
         let Ok(block) = blocks.recv_timeout(STOP_POLL) else { continue };
-        match block {
+        let events = match block {
             Block::Played(samples) => {
-                detector.played(to_mic_rate(&mut from_speaker, &samples, rates.output));
+                let samples = to_mic_rate(&mut from_speaker, &samples, rates.output);
+                detector.played(&samples);
+                continue;
+            }
+            Block::AllPlayed(samples) => {
+                let samples = to_mic_rate(&mut from_loopback, &samples, loopback::RATE);
+                detector.all_played(&samples);
+                continue;
             }
             Block::Recorded(samples) => {
-                let samples = to_mic_rate(&mut from_mic, &samples, rates.input);
-                for event in detector.recorded(samples) {
-                    if heard.blocking_send(event).is_err() {
-                        return; // the session is over
-                    }
-                }
+                detector.recorded(to_mic_rate(&mut from_mic, &samples, rates.input))
+            }
+            Block::Quiet => detector.others_ended(),
+        };
+        for event in events {
+            if heard.blocking_send(event).is_err() {
+                return; // the session is over
             }
         }
     }
@@ -329,15 +435,36 @@ fn listen(
 
 /// Finds speech in what a microphone records.
 pub struct Detector {
+    /// Reduces noise, and makes everybody about as loud.
     processing: AudioProcessingModule,
+    /// Takes out Dex's own voice.
+    own: Canceller,
+    /// Takes out everything that the Mac plays, while other applications play something.
+    all: Option<Canceller>,
+    way: Way,
     vad: VoiceActivityDetector,
     segmenter: Segmenter,
     pending: Vec<i16>,
+    /// How likely it is that there is more in that than an echo.
+    presence: f32,
 }
+
+/// Where the sound of the microphone goes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// Nothing plays, so there is only noise to take out.
+    Direct,
+    Own,
+    All,
+}
+
+/// How late a sound can be known, compared to its echo, in milliseconds. Dex hands over its own voice
+/// before that is played. macOS hands out what others play up to 40 ms after it was.
+const LATE: (usize, usize) = (10, 70);
 
 impl fmt::Debug for Detector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Detector").finish_non_exhaustive()
+        f.debug_struct("Detector").field("way", &self.way).finish_non_exhaustive()
     }
 }
 
@@ -357,33 +484,93 @@ impl Detector {
             .chunk_size(VAD_CHUNK)
             .build()?;
         Ok(Self {
-            processing: AudioProcessingModule::new(true, true, true, true),
+            processing: AudioProcessingModule::new(false, true, true, true),
+            own: Canceller::new(LATE.0),
+            all: None,
+            way: Way::Direct,
             vad,
             segmenter: Segmenter { gate: SpeechGate::new(start), ..Segmenter::default() },
-            pending: Vec::with_capacity(VAD_CHUNK + BLOCK),
+            pending: Vec::with_capacity(VAD_CHUNK * 4),
+            presence: 1.0,
         })
     }
 
-    /// Takes in what the speakers play, so that it is not mistaken for the user.
-    pub fn played(&mut self, mut samples: Vec<i16>) {
-        let rate = MIC_SAMPLE_RATE.cast_signed();
-        if let Err(error) = self.processing.process_reverse_stream(&mut samples, rate, 1) {
-            warn!(%error, "echo cancellation skipped a block");
-        }
+    /// Takes in what Dex says, so that it is not mistaken for the user. Silence counts as well.
+    pub fn played(&mut self, samples: &[i16]) {
+        self.own.played(samples);
+    }
+
+    /// Takes in everything that the Mac plays, while other applications play something. What Dex
+    /// says is part of it, and has to come through [`Self::played`] all the same.
+    pub fn all_played(&mut self, samples: &[i16]) {
+        self.all.get_or_insert_with(|| Canceller::new(LATE.1)).played(samples);
+    }
+
+    /// Goes back to Dex's own voice, and returns what is new.
+    pub fn others_ended(&mut self) -> Vec<Heard> {
+        let heard = if self.way == Way::All { self.go(Way::Direct) } else { Vec::new() };
+        self.all = None;
+        heard
     }
 
     /// Takes in what the microphone has recorded, and returns what is new.
     pub fn recorded(&mut self, mut samples: Vec<i16>) -> Vec<Heard> {
-        let rate = MIC_SAMPLE_RATE.cast_signed();
-        if let Err(error) = self.processing.process_stream(&mut samples, rate, 1) {
-            warn!(%error, "audio processing skipped a block");
+        let way = if self.all.as_ref().is_some_and(Canceller::is_needed) {
+            Way::All
+        } else if self.own.is_needed() {
+            Way::Own
+        } else {
+            Way::Direct
+        };
+        let mut heard = self.go(way);
+        // Both have to get it, but only one of them is at work.
+        let by_all = self.all.as_mut().and_then(|all| all.recorded(&samples));
+        let by_own = self.own.recorded(&samples);
+        let clean = by_all.or(by_own).unwrap_or_else(|| {
+            let rate = MIC_SAMPLE_RATE.cast_signed();
+            if let Err(error) = self.processing.process_stream(&mut samples, rate, 1) {
+                warn!(%error, "audio processing skipped a block");
+            }
+            Clean { samples, presence: 1.0 }
+        });
+        heard.extend(self.push(&clean));
+        heard
+    }
+
+    /// Goes another way from now on, and returns what is new in what the last one still had.
+    fn go(&mut self, way: Way) -> Vec<Heard> {
+        let last = std::mem::replace(&mut self.way, way);
+        if last == way {
+            return Vec::new();
         }
-        self.pending.extend_from_slice(&samples);
+        let rest = match last {
+            Way::Direct => None,
+            Way::Own => Some(self.own.finish()),
+            Way::All => self.all.as_mut().map(Canceller::finish),
+        };
+        let heard = rest.map_or_default(|rest| self.push(&rest));
+        match way {
+            Way::Direct => {}
+            Way::Own => self.own.start(),
+            Way::All => {
+                if let Some(all) = &mut self.all {
+                    all.start();
+                }
+            }
+        }
+        heard
+    }
+
+    /// Looks for speech in what is left of the sound.
+    fn push(&mut self, clean: &Clean) -> Vec<Heard> {
+        self.presence = clean.presence;
+        self.pending.extend_from_slice(&clean.samples);
         let mut events = Vec::new();
         while self.pending.len() >= VAD_CHUNK {
             let rest = self.pending.split_off(VAD_CHUNK);
             let chunk = std::mem::replace(&mut self.pending, rest);
-            let probability = self.vad.predict(chunk.iter().copied());
+            // The rest of a video is still speech, but nobody is there who says it.
+            let probability = self.vad.predict(chunk.iter().copied()) * self.presence;
             events.extend(self.segmenter.push(chunk, probability));
         }
         events

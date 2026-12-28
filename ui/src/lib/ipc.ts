@@ -22,6 +22,8 @@ export type SettingsView = {
   settings: Settings;
   screen_allowed: boolean;
   control_allowed: boolean;
+  /** Null where the system has no such thing. */
+  sound_allowed: boolean | null;
   active: boolean;
 };
 
@@ -88,7 +90,7 @@ export const ipc = {
   hasKey: (slot: KeySlot) => invoke<boolean>("has_key", { slot }),
   setKey: (slot: KeySlot, key: string | null) => invoke<void>("set_key", { slot, key }),
   listModels: (choice: ModelChoice) => invoke<string[]>("list_models", { choice }),
-  openPermission: (permission: "screen" | "control") =>
+  openPermission: (permission: "screen" | "control" | "sound") =>
     invoke<void>("open_permission", { permission }),
   setSession: (active: boolean) => invoke<void>("set_session", { active }),
   loadHistory: () => invoke<HistoryEntry[]>("load_history"),

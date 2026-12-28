@@ -36,6 +36,7 @@ const settings: SettingsView = {
   },
   screen_allowed: true,
   control_allowed: false,
+  sound_allowed: false,
   active: false,
 };
 

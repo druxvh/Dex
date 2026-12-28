@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use dex_core::action::ActionId;
 use dex_core::event::{ActionRecord, ActionStatus, AgentState, Caption, Event, Speaker};
-use dex_core::settings::Appearance;
+use dex_core::settings::{Appearance, Connection, Settings};
+use dex_runtime::permissions::{self, Access};
 use dex_runtime::{Engine, StartError};
 use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -29,7 +30,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter as _, Manager as _, RunEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt as _, ShortcutState};
 use tokio::sync::broadcast::error::RecvError;
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::account::Account;
@@ -233,7 +234,8 @@ async fn start(app: &AppHandle) {
     });
     let problem = match saved.await {
         Ok((settings, keys)) => match dex.engine.start(&settings, &keys).await {
-            Ok(()) | Err(StartError::Stopped) => return,
+            Ok(()) => return ask_for_sound(&settings),
+            Err(StartError::Stopped) => return,
             Err(error) => error.to_string(),
         },
         Err(error) => error.to_string(),
@@ -241,6 +243,19 @@ async fn start(app: &AppHandle) {
     warn!(problem, "could not start a session");
     dex.engine.bus().publish(Event::Problem { message: problem });
     log(windows::open_settings(app));
+}
+
+/// Asks whether Dex may hear what the Mac plays, if it has a microphone to understand somebody over
+/// a video. macOS only shows that question once, whatever the answer is.
+fn ask_for_sound(settings: &Settings) {
+    let hears = settings.transcriber.is_some() || settings.connection != Connection::Local;
+    // During development it would be about the terminal.
+    if hears && !tauri::is_dev() && permissions::sound() == Access::Unasked {
+        spawn_blocking(|| {
+            let access = permissions::request_sound();
+            info!(?access, "asked for the sound of other applications");
+        });
+    }
 }
 
 /// Passes everything on the bus to the windows, and offers the approval shortcuts exactly

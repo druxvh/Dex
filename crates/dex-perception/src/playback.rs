@@ -15,6 +15,16 @@ pub fn others_play() -> Option<bool> {
     None
 }
 
+/// Returns whether the sound comes out of headphones with a cable, so that no microphone hears it.
+/// Those without one look like any other wireless speaker.
+#[must_use]
+pub fn is_on_headphones() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::is_on_headphones();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::mem::size_of_val;
@@ -22,11 +32,15 @@ mod macos {
 
     use objc2_core_audio::{
         AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
-        AudioObjectPropertyAddress, AudioObjectPropertySelector,
-        kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyElementMain,
-        kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+        AudioObjectPropertyAddress, AudioObjectPropertySelector, kAudioDevicePropertyDataSource,
+        kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyProcessObjectList,
+        kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
         kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
     };
+
+    /// What the built-in output calls its socket.
+    const HEADPHONES: u32 = u32::from_be_bytes(*b"hdpn");
 
     /// `None` if the system does not know the property.
     pub(super) fn others_play() -> Option<bool> {
@@ -39,6 +53,19 @@ mod macos {
         }))
     }
 
+    pub(super) fn is_on_headphones() -> bool {
+        let source = || {
+            let system = AudioObjectID::try_from(kAudioObjectSystemObject).ok()?;
+            let speakers = read(system, kAudioHardwarePropertyDefaultOutputDevice)?;
+            let address = AudioObjectPropertyAddress {
+                mScope: kAudioObjectPropertyScopeOutput,
+                ..global(kAudioDevicePropertyDataSource)
+            };
+            read_at(speakers, address)
+        };
+        source() == Some(HEADPHONES)
+    }
+
     const fn global(selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress {
             mSelector: selector,
@@ -49,8 +76,12 @@ mod macos {
 
     /// Reads a property that is one number of 32 bits.
     fn read(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<u32> {
+        read_at(object, global(selector))
+    }
+
+    fn read_at(object: AudioObjectID, address: AudioObjectPropertyAddress) -> Option<u32> {
         let mut value = [0];
-        (fill(object, selector, &mut value)? == 1).then_some(value[0])
+        (fill(object, address, &mut value)? == 1).then_some(value[0])
     }
 
     fn read_list(
@@ -75,7 +106,7 @@ mod macos {
         }
         // More processes may turn up in between, so there is some room.
         let mut list = vec![0; size as usize / size_of::<AudioObjectID>() + 8];
-        let count = fill(object, selector, &mut list)?;
+        let count = fill(object, global(selector), &mut list)?;
         list.truncate(count);
         Some(list)
     }
@@ -83,7 +114,7 @@ mod macos {
     /// Reads a property into `values` and returns how many there are.
     fn fill(
         object: AudioObjectID,
-        selector: AudioObjectPropertySelector,
+        address: AudioObjectPropertyAddress,
         values: &mut [u32],
     ) -> Option<usize> {
         let mut size = u32::try_from(size_of_val(values)).ok()?;
@@ -93,7 +124,7 @@ mod macos {
         let status = unsafe {
             AudioObjectGetPropertyData(
                 object,
-                NonNull::from(&global(selector)),
+                NonNull::from(&address),
                 0,
                 null(),
                 NonNull::from(&mut size),
@@ -112,7 +143,7 @@ mod macos {
             let system = AudioObjectID::try_from(kAudioObjectSystemObject).unwrap();
             assert_eq!(read(system, 0), None);
             assert_eq!(read_list(system, 0), None);
-            let _ = others_play(); // whatever this computer is playing
+            let _ = (others_play(), is_on_headphones()); // whatever this computer is playing
         }
     }
 }

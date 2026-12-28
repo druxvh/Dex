@@ -44,6 +44,9 @@ The app is then in `target/release/bundle/macos`.
 other people until then. When it asks you something, you can answer without the name. Ask for
 several things in a row, and it does one after the other. "Dex, stop" stops it.
 
+It hears you over a video or a song, too. For that, allow Dex under **System Audio Recording** when macOS asks:
+Dex then knows what your Mac plays and takes it out of what it hears.
+
 Take your time. Simple things happen a third of a second after your last word, and if you stop to think
 in the middle of a sentence, you can just go on.
 

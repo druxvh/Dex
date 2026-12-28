@@ -22,6 +22,7 @@ const view: SettingsView = {
   },
   screen_allowed: true,
   control_allowed: false,
+  sound_allowed: true,
   active: false,
 };
 
@@ -35,6 +36,7 @@ const click: HistoryEntry = {
 };
 let history: HistoryEntry[] = [];
 let calls: [string, unknown][] = [];
+let sound: boolean | null;
 let allowed = false;
 let welcomed = true;
 let refused: string | null = null;
@@ -55,6 +57,7 @@ beforeEach(() => {
   localStorage.setItem("sign-in-skipped", "yes");
   calls = [];
   allowed = false;
+  sound = true;
   history = [click];
   welcomed = true;
   refused = null;
@@ -66,7 +69,7 @@ beforeEach(() => {
       calls.push([command, args]);
       if (command === "load_settings") {
         const settings = { ...view.settings, welcomed };
-        return { ...view, settings, control_allowed: allowed };
+        return { ...view, settings, control_allowed: allowed, sound_allowed: sound };
       }
       if (command === "save_settings") {
         const { settings } = args as { settings: SettingsView["settings"] };
@@ -99,9 +102,23 @@ const open = async (page: string) =>
 
 it("notices a permission that is allowed while the window stays in the background", async () => {
   render(<Settings />);
-  expect(await screen.findAllByText("Allowed")).toHaveLength(1);
+  expect(await screen.findAllByText("Allowed")).toHaveLength(2);
   allowed = true;
-  await waitFor(() => expect(screen.getAllByText("Allowed")).toHaveLength(2), { timeout: 4_000 });
+  await waitFor(() => expect(screen.getAllByText("Allowed")).toHaveLength(3), { timeout: 4_000 });
+});
+
+it("asks for the sound of other applications only where that is possible", async () => {
+  sound = false;
+  render(<Settings />);
+  await screen.findByText("System Audio Recording");
+  // The one for the mouse and keyboard comes first.
+  fireEvent.click(screen.getAllByRole("button", { name: "Allow" })[1] as HTMLElement);
+  await waitFor(() => expect(calls).toContainEqual(["open_permission", { permission: "sound" }]));
+  cleanup();
+  sound = null;
+  render(<Settings />);
+  await screen.findByText("Accessibility");
+  expect(screen.queryByText("System Audio Recording")).toBeNull();
 });
 
 it("does not load the history again while it waits for a permission", async () => {

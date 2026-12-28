@@ -1375,13 +1375,20 @@ dependencies = [
 name = "dex-perception"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "cpal",
  "cxx",
  "dex-core",
  "image",
+ "libc",
  "libwebrtc",
+ "objc2",
  "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-foundation",
+ "proptest",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",

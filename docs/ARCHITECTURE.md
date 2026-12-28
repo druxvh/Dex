@@ -42,6 +42,35 @@ flowchart LR
 session can be stopped while it is still starting, and the old one is always gone before the
 next one begins.
 
+## Hearing the user over everything else
+
+A video on the same laptop reaches the microphone louder than the person in front of it. While other
+applications play something, Dex therefore takes what they play out of what the microphone picks up:
+
+- **It knows the sound.** From macOS 14.2 on, the system hands out everything that it plays
+  (`dex-perception/src/loopback.rs`). The user has to allow that once. Dex only fetches it while somebody
+  else plays something, not with headphones, and it stays on this computer. Dex's own voice needs no
+  permission, because Dex plays it itself.
+- **It subtracts it and nothing else** (`canceller.rs`). The echo cancellers made for calls silence whatever
+  may be echo, and with it most of a voice over it. This one has a small Kalman filter for each frequency
+  that learns the way from the speakers to the microphone in half a second. It looks for the delay as
+  well, up to half a second, so wireless speakers work. It takes about 5 percent of one core, and only
+  while something plays.
+- **It knows whether anybody is there.** The rest of a video is still speech. But the filter can tell how
+  much of its echo it may have missed, so only what is louder than that counts as somebody who
+  speaks. A video alone does not even wake the listener.
+
+How many commands Dex understands, out of recordings that were mixed on a computer with a room around
+them. The video or song is as loud as the voice, two times, or four times as loud:
+
+|                                                             | Nothing taken out | WebRTC  | This     |
+| ----------------------------------------------------------- | ----------------- | ------- | -------- |
+| Over a video or a song                                      | 19 of 45          | 9 of 45 | 45 of 45 |
+| Over Dex's own voice                                        | not measured      | 2 of 15 | 15 of 15 |
+| Bluetooth, bad speakers, a fan, another volume, a moved lid | not measured      | -       | 22 of 24 |
+
+Without the permission, videos and songs stay in the recording, as in the first column.
+
 ## Attention
 
 Dex hears songs, films and other people too. Unless the user chose **Always** in Settings, it
@@ -417,6 +446,10 @@ another app, and System Settings goes on showing the switch of the old one. The 
 therefore clears Dex's own entry before it asks, and so does the first session for Screen
 Recording. This happens once per run and only while Dex is not allowed. Accessibility works at
 once, also in a running session; Screen Recording may need Dex to be reopened.
+
+System Audio Recording is asked for once, when the first session with a microphone begins. macOS has no
+public way to ask or to check, so `loopback.rs` looks up the two functions that it has for that. If they
+are ever gone, Dex counts it as not possible.
 
 `scripts/setup-signing.sh` creates a certificate for local builds, and `npm run app:build` uses it
 if it is there. Its private key stays in the login keychain. Any program of that user can have

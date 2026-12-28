@@ -8,6 +8,7 @@ use dex_core::action::ActionId;
 use dex_core::event::Event;
 use dex_core::geometry::Rect;
 use dex_core::settings::{Appearance, KeySlot, ModelChoice, Settings};
+use dex_runtime::permissions::Access;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::spawn_blocking;
@@ -201,6 +202,8 @@ pub(crate) struct SettingsView {
     settings: Settings,
     screen_allowed: bool,
     control_allowed: bool,
+    /// `None` where the system has no such thing.
+    sound_allowed: Option<bool>,
     active: bool,
 }
 
@@ -211,6 +214,10 @@ pub(crate) async fn load_settings(dex: State<'_, Dex>) -> Result<SettingsView> {
         settings: spawn_blocking(move || store.settings()).await?,
         screen_allowed: dex_runtime::permissions::can_see_screen(),
         control_allowed: dex_runtime::permissions::can_control(),
+        sound_allowed: match dex_runtime::permissions::sound() {
+            Access::Unsupported => None,
+            access => Some(access == Access::Allowed),
+        },
         active: dex.engine.is_active(),
     })
 }
@@ -350,6 +357,8 @@ pub(crate) async fn sign_out(dex: State<'_, Dex>) -> Result<()> {
 pub(crate) enum Permission {
     Screen,
     Control,
+    /// To hear what the Mac plays.
+    Sound,
 }
 
 impl Permission {
@@ -357,6 +366,7 @@ impl Permission {
         match self {
             Self::Screen => dex_runtime::permissions::can_see_screen(),
             Self::Control => dex_runtime::permissions::can_control(),
+            Self::Sound => dex_runtime::permissions::sound() == Access::Allowed,
         }
     }
 
@@ -385,6 +395,7 @@ impl Permission {
         let service = match self {
             Self::Screen => "ScreenCapture",
             Self::Control => "Accessibility",
+            Self::Sound => "AudioCapture",
         };
         let reset = tokio::process::Command::new("/usr/bin/tccutil")
             .args(["reset", service, identifier])
@@ -410,6 +421,17 @@ pub(crate) async fn open_permission(app: AppHandle, permission: Permission) -> R
         Permission::Control => {
             dex_runtime::permissions::request_control();
             "Privacy_Accessibility"
+        }
+        Permission::Sound => {
+            // During development the question would be about the terminal, which has no reason to
+            // give, and macOS ends whoever asks without one.
+            let is_granted = !tauri::is_dev()
+                && spawn_blocking(dex_runtime::permissions::request_sound).await?
+                    == Access::Allowed;
+            if is_granted {
+                return Ok(());
+            }
+            "Privacy_ScreenCapture"
         }
     };
     if cfg!(target_os = "macos") {
