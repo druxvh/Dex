@@ -27,6 +27,11 @@ fn main() {
         "cancel_sign_in",
         "sign_out",
     ]);
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Some of what Dex hears with came with macOS 14.2. Dex checks for that before it uses it, but
+        // without this an older system would not even start it.
+        println!("cargo::rustc-link-arg-bins=-Wl,-weak_framework,CoreAudio");
+    }
     let attributes = tauri_build::Attributes::new().app_manifest(commands);
     if let Err(error) = tauri_build::try_build(attributes) {
         // A build script can only fail by exiting, and cargo shows what it printed.
