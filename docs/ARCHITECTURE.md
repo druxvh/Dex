@@ -257,13 +257,15 @@ Dex used to do. Now it starts a video once and then keeps its hands off:
   presses it on the page of a video on YouTube and nowhere else, because any page can have a button of
   that name.
 - **It stays in the browser.** Whoever goes back to their work meanwhile keeps that in front. The video is
-  opened by its address only if the browser still shows the results after the press.
+  opened by its address only if the browser still shows the results after the press, or has not taken it.
+  Chromium takes none while it is behind another window, so there it opens in a tab next to the results.
 - **One song at a time.** What plays already is paused first, unless it is a call: the key would start some
-  music there.
+  music there. A browser that listens to the microphone has a call in it.
 - **Nothing gets paused by mistake** (`dex-runtime/src/media.rs`). Before "play", the space bar, `k` or a
   click on a play button, Dex listens whether something plays. If it has just opened a page with a
   player, it waits up to seven seconds for that to start by itself. If it does, the action is left out,
-  and the model learns why. "Pause" always works, and so does whatever the user has approved.
+  and the model learns why. "Pause" always works, and so does whatever the user has approved, a key that
+  they name, and any key in an application that does not play.
 - **The model knows when sound is playing**: it is part of what it is told about the screen.
 
 Nothing is fetched from YouTube behind the browser's back. Its terms don't allow that.

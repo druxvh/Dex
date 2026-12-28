@@ -20,6 +20,9 @@ pub(crate) const POLL: Duration = Duration::from_millis(150);
 pub(crate) const PLAYS_ALREADY: &str =
     "it has started by itself and is playing, so this would pause it. Leave it alone";
 
+/// How the user calls the keys that do both.
+pub(crate) const KEYS: &[&str] = &["space", "spacebar", "k"];
+
 /// What an action does to a song or a film.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Effect {

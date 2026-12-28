@@ -231,6 +231,11 @@ impl Desktop {
         self.run(|_| page::address()).await.ok().flatten()
     }
 
+    /// Returns the identifier of the application in front, if it has one.
+    pub async fn front(&self) -> Option<String> {
+        self.run(|_| apps::front()).await.ok().flatten()
+    }
+
     /// Returns the UI element or application `action` would affect, or `None` if that is unclear.
     ///
     /// # Errors

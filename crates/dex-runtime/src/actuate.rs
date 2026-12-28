@@ -71,6 +71,8 @@ pub(crate) trait Hands: Send + Sync + 'static {
     fn is_playing(&self) -> impl Future<Output = Option<bool>> + Send;
     /// Returns whether something plays that a key can pause.
     fn plays_media(&self) -> impl Future<Output = bool> + Send;
+    /// Returns whether what plays belongs to the application in front, so that a key there pauses it.
+    fn plays_in_front(&self) -> impl Future<Output = bool> + Send;
     /// Returns whether the page in front begins to play without a click.
     fn starts_by_itself(&self) -> impl Future<Output = bool> + Send;
     /// Acts only if `target`, as [`Self::target_of`] returned it, is still what would be hit.
@@ -117,6 +119,12 @@ impl Hands for Option<Desktop> {
 
     async fn plays_media(&self) -> bool {
         tokio::task::spawn_blocking(playback::players_play).await.unwrap_or(false)
+    }
+
+    async fn plays_in_front(&self) -> bool {
+        let Some(desktop) = self else { return false };
+        let Some(front) = desktop.front().await else { return false };
+        tokio::task::spawn_blocking(move || playback::is_playing(&front)).await.unwrap_or(false)
     }
 
     async fn starts_by_itself(&self) -> bool {
@@ -326,10 +334,14 @@ impl<H: Hands> Gate<H> {
             Effect::Starts if playing == Some(true) => Some(ActionStatus::Done),
             // The user has seen what this one is.
             Effect::Toggles if consent == Consent::User => None,
+            // Whoever names the key wants just that.
+            Effect::Toggles if self.shared.names(media::KEYS) => None,
             Effect::Toggles if playing == Some(true) && is_since(media::JUST_BEGUN) => {
-                // With music in the background, this is most likely about something else.
-                let is_about_it = opened.is_some_and(|opened| !opened.over_music)
-                    || self.hands.starts_by_itself().await;
+                // In another application it does something else. So it does with music in the
+                // background, most likely.
+                let is_about_it = self.hands.plays_in_front().await
+                    && (opened.is_some_and(|opened| !opened.over_music)
+                        || self.hands.starts_by_itself().await);
                 is_about_it
                     .then(|| ActionStatus::Failed { message: media::PLAYS_ALREADY.to_owned() })
             }
@@ -405,6 +417,7 @@ mod tests {
 
     use dex_core::action::{Key, MouseButton, Playback};
     use dex_core::command::Command;
+    use dex_core::event::{Caption, Speaker};
     use dex_core::geometry::Point;
     use dex_core::safety::{ControlMode, Reason};
     use dex_core::web::WebAddress;
@@ -429,6 +442,10 @@ mod tests {
         is_player: bool,
         /// Whatever plays is people who talk to each other.
         is_call: bool,
+        /// Whatever plays is behind something else.
+        is_behind: bool,
+        /// Whose windows are in front.
+        owner: Owner,
     }
 
     /// A display that has been unplugged.
@@ -450,7 +467,8 @@ mod tests {
             }
             let mut labels = self.labels.lock().unwrap();
             let label = if labels.len() > 1 { labels.remove(0) } else { labels[0] };
-            Ok(Some(Target { names: vec![label.into()], ..Target::default() }))
+            let names = vec![label.into()];
+            Ok(Some(Target { names, owner: self.owner, ..Target::default() }))
         }
 
         async fn perform(
@@ -488,6 +506,10 @@ mod tests {
 
         async fn plays_media(&self) -> bool {
             !self.is_call
+        }
+
+        async fn plays_in_front(&self) -> bool {
+            !self.is_behind
         }
 
         async fn starts_by_itself(&self) -> bool {
@@ -725,6 +747,34 @@ mod tests {
         line: None,
     };
 
+    fn say(rig: &Rig, words: &str) {
+        let delta = words.to_owned();
+        rig.shared.note(&Caption { speaker: Speaker::User, delta, done: true });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_line_in_a_terminal_counts_as_a_whole() {
+        let hands = FakeHands { owner: Owner::Terminal, ..FakeHands::default() };
+        let mut rig = Rig::with_hands(&["shell"], FREE, hands);
+        let typing = |text: &str| Action::Type { text: text.into() };
+        let press = |key| Action::Hotkey { modifiers: Vec::new(), key };
+        say(&rig, "what does this page say");
+        // It only looks. Without its beginning it would start something.
+        for (id, action) in [(1, typing("ls bash ~/a")), (2, press(Key::Home))] {
+            rig.act(id, action).await;
+            assert_eq!(rig.result().await, ActionStatus::Done);
+        }
+        for (id, action) in [(3, press(Key::Enter)), (4, typing("bash ~/a\n"))] {
+            rig.act(id, action).await;
+            assert!(matches!(rig.result().await, ActionStatus::Denied { asked: false, .. }));
+        }
+        assert_eq!(rig.performed(), 2);
+        // With what they say next, another line begins.
+        say(&rig, "open the terminal and run bash");
+        rig.act(5, typing("bash\n")).await;
+        assert_eq!(rig.result().await, ActionStatus::Done);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn commands_that_are_off_never_run() {
         let mut rig = Rig::with(&["any"], Rules { commands: false, ..FREE });
@@ -879,6 +929,37 @@ mod tests {
         let (status, performed) = while_playing(Some(0), true, &[click, SPACE]).await;
         assert!(matches!(status, ActionStatus::Failed { .. }), "{status:?}");
         assert_eq!(performed.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_song_that_has_just_begun_keeps_the_space_bar_only_where_it_plays() {
+        let song = Action::PlayVideo { search: "halo".into() };
+        let plays_after = Arc::new(Mutex::new(Some(1)));
+        let hands = FakeHands { plays_after, is_player: true, ..FakeHands::default() };
+        let actions = [song, SPACE];
+        let (status, performed) = run_with(hands.clone(), &actions).await;
+        assert!(matches!(status, ActionStatus::Failed { .. }), "{status:?}");
+        assert_eq!(performed.len(), 1);
+        // The user has gone back to their slides.
+        *hands.performed.lock().unwrap() = Vec::new();
+        *hands.plays_after.lock().unwrap() = Some(1);
+        let hands = FakeHands { is_behind: true, ..hands };
+        assert_eq!(run_with(hands, &actions).await, (ActionStatus::Done, actions.to_vec()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_names_the_key_gets_it() {
+        let plays_after = Arc::new(Mutex::new(Some(1)));
+        let hands = FakeHands { plays_after, is_player: true, ..FakeHands::default() };
+        let mut rig = Rig::with_hands(&["Video"], FREE, hands);
+        rig.act(1, Action::PlayVideo { search: "halo".into() }).await;
+        assert_eq!(rig.result().await, ActionStatus::Done);
+        say(&rig, "play some music");
+        rig.act(2, SPACE).await;
+        assert!(matches!(rig.result().await, ActionStatus::Failed { .. }));
+        say(&rig, "Dex, press the space bar.");
+        rig.act(3, SPACE).await;
+        assert_eq!(rig.result().await, ActionStatus::Done);
     }
 
     #[tokio::test(start_paused = true)]

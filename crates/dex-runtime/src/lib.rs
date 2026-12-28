@@ -248,6 +248,15 @@ impl Shared {
         said.iter().map(String::as_str).collect::<Vec<_>>().join("\n")
     }
 
+    /// Returns whether the last thing that the user said has one of these words in it.
+    fn names(&self, words: &[&str]) -> bool {
+        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        said.back().is_some_and(|said| {
+            let mut said = said.split(|c: char| !c.is_alphanumeric());
+            said.any(|word| words.iter().any(|wanted| word.eq_ignore_ascii_case(wanted)))
+        })
+    }
+
     fn hushes(&self) -> u64 {
         self.hushes.load(Ordering::Relaxed)
     }

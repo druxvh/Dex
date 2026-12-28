@@ -22,14 +22,49 @@ pub fn others_play() -> Option<bool> {
 #[must_use]
 pub fn players_play() -> bool {
     #[cfg(target_os = "macos")]
-    return macos::names_of_playing().iter().any(|name| is_player(name));
+    return macos::playing_apps().iter().any(is_player);
     #[cfg(not(target_os = "macos"))]
     false
 }
 
-/// Returns whether an identifier belongs to a browser or a player, or to a part of one.
+/// Returns whether the application with this identifier is among those that play, so that a key which
+/// it gets can pause that.
+///
+/// Blocks for a few milliseconds.
+#[must_use]
+pub fn is_playing(app: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::playing_apps().iter().any(|playing| is_part_of(&playing.name, app));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+/// An application that sends sound to the speakers, or a part of one that does it for the rest.
+#[derive(Debug)]
 #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "nothing names them"))]
-fn is_player(identifier: &str) -> bool {
+struct Playing {
+    /// Its identifier.
+    name: String,
+    /// It also listens to a microphone, so there are people who talk to each other.
+    records: bool,
+}
+
+/// Returns whether one application is the other or a part of it.
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "nothing names them"))]
+fn is_part_of(name: &str, app: &str) -> bool {
+    let (name, app) = (name.to_lowercase(), app.to_lowercase());
+    // Safari leaves that to a part which belongs to the system.
+    let is_safari = app.starts_with("com.apple.safari") && name.starts_with("com.apple.webkit");
+    is_safari || name == app || name.strip_prefix(&app).is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Returns whether it is a browser or a player, or a part of one. A browser with a call in it is
+/// neither: the key does not reach that.
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "nothing names them"))]
+fn is_player(playing: &Playing) -> bool {
     const PLAYERS: [&str; 26] = [
         "ai.perplexity.comet",
         "app.zen-browser",
@@ -58,8 +93,8 @@ fn is_player(identifier: &str) -> bool {
         "org.videolan.vlc",
         "tv.plex",
     ];
-    let identifier = identifier.to_lowercase();
-    PLAYERS.iter().any(|player| identifier.starts_with(player))
+    let name = playing.name.to_lowercase();
+    !playing.records && PLAYERS.iter().any(|player| name.starts_with(player))
 }
 
 /// Returns whether the sound comes out of headphones with a cable, so that no microphone hears it.
@@ -83,10 +118,13 @@ mod macos {
         kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyProcessObjectList,
         kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
         kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
-        kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
+        kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyIsRunningOutput,
+        kAudioProcessPropertyPID,
     };
 
     use objc2_core_foundation::{CFRetained, CFString};
+
+    use super::Playing;
 
     /// What the built-in output calls its socket.
     const HEADPHONES: u32 = u32::from_be_bytes(*b"hdpn");
@@ -96,10 +134,14 @@ mod macos {
         playing().map(|playing| !playing.is_empty())
     }
 
-    /// Returns the identifiers of all applications that play something.
-    pub(super) fn names_of_playing() -> Vec<String> {
+    /// Returns all applications that play something, as far as they have an identifier.
+    pub(super) fn playing_apps() -> Vec<Playing> {
         let playing = playing().unwrap_or_default().into_iter();
-        playing.filter_map(name).collect()
+        let describe = |process| {
+            let records = read(process, kAudioProcessPropertyIsRunningInput) == Some(1);
+            Some(Playing { name: name(process)?, records })
+        };
+        playing.filter_map(describe).collect()
     }
 
     /// Returns what other applications play with.
@@ -225,7 +267,7 @@ mod macos {
             assert_eq!(read(system, 0), None);
             assert_eq!(read_list(system, 0), None);
             // Whatever this computer is playing.
-            let _ = (others_play(), names_of_playing(), is_on_headphones());
+            let _ = (others_play(), playing_apps(), is_on_headphones());
         }
     }
 }
@@ -236,11 +278,33 @@ mod tests {
 
     #[test]
     fn a_call_is_no_player() {
+        let playing = |name: &str, records| Playing { name: name.to_owned(), records };
         for player in ["com.brave.Browser.helper", "com.apple.WebKit.GPU", "com.spotify.client"] {
-            assert!(is_player(player), "{player}");
+            assert!(is_player(&playing(player, false)), "{player}");
+            assert!(!is_player(&playing(player, true)), "somebody speaks in {player}");
         }
         for other in ["us.zoom.xos", "com.microsoft.teams2", "com.apple.FaceTime", ""] {
-            assert!(!is_player(other), "{other}");
+            assert!(!is_player(&playing(other, false)), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_browser_plays_with_a_part_of_it() {
+        for (name, app) in [
+            ("com.brave.Browser.helper", "com.brave.Browser"),
+            ("com.google.Chrome.helper", "com.google.chrome"),
+            ("com.apple.WebKit.GPU", "com.apple.Safari"),
+            ("com.spotify.client", "com.spotify.client"),
+        ] {
+            assert!(is_part_of(name, app), "{name} is {app}");
+        }
+        for (name, app) in [
+            ("com.brave.Browser.helper", "com.apple.iWork.Keynote"),
+            ("com.google.Chrome.canary", "com.google.Chrome.can"),
+            ("com.apple.WebKit.GPU", "com.apple.mail"),
+            ("com.spotify.client", "com.brave.Browser"),
+        ] {
+            assert!(!is_part_of(name, app), "{name} is not {app}");
         }
     }
 }
