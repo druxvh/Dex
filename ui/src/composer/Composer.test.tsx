@@ -193,7 +193,7 @@ it("shows what has come meanwhile once somebody is done typing", async () => {
   screen.getByText("They agreed");
   screen.getByText("On Monday");
 
-  // Or they ask, so the box goes away, and is empty when they open it again.
+  // Or they leave, and find it when they open the box again.
   fireEvent.change(field(), { target: { value: "x" } });
   await send("sheet", { type: "begins", request: "what did I miss" });
   await send("sheet", { type: "adds", line: "- The end" });
@@ -204,8 +204,7 @@ it("shows what has come meanwhile once somebody is done typing", async () => {
   focus.mockReturnValue(true);
   await act(async () => void window.dispatchEvent(new Event("focus")));
   await waitFor(() => expect(isOpen()).toBe("true"));
-  expect(field().value).toBe("x");
-  fireEvent.change(field(), { target: { value: "" } });
+  expect(field().value).toBe("what did I miss");
   screen.getByText("The end");
 });
 

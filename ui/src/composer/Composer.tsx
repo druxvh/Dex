@@ -68,9 +68,9 @@ export function Composer() {
   }, []);
   const box = useBox(host);
   const { text, refresh, hear, show, setText } = box;
-  const latest = useRef({ text, refresh, hear, show, setText });
+  const latest = useRef({ open, text, refresh, hear, show, setText });
   useEffect(() => {
-    latest.current = { text, refresh, hear, show, setText };
+    latest.current = { open, text, refresh, hear, show, setText };
   });
   /** What Dex has written into the field. Everything else in it is the user's. */
   const own = useRef("");
@@ -78,8 +78,16 @@ export function Composer() {
   const isMissed = useRef(false);
 
   useEffect(() => {
+    let page: Page | null = null;
+    const write = (request: string) => {
+      own.current = request;
+      latest.current.setText(request);
+    };
     const unfold = () => {
       latest.current.refresh();
+      // They have left without a word, and this is what they come back for.
+      if (isMissed.current && page) write(page.request);
+      isMissed.current = false;
       setHeard(null);
       setStays(null);
       setAside(false);
@@ -93,15 +101,12 @@ export function Composer() {
           field.current?.select();
         });
     };
-    let page: Page | null = null;
+    /** Somebody has opened it, or clicked on it. It is theirs until they close it. */
+    const isTheirs = () => document.hasFocus() && latest.current.open;
     /** Whoever is typing does not want to lose that. The keyboard alone says little. */
     const isTyping = () => {
       const typed = latest.current.text.trim();
-      return document.hasFocus() && typed !== "" && typed !== own.current.trim();
-    };
-    const write = (request: string) => {
-      own.current = request;
-      latest.current.setText(request);
+      return isTheirs() && typed !== "" && typed !== own.current.trim();
     };
     const away = () => {
       latest.current.refresh();
@@ -132,8 +137,7 @@ export function Composer() {
       setSheet(null);
       own.current = found.text;
       latest.current.show(found);
-      // Whoever has opened it closes it themselves.
-      if (document.hasFocus()) return ipc.answered(id, say);
+      if (isTheirs()) return ipc.answered(id, say);
       await show(() => ipc.answered(id, say));
       setStays(LINGER_MS + say.length * LETTER_MS);
     };
@@ -148,11 +152,9 @@ export function Composer() {
         setStays(null);
         write(part.request);
         // The window comes with this event, unless it is there.
-        if (!document.hasFocus()) show(async () => {}).catch(console.error);
+        if (!isTheirs()) show(async () => {}).catch(console.error);
       }
-      if (part.type !== "ends") return;
-      // Whoever has clicked on it closes it themselves.
-      if (document.hasFocus()) return;
+      if (part.type !== "ends" || isTheirs()) return;
       if (page) setStays(readingTime(page));
       else host.close?.();
     };
@@ -163,7 +165,7 @@ export function Composer() {
     window.addEventListener("fold", close);
     // Whoever types sees what they type.
     const listen = (event: Event) =>
-      setHeard(document.hasFocus() ? null : (event as CustomEvent<string | null>).detail);
+      setHeard(isTheirs() ? null : (event as CustomEvent<string | null>).detail);
     window.addEventListener("lookup", reply);
     window.addEventListener("sheet", read);
     window.addEventListener("hearing", listen);
