@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Sheet } from "../bindings/Sheet";
 import { copyText } from "../lib/copy";
 import { useGlass } from "../lib/glass";
@@ -74,20 +74,40 @@ export function Composer() {
   });
   /** What Dex has written into the field. Everything else in it is the user's. */
   const own = useRef("");
-  /** Somebody was typing when it came, so they have only heard it so far. */
-  const isMissed = useRef(false);
+  /** The next text that Dex writes is selected, so that whoever wants to type can go on. */
+  const selects = useRef(false);
+  /**
+   * How far the answers have come. If somebody is typing when one arrives, they only hear it, so it
+   * waits until they have seen it. `next` tells which of the two goes on, if any does.
+   */
+  const pages = useRef<{
+    shown: Page | null;
+    missed: Page | null;
+    next: "shown" | "missed" | null;
+  }>({ shown: null, missed: null, next: null });
+  const reveal = useCallback(() => {
+    const { missed, next } = pages.current;
+    if (!missed) return;
+    const goesOn = next === "missed";
+    const shown = goesOn ? missed : { ...missed, isDone: true };
+    pages.current = { shown, missed: null, next: goesOn ? "shown" : null };
+    own.current = shown.request;
+    selects.current = true;
+    setSheet(shown);
+    latest.current.setText(shown.request);
+  }, []);
+  /** Forgets what shows. Whatever is still to come of it has nowhere to go. */
+  const forget = useCallback(() => {
+    const { missed, next } = pages.current;
+    pages.current = { shown: null, missed, next: next === "missed" ? next : null };
+    setSheet(null);
+  }, []);
 
   useEffect(() => {
-    let page: Page | null = null;
-    const write = (request: string) => {
-      own.current = request;
-      latest.current.setText(request);
-    };
     const unfold = () => {
       latest.current.refresh();
       // They have left without a word, and this is what they come back for.
-      if (isMissed.current && page) write(page.request);
-      isMissed.current = false;
+      if (!latest.current.open) reveal();
       setHeard(null);
       setStays(null);
       setAside(false);
@@ -114,10 +134,7 @@ export function Composer() {
       setStays(null);
       setAside(false);
       setOpen(false);
-      if (isMissed.current) return;
-      // Whatever is still to come of it has nowhere to go.
-      page = null;
-      setSheet(null);
+      forget();
     };
     const show = async (start: () => Promise<void>) => {
       await ipc.composerReady().then(setStart, console.error);
@@ -132,9 +149,7 @@ export function Composer() {
       if (!found) return ipc.answered(id, null);
       const say = found.answer.say ?? HERE;
       if (isTyping()) return ipc.answered(id, say);
-      isMissed.current = false;
-      page = null;
-      setSheet(null);
+      forget();
       own.current = found.text;
       latest.current.show(found);
       if (isTheirs()) return ipc.answered(id, say);
@@ -144,18 +159,21 @@ export function Composer() {
     const reply = (event: Event) => void lookup(event).catch(console.error);
     const read = (event: Event) => {
       const part = (event as CustomEvent<Sheet>).detail;
-      if (part.type === "begins") isMissed.current = isTyping();
-      page = grow(page, part);
-      setSheet(page);
-      if (isMissed.current) return;
+      const now = pages.current;
+      if (part.type === "begins") now.next = isTyping() ? "missed" : "shown";
+      if (!now.next) return;
+      now[now.next] = grow(now[now.next], part);
+      if (now.next === "missed") return;
+      setSheet(now.shown);
       if (part.type === "begins") {
         setStays(null);
-        write(part.request);
+        own.current = part.request;
+        latest.current.setText(part.request);
         // The window comes with this event, unless it is there.
         if (!isTheirs()) show(async () => {}).catch(console.error);
       }
       if (part.type !== "ends" || isTheirs()) return;
-      if (page) setStays(readingTime(page));
+      if (now.shown) setStays(readingTime(now.shown));
       else host.close?.();
     };
     if (document.hasFocus()) unfold();
@@ -177,15 +195,17 @@ export function Composer() {
       window.removeEventListener("sheet", read);
       window.removeEventListener("hearing", listen);
     };
-  }, [host]);
+  }, [host, reveal, forget]);
 
-  // Once they are done with what they were typing, they get to see it.
+  // Once they are done with what they were typing, they get to see what has come meanwhile.
   useEffect(() => {
-    if (!open || !sheet || !isMissed.current || text !== "") return;
-    isMissed.current = false;
-    own.current = sheet.request;
-    latest.current.setText(sheet.request);
-  }, [open, sheet, text]);
+    if (open && text === "") reveal();
+  }, [open, text, reveal]);
+  useLayoutEffect(() => {
+    if (!selects.current || text !== own.current) return;
+    selects.current = false;
+    field.current?.select();
+  }, [text]);
 
   // Clicks next to the box go to what is behind it, so it has to be known where it is.
   const isShown = isAside && open;

@@ -186,6 +186,9 @@ it("shows what has come meanwhile once somebody is done typing", async () => {
   await send("sheet", { type: "begins", request: "listen to this meeting" });
   await send("sheet", { type: "adds", line: "- They agreed" });
   fireEvent.change(field(), { target: { value: "" } });
+  expect(field().value).toBe("listen to this meeting");
+  // Whoever has cleared it to type something else can go on.
+  expect([field().selectionStart, field().selectionEnd]).toEqual([0, field().value.length]);
   // Also what comes only now.
   await send("sheet", { type: "adds", line: "- On Monday" });
   await send("sheet", { type: "ends" });
@@ -206,6 +209,41 @@ it("shows what has come meanwhile once somebody is done typing", async () => {
   await waitFor(() => expect(isOpen()).toBe("true"));
   expect(field().value).toBe("what did I miss");
   screen.getByText("The end");
+});
+
+it("keeps it until they have seen it, whatever they ask meanwhile", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await act(async () => void render(<Composer />));
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  sendText.mockClear();
+  sendText.mockResolvedValue();
+  fireEvent.change(field(), { target: { value: "who is Anna" } });
+  await send("sheet", { type: "begins", request: "listen to this meeting" });
+  await send("sheet", { type: "adds", line: "- They agreed" });
+  await send("sheet", { type: "ends" });
+  // They send it, and the box goes away.
+  fireEvent.keyDown(field(), { key: "Enter" });
+  await waitFor(() => expect(sendText).toHaveBeenCalledWith("who is Anna"));
+  focus.mockReturnValue(false);
+  await act(async () => void window.dispatchEvent(new Event("blur")));
+  await send("sheet", { type: "begins", request: "who is Anna" });
+  await send("sheet", { type: "adds", line: "- A colleague" });
+  screen.getByText("A colleague");
+  // A click on that keeps it. Only the next time they open the box, it is something else.
+  focus.mockReturnValue(true);
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  screen.getByText("A colleague");
+  await act(async () => void window.dispatchEvent(new Event("blur")));
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(isOpen()).toBe("true"));
+  screen.getByText("They agreed");
+  // The rest of the one before does not get into it.
+  await send("sheet", { type: "adds", line: "- From the office" });
+  await send("sheet", { type: "ends" });
+  screen.getByText("They agreed");
+  for (const other of ["A colleague", "From the office"]) {
+    expect(screen.queryByText(other)).toBeNull();
+  }
 });
 
 it("shows it at once to somebody who has it open and types nothing", async () => {
