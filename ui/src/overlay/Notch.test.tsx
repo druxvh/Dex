@@ -70,6 +70,23 @@ it("shows the words without captions, but not what was said", () => {
   expect(show([say("user", "secret"), state("thinking")], false, look).text).toBe("Thinking");
 });
 
+it("shows for as long as Dex listens to what is playing", () => {
+  const { form, overlay } = show([{ type: "sound", on: true }]);
+  screen.getByRole("img", { name: "Listening to what is playing" });
+  expect(form).toBe("rest");
+  expect(isQuiet(overlay)).toBe(false);
+  // Other things go on meanwhile.
+  show([{ type: "sound", on: true }, state("thinking"), state("idle")]);
+  screen.getByRole("img", { name: "Listening to what is playing" });
+  for (const end of [
+    { type: "sound", on: false },
+    { type: "session", active: false },
+  ] as const) {
+    show([{ type: "sound", on: true }, end]);
+    expect(screen.queryByRole("img", { name: "Listening to what is playing" })).toBeNull();
+  }
+});
+
 it("puts a question before everything else", () => {
   const ask: Change = {
     type: "action",

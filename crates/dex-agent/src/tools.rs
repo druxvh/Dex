@@ -207,7 +207,8 @@ pub(crate) fn definitions(allows: Allows) -> Vec<Definition> {
         define::<Nothing>(LOOK, "See the screen, if you were not shown it."),
         define::<Nothing>(
             READ,
-            "Get all text of the page or document in front, however long it is.",
+            "Get all text of the page or document in front, however long it is. For a YouTube video, \
+             first open \"...more\" and then \"Show transcript\" below it.",
         ),
         define::<Nothing>(FINISH, "End the request, after its last action."),
     ];

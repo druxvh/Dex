@@ -33,13 +33,12 @@ const JOINED: [&str; 5] = ["heydex", "haydex", "hidex", "heydax", "okdex"];
 const ABOUT: [&str; 6] = ["is", "was", "were", "has", "had", "are"];
 
 /// Words that stop Dex if nothing else is said.
-const STOPS: [&str; 13] = [
+const STOPS: [&str; 12] = [
     "stop",
     "cancel",
     "wait",
     "no",
     "halt",
-    "enough",
     "quiet",
     "abort",
     "nevermind",

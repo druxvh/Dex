@@ -3,6 +3,7 @@
 pub mod agent;
 mod listener;
 pub mod model;
+mod recorder;
 pub mod speech;
 mod tools;
 

@@ -83,6 +83,9 @@ moment without getting in your way. No AI model is asked for any of this, so it 
 is scrolled out of sight, tells you in a sentence or two what it comes down to, and shows the points in
 the box. They stay for as long as it takes to read them, and one click copies them.
 
+"Listen to this and summarise it" does the same for a video, a podcast or a call. Say "that's enough" when
+you want the summary, or let it play to the end. Dex never listens to what your Mac plays unless you ask.
+
 ### Simple things happen at once
 
 "Open Safari, Notes and Spotify", "quit Mail", "open YouTube and play some jazz", "volume up", "mute",

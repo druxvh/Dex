@@ -11,6 +11,7 @@ mod lookups;
 mod media;
 pub mod permissions;
 mod say;
+mod sound;
 mod voice;
 
 use std::collections::HashMap;
@@ -121,6 +122,8 @@ struct Shared {
     asks: AtomicBool,
     approvals: Approvals,
     lookups: Lookups,
+    /// What the Mac plays, on its way to the agent.
+    listening: sound::Listening,
     session: Mutex<Option<Session>>,
     /// The display that Dex looks at and draws on. `None` is the main one.
     display: watch::Sender<Option<DisplayId>>,
@@ -208,6 +211,7 @@ impl Shared {
                 }
                 Some(Finding::Page { text })
             }
+            Query::Sound => Some(sound::share(self, session).await),
         }
     }
 
@@ -251,6 +255,7 @@ impl Shared {
 
     fn fall_silent(&self, message: ClientMessage) {
         self.hush();
+        self.listening.end();
         let Some(session) = self.session() else { return };
         self.bus.publish(Event::Killed);
         session.runtime.spawn(async move {

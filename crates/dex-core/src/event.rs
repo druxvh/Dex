@@ -214,6 +214,11 @@ pub enum Event {
         /// What it does to Dex.
         feeling: Feeling,
     },
+    /// Whether Dex listens to what the Mac plays, which it only does when the user asks for it.
+    Sound {
+        /// It does.
+        on: bool,
+    },
     /// Something for the user to read in the box.
     Sheet {
         /// What is new of it.
@@ -288,6 +293,9 @@ pub enum Query {
     },
     /// Everything there is to read in the page or document in front, also what is out of sight.
     Page,
+    /// Whether the agent can hear what the Mac plays. If it can, that begins right away and goes on
+    /// until [`AgentMessage::HeardEnough`]. Only for a user who has asked for it.
+    Sound,
 }
 
 /// What the desktop has found out about a [`Query`].
@@ -306,6 +314,13 @@ pub enum Finding {
     Page {
         /// The text, which anybody can have written.
         text: Text,
+    },
+    /// The agent hears what the Mac plays from now on.
+    Sound,
+    /// It can't be done.
+    Refused {
+        /// Why, and what the user can do about it.
+        message: String,
     },
 }
 
@@ -434,6 +449,8 @@ pub enum AgentMessage {
         /// What the agent wants to know.
         query: Query,
     },
+    /// The agent need not hear any more of what the Mac plays: see [`Query::Sound`].
+    HeardEnough,
     /// Something for the user to read, apart from what Dex says.
     Sheet {
         /// What is new of it.

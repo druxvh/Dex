@@ -56,7 +56,11 @@ tasks: Array<string>, } | { "type": "feeling",
 /**
  * What it does to Dex.
  */
-feeling: Feeling, } | { "type": "sheet", 
+feeling: Feeling, } | { "type": "sound", 
+/**
+ * It does.
+ */
+on: boolean, } | { "type": "sheet", 
 /**
  * What is new of it.
  */

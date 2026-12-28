@@ -133,6 +133,9 @@ export function Notch(props: Props) {
                   />
                 </motion.div>
                 {form === "rest" && appearance.show_name && <span className="wordmark">dex</span>}
+                {form !== "open" && overlay.hears && (
+                  <Wave bars={3} label="Listening to what is playing" />
+                )}
               </div>
               {/* One leaves before the next arrives, so the notch never has to fit both. */}
               <AnimatePresence mode="popLayout" initial={false}>
@@ -173,9 +176,9 @@ export function Ears({ size, background }: { size: number; background: string })
 
 /** Nothing is going on and nothing is left to read. */
 export function isQuiet(overlay: Overlay): boolean {
-  const { state, asking, problem, lines, highlights, followUp } = overlay;
+  const { state, asking, problem, lines, highlights, followUp, hears } = overlay;
   const shown = lines.length + highlights.length;
-  return state === "idle" && !asking && !problem && !followUp && shown === 0;
+  return state === "idle" && !asking && !problem && !followUp && !hears && shown === 0;
 }
 
 /** What Dex is doing if that is worth some light. At rest there is none, and nothing that moves. */
@@ -247,6 +250,29 @@ function statusOf({ state, doing, followUp, highlights }: Overlay): string | nul
 
 const BARS = ["a", "b", "c", "d", "e"];
 
+/** Bars that move like sound. With a label they stand for themselves, and not next to words. */
+function Wave({ bars, label }: { bars: number; label?: string }) {
+  const parts = BARS.slice(0, bars).map((bar) => <i key={bar} />);
+  if (!label) {
+    return (
+      <span className="wave" aria-hidden="true">
+        {parts}
+      </span>
+    );
+  }
+  return (
+    <motion.span
+      className="wave wave-alone"
+      role="img"
+      aria-label={label}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+    >
+      {parts}
+    </motion.span>
+  );
+}
+
 function Status(props: { text: string; state: Overlay["state"]; isAction: boolean }) {
   const { text, state, isAction } = props;
   return (
@@ -260,13 +286,7 @@ function Status(props: { text: string; state: Overlay["state"]; isAction: boolea
       >
         {text}
       </motion.span>
-      {state === "listening" && (
-        <span className="wave" aria-hidden="true">
-          {BARS.map((bar) => (
-            <i key={bar} />
-          ))}
-        </span>
-      )}
+      {state === "listening" && <Wave bars={5} />}
       {state === "thinking" && !isAction && (
         <span className="dots" aria-hidden="true">
           {BARS.slice(0, 3).map((dot) => (

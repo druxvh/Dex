@@ -60,6 +60,12 @@ fn on_youtube(address: &str) -> Option<Url> {
     is_there.then_some(url)
 }
 
+/// Returns whether a window with this title shows a website of YouTube.
+#[must_use]
+pub fn is_on_youtube(title: &str) -> bool {
+    title.split(" - ").any(|part| part.trim() == "YouTube")
+}
+
 /// Returns whether the page at an address begins to play by itself, going by how such pages are
 /// called. If it does not after all, somebody waits a few seconds in vain.
 #[must_use]
@@ -127,6 +133,12 @@ mod tests {
 
     const FIRST: &str = "https://www.youtube.com/watch?v=JGwWNGJdvx8&list=RDJGwWNGJdvx8&index=1";
     const SECOND: &str = "https://www.youtube.com/watch?v=_dK2tDK9grQ";
+
+    #[test]
+    fn the_title_of_a_window_tells_where_it_is() {
+        assert!(is_on_youtube("Cats - YouTube - Brave") && is_on_youtube("(3) Cats - YouTube"));
+        assert!(!is_on_youtube("How YouTube works - Wikipedia") && !is_on_youtube(""));
+    }
 
     #[test]
     fn a_search_leads_to_a_page_that_is_recognised() {

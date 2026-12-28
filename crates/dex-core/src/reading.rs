@@ -139,7 +139,8 @@ pub fn wanted(text: &str) -> Option<Reading> {
     (is_open && explains.into_iter().any(asks_about)).then_some(Reading::Page)
 }
 
-/// The text of the page or document in front. It is untrusted: anybody can have written it.
+/// The text of the page or document in front, or what was said in a video. It is untrusted: anybody
+/// can have written it.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Text {
     /// What it is called, or the application that shows it.

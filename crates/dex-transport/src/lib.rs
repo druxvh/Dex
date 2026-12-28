@@ -23,6 +23,9 @@ pub enum Uplink {
     Message(ClientMessage),
     /// Microphone audio at [`dex_core::media::MIC_SAMPLE_RATE`].
     Audio(AudioChunk),
+    /// What the Mac plays, at the same rate: see [`dex_core::event::Query::Sound`]. It never leaves
+    /// this computer.
+    Sound(AudioChunk),
 }
 
 /// The desktop's side of a link.

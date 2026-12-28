@@ -161,12 +161,30 @@ It works without a model in Settings too.
   on a page gets it into a summary at most.
 - **Said and shown.** The model writes one or two sentences, a rule, and then a title and some points.
   Dex says the first part while the second still grows in the box, line by line (`Sheet`). What it
-  writes is shown as plain text: links lead nowhere, and there is no HTML.
+  writes is shown as plain text: links lead nowhere, and there is no HTML. Any other answer that is longer
+  than a sentence or two comes in the same form.
 - **For a task**, such as finding a price, the model has the same text as a tool, `read_page`. Every line
   of it is marked as content.
 
 Text that only loads while scrolling is not there yet, and neither is what a page draws as a picture,
 such as Google Docs. If there is no text at all, the model has the screenshot and says so.
+
+## Listening for the user
+
+"Listen to this and summarise it" is the only way to have Dex listen to a video, a song or a call
+(`dex_core::sound`). The agent asks the desktop for the sound of the other applications (`Query::Sound`),
+and the notch shows three moving bars for as long as it gets it.
+
+- **Other things go on.** The recorder (`dex-agent/src/recorder.rs`) works next to the tasks. It has the sound
+  put into words in pieces of about 25 seconds, by the speech server that the user has chosen. The
+  sound is gone after that, and the words are gone after the answer.
+- **It ends** with "that's enough", when it has been silent for six seconds, or after an hour. In a meeting
+  people may think, so there it takes 90 seconds. "What song is this?" takes 20 seconds. "Stop" ends it
+  without a summary.
+- **What was said is content**, like the text of a page. The model gets it without any tools, and the answer
+  is said and shown in the same way.
+- **A video on YouTube has a transcript**, so "summarise this video" is left to the model there, which opens
+  and reads that. An agent on another computer never gets the sound.
 
 ## Songs and videos
 

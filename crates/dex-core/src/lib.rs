@@ -18,6 +18,7 @@ pub mod reading;
 pub mod safety;
 pub mod sentences;
 pub mod settings;
+pub mod sound;
 pub mod sums;
 mod taboo;
 pub mod video;

@@ -173,6 +173,7 @@ async fn send_uplink(
         match uplink {
             Uplink::Message(message) => send(participant, CONTEXT_TOPIC, &message).await,
             Uplink::Audio(chunk) => mic.play(&chunk).await,
+            Uplink::Sound(_) => {} // not for anybody else
         }
     }
 }

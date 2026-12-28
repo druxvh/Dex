@@ -54,6 +54,8 @@ export type Overlay = {
   flash: Flash | null;
   /** The current request was cut off, so its end is nothing to be happy about. */
   interrupted: boolean;
+  /** Dex listens to what the Mac plays, which can take as long as a film. */
+  hears: boolean;
 };
 
 /** Also what happens to Dex in the window itself. */
@@ -74,6 +76,7 @@ export const initial: Overlay = {
   pause: null,
   flash: null,
   interrupted: false,
+  hears: false,
 };
 
 /** What there is to read: while the user speaks, that, and otherwise the conversation. */
@@ -127,6 +130,8 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
       return flashed(overlay, "dizzy");
     case "queue":
       return { ...overlay, tasks: change.tasks };
+    case "sound":
+      return { ...overlay, hears: change.on };
     case "follow_up":
       return { ...overlay, followUp: change.open };
     case "caption":

@@ -218,6 +218,11 @@
     margin-left: calc(12px * var(--size));
   }
 
+  .wave-alone {
+    height: calc(11px * var(--size));
+    margin-left: 0;
+  }
+
   .wave i {
     width: calc(2.5px * var(--size));
     height: 100%;
