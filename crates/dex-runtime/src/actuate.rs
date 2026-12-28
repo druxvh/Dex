@@ -10,7 +10,7 @@ use dex_core::command::Output;
 use dex_core::event::{ActionRecord, ActionStatus, ClientMessage, Event};
 use dex_core::geometry::DisplayId;
 use dex_core::kill::Generation;
-use dex_core::safety::{Rules, Target, Verdict, evaluate, is_unchanged};
+use dex_core::safety::{Consent, Rules, Target, Verdict, evaluate, is_unchanged};
 use dex_perception::playback;
 use dex_transport::Uplink;
 use tokio::sync::mpsc;
@@ -69,6 +69,7 @@ pub(crate) trait Hands: Send + Sync + 'static {
         &self,
         action: Action,
         target: Option<Target>,
+        consent: Consent,
         generation: Generation,
     ) -> impl Future<Output = Result<Option<Output>, ActuationError>> + Send;
 }
@@ -93,6 +94,7 @@ impl Hands for Option<Desktop> {
         &self,
         action: Action,
         target: Option<Target>,
+        consent: Consent,
         generation: Generation,
     ) -> Result<Option<Output>, ActuationError> {
         let Some(desktop) = self else { return Err(ActuationError::Denied) };
@@ -102,7 +104,7 @@ impl Hands for Option<Desktop> {
                 return Ok(None);
             }
         }
-        desktop.perform(action, target, generation).await
+        desktop.perform(action, target, consent, generation).await
     }
 }
 
@@ -194,7 +196,7 @@ impl<H: Hands> Gate<H> {
     /// Returns `None` if a click hit nothing because its target had changed, and the gate may
     /// judge the new one. An approval never carries over, so after one there is no such chance.
     async fn run(&self, act: &Act, target: Option<Target>, summary: &str) -> Option<Outcome> {
-        let mut approved = false;
+        let mut consent = Consent::Rules;
         let rules = Rules { after_output: act.after_output, ..self.rules };
         match evaluate(&act.action, target.as_ref(), rules) {
             Verdict::Allow => {}
@@ -213,11 +215,12 @@ impl<H: Hands> Gate<H> {
                     let message = "the screen changed while waiting for approval".to_owned();
                     return Some(silent(ActionStatus::Denied { message, asked: true }));
                 }
-                approved = true;
+                consent = Consent::User;
             }
         }
         self.publish(act, summary.to_owned(), ActionStatus::Running);
-        Some(silent(match self.hands.perform(act.action.clone(), target, act.generation).await {
+        let done = self.hands.perform(act.action.clone(), target, consent, act.generation).await;
+        Some(silent(match done {
             // The agent can do something with the beginning of it.
             Ok(Some(output)) if output.code.is_none() => {
                 let message = "it took too long, so Dex stopped it".to_owned();
@@ -225,7 +228,7 @@ impl<H: Hands> Gate<H> {
             }
             Ok(output) => return Some((ActionStatus::Done, output)),
             Err(ActuationError::Changed)
-                if !approved && matches!(act.action, Action::Click { .. }) =>
+                if consent == Consent::Rules && matches!(act.action, Action::Click { .. }) =>
             {
                 return None;
             }
@@ -320,6 +323,8 @@ mod tests {
         /// How many times the target changes right before a click.
         changes: Arc<Mutex<usize>>,
         faced: Arc<Mutex<Option<DisplayId>>>,
+        /// Who let the last action through.
+        consent: Arc<Mutex<Option<Consent>>>,
     }
 
     /// A display that has been unplugged.
@@ -348,9 +353,11 @@ mod tests {
             &self,
             action: Action,
             target: Option<Target>,
+            consent: Consent,
             _: Generation,
         ) -> Result<Option<Output>, ActuationError> {
             assert!(target.is_some(), "knows what was approved");
+            *self.consent.lock().unwrap() = Some(consent);
             let mut changes = self.changes.lock().unwrap();
             if *changes > 0 {
                 *changes -= 1;
@@ -593,9 +600,25 @@ mod tests {
         assert_eq!(rig.performed(), 0);
     }
 
+    /// The hands lock in what nobody has seen.
     #[tokio::test(start_paused = true)]
-    async fn full_control_still_asks_about_a_command_and_shows_all_of_it() {
+    async fn full_control_runs_a_command_at_once_and_says_that_nobody_saw_it() {
         let mut rig = Rig::with(&["any"], FREE);
+        rig.act_after(true, 1, run("mkdir", &["a"])).await;
+        assert_eq!(rig.result().await, ActionStatus::Done);
+        assert_eq!(*rig.hands.consent.lock().unwrap(), Some(Consent::Rules));
+        rig.act(2, run("rm", &["-rf", "~"])).await;
+        assert!(matches!(rig.result().await, ActionStatus::Denied { asked: false, .. }));
+        assert_eq!(rig.performed(), 1);
+        while let Ok(event) = rig.events.try_recv() {
+            let Event::Action(ActionRecord { status, .. }) = event else { continue };
+            assert!(!matches!(status, ActionStatus::AwaitingApproval { .. }), "{status:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_question_about_a_command_shows_all_of_it() {
+        let mut rig = Rig::with(&["any"], Rules { mode: ControlMode::Guarded, ..FREE });
         rig.act(1, run("rm", &["-r", "~/Old Files"])).await;
         let (id, record, reason) = rig.question().await;
         assert_eq!((rig.performed(), reason), (0, Reason::RunsCommand));
@@ -605,6 +628,11 @@ mod tests {
         assert!(rig.shared.approvals.resolve(id, false));
         assert!(matches!(rig.result().await, ActionStatus::Denied { asked: true, .. }));
         assert_eq!(rig.performed(), 0);
+        rig.act(2, run("rm", &["-r", "~/Old Files"])).await;
+        let (id, ..) = rig.question().await;
+        assert!(rig.shared.approvals.resolve(id, true));
+        assert_eq!(rig.result().await, ActionStatus::Done);
+        assert_eq!(*rig.hands.consent.lock().unwrap(), Some(Consent::User));
     }
 
     #[tokio::test(start_paused = true)]
@@ -625,7 +653,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn nothing_follows_from_what_a_command_printed() {
-        let mut rig = Rig::with(&["Bold"], FREE);
+        let mut rig = Rig::with(&["Bold"], Rules { mode: ControlMode::Guarded, ..FREE });
         rig.act(1, Action::OpenApp { name: "notes".into() }).await;
         assert_eq!(rig.result().await, ActionStatus::Done);
         for (id, action) in

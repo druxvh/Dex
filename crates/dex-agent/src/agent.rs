@@ -10,8 +10,8 @@ use dex_core::apps;
 use dex_core::attention::{self, Order};
 use dex_core::command::Output;
 use dex_core::event::{
-    ActionStatus, AgentMessage, AgentState, Attention, Caption, ClientMessage, DesktopContext,
-    Speaker,
+    Abilities, ActionStatus, AgentMessage, AgentState, Attention, Caption, ClientMessage,
+    DesktopContext, Speaker,
 };
 use dex_core::geometry::DisplayId;
 use dex_core::instant;
@@ -27,7 +27,7 @@ use tracing::{debug, info};
 
 use crate::ServiceError;
 use crate::listener::{Addition, Listener, Noticed, SHORTEST};
-use crate::model::{Exchange, Model, Next, Observation, Report, ToolCall, ToolResult};
+use crate::model::{Allows, Exchange, Model, Next, Observation, Report, ToolCall, ToolResult};
 use crate::speech::{Ears, Mouth};
 
 /// Steps after which a turn is stopped, in case the model goes round in circles.
@@ -132,7 +132,7 @@ impl Agent {
             running: None,
             waiting: VecDeque::new(),
             apps: Arc::default(),
-            commands: false,
+            allows: Allows::default(),
         };
         let mut was_engaged = false;
         loop {
@@ -202,8 +202,7 @@ struct Desk {
     waiting: VecDeque<Task>,
     /// What is installed on the desktop.
     apps: Arc<[String]>,
-    /// The user lets Dex run commands.
-    commands: bool,
+    allows: Allows,
 }
 
 impl Desk {
@@ -223,9 +222,9 @@ impl Desk {
                     listener.know(running, &self.apps);
                 }
             }
-            Uplink::Message(ClientMessage::Abilities { apps, commands }) => {
+            Uplink::Message(ClientMessage::Abilities(Abilities { apps, commands, free })) => {
                 self.apps = apps.into();
-                self.commands = commands;
+                self.allows = Allows { commands, free };
                 if let Some(listener) = listener {
                     listener.know(&self.context_tx.borrow().running, &self.apps);
                 }
@@ -397,7 +396,7 @@ impl Desk {
             generation,
             renewed: self.renewed.subscribe(),
             apps: Arc::clone(&self.apps),
-            commands: self.commands,
+            allows: self.allows,
             is_about_window: false,
             printed: Printed::Nothing,
             sees: false,
@@ -503,8 +502,7 @@ struct Turn {
     renewed: watch::Receiver<Generation>,
     /// Never shown to the model, except for those that the request may be about.
     apps: Arc<[String]>,
-    /// The user lets Dex run commands.
-    commands: bool,
+    allows: Allows,
     /// The request needs the title of the window.
     is_about_window: bool,
     printed: Printed,
@@ -794,7 +792,7 @@ impl Turn {
             context.app.as_deref() != Some(name) && !running.iter().any(|known| known == name)
         };
         seen.similar = installed.filter(is_new).take(MAX_SIMILAR).map(str::to_owned).collect();
-        seen.commands = self.commands;
+        seen.allows = self.allows;
         seen
     }
 
@@ -1321,7 +1319,8 @@ mod tests {
         let model = Model::new(&choice, None).unwrap();
         tokio::spawn(Agent { model, ears, mouth: None }.run(agent));
         let apps = ["Safari", "Notes", "Spotify", "Secret Project"].map(str::to_owned).to_vec();
-        let abilities = ClientMessage::Abilities { apps, commands: true };
+        let abilities = Abilities { apps, commands: true, ..Abilities::default() };
+        let abilities = ClientMessage::Abilities(abilities);
         desktop.uplink.send(Uplink::Message(abilities)).await.unwrap();
         (desktop, server)
     }
@@ -1696,7 +1695,8 @@ mod tests {
     async fn the_model_only_knows_of_commands_if_the_user_allows_them() {
         let (mut desktop, server) = start_with_model().await;
         for commands in [true, false] {
-            let abilities = ClientMessage::Abilities { apps: Vec::new(), commands };
+            let abilities = Abilities { commands, ..Abilities::default() };
+            let abilities = ClientMessage::Abilities(abilities);
             desktop.uplink.send(Uplink::Message(abilities)).await.unwrap();
             ask(&desktop, "how full is my disk").await;
             until(&mut desktop, is_idle).await;
@@ -1710,7 +1710,7 @@ mod tests {
     async fn what_fails_is_told_and_what_depends_on_it_is_left_out() {
         let mut desktop = start();
         let apps = ["Safari", "Notes"].map(str::to_owned).to_vec();
-        let abilities = ClientMessage::Abilities { apps, commands: false };
+        let abilities = ClientMessage::Abilities(Abilities { apps, ..Abilities::default() });
         desktop.uplink.send(Uplink::Message(abilities)).await.unwrap();
         ask(&desktop, "open Notes, scroll down, select all, paste, volume up and open Safari")
             .await;
@@ -1970,7 +1970,7 @@ mod tests {
             generation: Generation::default(),
             renewed: watch::channel(Generation::default()).1,
             apps: Arc::default(),
-            commands: false,
+            allows: Allows::default(),
             is_about_window: false,
             printed: Printed::Nothing,
             sees: false,

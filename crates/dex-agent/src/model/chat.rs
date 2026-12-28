@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::{Exchange, INSTRUCTIONS, Observation, Report, ToolCall, ToolResult, Units};
+use super::{Allows, Exchange, Observation, Report, ToolCall, ToolResult, Units};
 use crate::tools::View;
 use crate::{ServiceError, check, http, tools};
 
@@ -105,7 +105,8 @@ impl Chat {
     }
 
     pub(super) fn begin(&self, history: &[Exchange], user: &str, seen: &Observation) -> Turn {
-        let mut messages = vec![json!({"role": "system", "content": INSTRUCTIONS})];
+        let instructions = seen.allows.instructions();
+        let mut messages = vec![json!({"role": "system", "content": instructions})];
         for exchange in history {
             messages.push(json!({"role": "user", "content": exchange.user}));
             messages.push(json!({"role": "assistant", "content": exchange.agent}));
@@ -117,7 +118,7 @@ impl Chat {
         content.push(text(user));
         messages.push(json!({"role": "user", "content": content}));
         let view = seen.view(self.units);
-        Turn { chat: self.clone(), messages, commands: seen.commands, view, shown }
+        Turn { chat: self.clone(), messages, allows: seen.allows, view, shown }
     }
 
     /// Asks for a reply. Waits when the server wants a pause, because otherwise a free plan
@@ -181,8 +182,7 @@ impl Chat {
 pub struct Turn {
     chat: Chat,
     messages: Vec<Value>,
-    /// The user lets Dex run commands.
-    commands: bool,
+    allows: Allows,
     /// What the model saw last.
     view: View,
     /// Where that is in `messages`.
@@ -202,7 +202,7 @@ impl Turn {
         reports: &mpsc::Sender<Report>,
     ) -> Result<Vec<ToolCall>, ServiceError> {
         let service = self.chat.service;
-        let tools: Vec<Value> = tools::definitions(self.commands)
+        let tools: Vec<Value> = tools::definitions(self.allows)
             .into_iter()
             .map(|tool| {
                 json!({"type": "function", "function": {

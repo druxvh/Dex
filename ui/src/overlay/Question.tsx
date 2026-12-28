@@ -17,6 +17,7 @@ const WHY: Record<Reason, string> = {
   commands_off: "Commands are off",
   runs_command: "This command can change something",
   after_output: "Dex has read what a command printed, which may have misled it",
+  ruinous_command: "This command can ruin the computer",
 };
 
 /** Asks the user to approve one action, showing exactly what would happen. */

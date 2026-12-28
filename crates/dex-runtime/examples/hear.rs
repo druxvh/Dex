@@ -19,7 +19,9 @@ use dex_agent::agent::Agent;
 use dex_agent::model::Model;
 use dex_agent::speech::Ears;
 use dex_core::action::Action;
-use dex_core::event::{ActionStatus, AgentMessage, Attention, Caption, ClientMessage, Speaker};
+use dex_core::event::{
+    Abilities, ActionStatus, AgentMessage, Attention, Caption, ClientMessage, Speaker,
+};
 use dex_core::kill::Generation;
 use dex_core::media::MIC_SAMPLE_RATE;
 use dex_core::settings::{ModelChoice, Pace, Provider};
@@ -74,7 +76,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let model = Model::new(&choice, None)?;
     tokio::spawn(Agent { model, ears, mouth: None }.run(agent));
     let apps = APPS.map(str::to_owned).to_vec();
-    send(&desktop, ClientMessage::Abilities { apps, commands: false }).await?;
+    send(&desktop, ClientMessage::Abilities(Abilities { apps, ..Abilities::default() })).await?;
     print("recording\tnoticed ms\tunderstood ms\tacted ms\twhat Dex heard\twhat it does");
     let mut detector = Detector::new(Start::Possible)?;
     for path in args {

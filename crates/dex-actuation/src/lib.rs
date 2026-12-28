@@ -12,6 +12,8 @@ mod glide;
 mod input;
 #[cfg(target_os = "macos")]
 mod keymap;
+#[cfg(target_os = "macos")]
+mod leash;
 mod overrides;
 mod sound;
 
@@ -23,7 +25,7 @@ use dex_core::command::Output;
 use dex_core::event::{Cue, DesktopContext};
 use dex_core::geometry::DisplayId;
 use dex_core::kill::{Generation, KillSwitch};
-use dex_core::safety::Target;
+use dex_core::safety::{Consent, Target};
 use dex_core::settings::PointerSpeed;
 use tokio::sync::oneshot;
 
@@ -152,7 +154,8 @@ impl Desktop {
 
     /// Carries out an action on `target`, which is what [`Self::target_of`] returned when the
     /// action was approved, unless `generation` has been cancelled. A command returns what it
-    /// printed; it runs beside everything else, and never touches the mouse or the keyboard.
+    /// printed; it runs beside everything else, never touches the mouse or the keyboard, and is
+    /// locked in unless the user has seen it.
     ///
     /// # Errors
     ///
@@ -164,10 +167,11 @@ impl Desktop {
         &self,
         action: Action,
         target: Option<Target>,
+        consent: Consent,
         generation: Generation,
     ) -> Result<Option<Output>, ActuationError> {
         if let Action::RunCommand { command } = action {
-            return commands::run(command, &self.kill, generation).await.map(Some);
+            return commands::run(command, consent, &self.kill, generation).await.map(Some);
         }
         self.run(move |hands| hands.perform(&action, target.as_ref(), generation)).await??;
         Ok(None)

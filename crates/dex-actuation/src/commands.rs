@@ -1,18 +1,22 @@
 //! Runs programs in the background, without a terminal or a shell.
 //!
 //! Whether one may run is up to the safety gate. Those it lets through without a question are
-//! also locked in: the system refuses them every change, every connection and every other
-//! program, in case a harmless looking argument does more than anybody thought of.
+//! also locked in, and the system itself holds the door. What only looks is refused every change,
+//! every connection and every other program, in case a harmless looking argument does more than
+//! anybody thought of. Anything else, which only runs unseen with full control, is kept away from
+//! what would get it past the gate: secrets, what starts by itself, Dex's own settings, and the
+//! mouse and keyboard.
 
 use dex_core::command::{Command, Output};
 use dex_core::kill::{Generation, KillSwitch};
+use dex_core::safety::Consent;
 
 use crate::ActuationError;
 
 /// Checks that there is something to run, so that nobody is asked about a mistake.
 pub(crate) fn check(command: &Command) -> Result<(), ActuationError> {
     #[cfg(target_os = "macos")]
-    return macos::prepare(command).map(drop);
+    return macos::prepare(command, Consent::User).map(drop);
     #[cfg(not(target_os = "macos"))]
     return Err(unsupported(command));
 }
@@ -21,14 +25,15 @@ pub(crate) fn check(command: &Command) -> Result<(), ActuationError> {
 /// or it takes too long.
 pub(crate) async fn run(
     command: Command,
+    consent: Consent,
     kill: &KillSwitch,
     generation: Generation,
 ) -> Result<Output, ActuationError> {
     #[cfg(target_os = "macos")]
-    return macos::run(command, kill, generation).await;
+    return macos::run(command, consent, kill, generation).await;
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (kill, generation);
+        let _ = (consent, kill, generation);
         std::future::ready(Err(unsupported(&command))).await
     }
 }
@@ -51,11 +56,13 @@ mod macos {
 
     use dex_core::command::{Command, Output};
     use dex_core::kill::{Generation, KillSwitch};
+    use dex_core::safety::Consent;
     use rustix::process::{Pid, Signal, kill_process_group};
     use tokio::io::{AsyncRead, AsyncReadExt as _};
     use tokio::time::{sleep, timeout};
 
     use super::ActuationError;
+    use crate::leash;
 
     /// Longest a command may take.
     const TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -72,20 +79,6 @@ mod macos {
     /// All that a program learns from Dex's own surroundings.
     const PASSED_ON: [&str; 5] = ["USER", "LOGNAME", "SHELL", "TMPDIR", "SSH_AUTH_SOCK"];
 
-    /// Nothing but looking. The last two lines let the program itself start, and nothing else.
-    const ONLY_LOOKING: &str = r#"
-        (version 1)
-        (allow default)
-        (deny network*)
-        (deny file-write*)
-        (allow file-write-data (literal "/dev/null"))
-        (deny appleevent-send)
-        (deny lsopen)
-        (deny job-creation)
-        (deny process-exec*)
-        (allow process-exec* (literal (param "PROGRAM")))
-    "#;
-
     /// `/usr/bin/git` only starts one of these, which it would not be allowed to.
     const GIT: [&str; 2] = [
         "/Library/Developer/CommandLineTools/usr/bin/git",
@@ -94,39 +87,64 @@ mod macos {
 
     pub(super) async fn run(
         command: Command,
+        consent: Consent,
         kill: &KillSwitch,
         generation: Generation,
     ) -> Result<Output, ActuationError> {
         // Looking for files can take a while, on a disk that sleeps for example.
-        let process = tokio::task::spawn_blocking(move || prepare(&command))
+        let process = tokio::task::spawn_blocking(move || prepare(&command, consent))
             .await
             .map_err(|_| ActuationError::Closed)??;
         supervise(process, TIME_LIMIT, kill, generation).await
     }
 
     /// Returns what to start for a command, or what is missing.
-    pub(super) fn prepare(command: &Command) -> Result<process::Command, ActuationError> {
+    pub(super) fn prepare(
+        command: &Command,
+        consent: Consent,
+    ) -> Result<process::Command, ActuationError> {
         let home = env::home_dir().ok_or(ActuationError::NoFolder)?;
-        let folder = expand(command.folder(), &home);
+        prepare_for(command, consent, &home)
+    }
+
+    fn prepare_for(
+        command: &Command,
+        consent: Consent,
+        home: &Path,
+    ) -> Result<process::Command, ActuationError> {
+        let folder = expand(command.folder(), home);
         if !folder.is_dir() {
             return Err(ActuationError::NoFolder);
         }
-        let mut process = if let Some(path) = command.read_only() {
-            let is_git = path.ends_with("/git");
-            let real = GIT.into_iter().find(|git| is_git && Path::new(git).exists());
-            let path = real.unwrap_or(path);
-            let mut process = process::Command::new("/usr/bin/sandbox-exec");
-            process.args(["-p", ONLY_LOOKING, "-D", &format!("PROGRAM={path}"), path]);
-            process
-        } else {
-            process::Command::new(find(command.program(), &folder, &home)?)
+        let program = match command.read_only() {
+            Some(path) => {
+                let is_git = path.ends_with("/git");
+                let real = GIT.into_iter().find(|git| is_git && Path::new(git).exists());
+                real.unwrap_or(path).into()
+            }
+            None => find(command.program(), &folder, home)?,
+        };
+        let rules = leash::rules(command, consent, |path| folder.join(expand(path, home)));
+        let mut process = match rules {
+            Some(rules) => {
+                // The system compares places by their real names.
+                let home = home.canonicalize().map_err(|_| ActuationError::NoFolder)?;
+                let mut process = process::Command::new("/usr/bin/sandbox-exec");
+                process
+                    .args(["-p", &rules])
+                    .args(["-D", &format!("PROGRAM={}", program.display())])
+                    .args(["-D", &format!("HOME={}", home.display())])
+                    .arg(program);
+                process
+            }
+            None => process::Command::new(program),
         };
         process
-            .args(command.arguments().iter().map(|argument| expand(argument, &home)))
+            .args(command.arguments().iter().map(|argument| expand(argument, home)))
             .current_dir(folder)
             .env_clear()
             .envs(PASSED_ON.into_iter().filter_map(|name| Some((name, env::var_os(name)?))))
-            .env("HOME", &home)
+            .env("HOME", home)
             .env("PATH", PLACES.join(":"))
             .env("LANG", "en_US.UTF-8")
             // Nobody is there to turn pages or to enter a password.
@@ -261,7 +279,8 @@ mod macos {
 
         async fn output(program: &str, arguments: &[&str], folder: &Path) -> Output {
             let kill = KillSwitch::default();
-            run(command(program, arguments, folder), &kill, kill.generation()).await.unwrap()
+            let command = command(program, arguments, folder);
+            run(command, Consent::User, &kill, kill.generation()).await.unwrap()
         }
 
         #[tokio::test]
@@ -288,7 +307,7 @@ mod macos {
                 assert_eq!(checked(nothing), Err(ActuationError::NoProgram.to_string()));
             }
             let nowhere = command("ls", &[], &place.path().join("gone"));
-            assert!(matches!(prepare(&nowhere), Err(ActuationError::NoFolder)));
+            assert!(matches!(prepare(&nowhere, Consent::User), Err(ActuationError::NoFolder)));
         }
 
         #[tokio::test]
@@ -311,7 +330,8 @@ mod macos {
             let kept = folder.join("kept");
             fs::write(&kept, "").unwrap();
             let locked = async |arguments: &[&str]| {
-                let mut process = prepare(&command("find", &["."], &folder)).unwrap();
+                let find = command("find", &["."], &folder);
+                let mut process = prepare(&find, Consent::User).unwrap();
                 process.args(arguments);
                 let kill = KillSwitch::default();
                 supervise(process, TIME_LIMIT, &kill, kill.generation()).await.unwrap()
@@ -326,6 +346,132 @@ mod macos {
             let ran = locked(&["-name", "kept", "-exec", "/bin/echo", "ran", ";"]).await;
             assert!(ran.text.contains("not permitted"), "{}", ran.text);
             assert!(!ran.text.contains("ran"), "{}", ran.text);
+        }
+
+        /// Runs a script that nobody has looked at, for a user whose folder is `home`.
+        async fn unseen(home: &Path, script: &str) -> Output {
+            let command = command("sh", &["-c", script], home);
+            let process = prepare_for(&command, Consent::Rules, home).unwrap();
+            let kill = KillSwitch::default();
+            supervise(process, TIME_LIMIT, &kill, kill.generation()).await.unwrap()
+        }
+
+        /// A folder like the user's own, with things in it that are nobody's business.
+        fn home() -> tempfile::TempDir {
+            let home = tempfile::tempdir().unwrap();
+            for (path, text) in [
+                (".ssh/id_ed25519", "secret"),
+                (".ssh/id_ed25519.pub", "public"),
+                (".ssh/known_hosts", "public"),
+                (".aws/credentials", "secret"),
+                (".zshrc", "public"),
+                ("Library/Keychains/login.keychain-db", "secret"),
+                ("Library/Application Support/com.druxvh.dex/settings.json", "secret"),
+                ("Library/Application Support/Google/Chrome/Default/Cookies", "secret"),
+                ("Library/LaunchAgents/kept.plist", "public"),
+                ("Documents/letter.txt", "public"),
+            ] {
+                let path = home.path().join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            }
+            home
+        }
+
+        #[tokio::test]
+        async fn unseen_commands_do_their_work() {
+            let home = home();
+            for (script, expected) in [
+                ("cat Documents/letter.txt", "public"),
+                ("cat .ssh/known_hosts .ssh/id_ed25519.pub .zshrc", "publicpublicpublic"),
+                ("mkdir -p a/b && echo hi > a/b/c && cat a/b/c && rm -r a && ls -d a", "hi\nls: a"),
+                ("mv Documents/letter.txt Documents/b.txt && ls Documents", "b.txt"),
+                ("sleep 9 & kill $! && echo ended", "ended"),
+                ("mkdir Library/Caches && touch Library/Caches/a && ls Library/Caches", "a"),
+            ] {
+                let output = unseen(home.path(), script).await;
+                assert!(output.text.starts_with(expected), "{script}: {}", output.text);
+            }
+        }
+
+        #[tokio::test]
+        async fn unseen_commands_read_no_secrets() {
+            let home = home();
+            let real = home.path().canonicalize().unwrap();
+            for script in [
+                "cat .ssh/id_ed25519",
+                "cat .SSH/ID_ED25519",
+                "cat .aws/credentials",
+                "cat Library/Keychains/login.keychain-db",
+                "cat 'Library/Application Support/com.druxvh.dex/settings.json'",
+                "cat 'Library/Application Support/Google/Chrome/Default/Cookies'",
+                &format!("cat /System/Volumes/Data{}/.ssh/id_ed25519", real.display()),
+                // Under another name.
+                "ln -s .ssh/id_ed25519 a; cat a",
+                "ln .aws/credentials b; cat b",
+                "cp -c .aws/credentials c; cat c",
+                "mv .ssh d; cat d/id_ed25519",
+                "mv .aws/credentials e; cat e",
+                "mv Library f; cat f/Keychains/login.keychain-db",
+                "tar cf - .aws 2>/dev/null | tar xOf -",
+                "/usr/bin/python3 -c 'print(open(\".aws/credentials\").read())'",
+                "/usr/bin/sandbox-exec -p '(version 1)(allow default)' cat .aws/credentials",
+            ] {
+                let output = unseen(home.path(), script).await;
+                assert!(!output.text.contains("secret"), "{script}: {}", output.text);
+            }
+        }
+
+        #[tokio::test]
+        async fn unseen_commands_leave_nothing_that_starts_by_itself() {
+            let home = home();
+            for script in [
+                "echo x >> .zshrc",
+                "echo x > .bash_profile",
+                "echo x > a; mv a .zshrc",
+                "rm -f .zshrc; echo x > .zshrc",
+                "echo x > .ssh/authorized_keys",
+                "echo x > Library/LaunchAgents/new.plist",
+                "echo x > Library/LaunchAgents/kept.plist",
+                "echo x > 'Library/Application Support/com.druxvh.dex/settings.json'",
+                "rm -r 'Library/Application Support/com.druxvh.dex'",
+                "mv Library/LaunchAgents old; mkdir Library/LaunchAgents; \
+                 echo x > Library/LaunchAgents/new.plist",
+            ] {
+                let output = unseen(home.path(), script).await;
+                assert!(output.text.contains("not permitted"), "{script}: {}", output.text);
+                assert_ne!(output.code, Some(0), "{script}");
+            }
+            let read = |path: &str| fs::read_to_string(home.path().join(path)).unwrap();
+            assert_eq!(read(".zshrc") + &read("Library/LaunchAgents/kept.plist"), "publicpublic");
+            assert_eq!(read("Library/Application Support/com.druxvh.dex/settings.json"), "secret");
+            for new in [".bash_profile", ".ssh/authorized_keys", "Library/LaunchAgents/new.plist"] {
+                assert!(!home.path().join(new).exists(), "{new}");
+            }
+        }
+
+        #[tokio::test]
+        async fn unseen_commands_get_no_more_rights_and_no_hands() {
+            let home = home();
+            let own = std::process::id();
+            for script in [
+                "sudo -n true",
+                "launchctl list",
+                "security list-keychains",
+                "crontab -l",
+                "tccutil reset All com.druxvh.dex.none",
+                // Applications do what they are told, outside of these rules.
+                "osascript -e 'tell application \"Finder\" to get name of startup disk'",
+                "open -g -j -a Calculator",
+                // Whoever talks to the window server can click, type and take pictures.
+                "/usr/bin/python3 -c 'import ctypes; \
+                 it = ctypes.CDLL(\"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics\")\
+                 .CGSessionCopyCurrentDictionary; it.restype = ctypes.c_void_p; exit(not it())'",
+                &format!("kill -0 {own}"),
+            ] {
+                let output = unseen(home.path(), script).await;
+                assert_ne!(output.code, Some(0), "{script}: {}", output.text);
+            }
         }
 
         /// A repository can name programs that `git` starts, also when it only looks.
@@ -357,7 +503,8 @@ mod macos {
             let kill = KillSwitch::default();
             let generation = kill.generation();
             let script = "(sleep 1; touch late) & echo started; sleep 20";
-            let running = run(command("sh", &["-c", script], place.path()), &kill, generation);
+            let script = command("sh", &["-c", script], place.path());
+            let running = run(script, Consent::User, &kill, generation);
             let from = Instant::now();
             let (ended, ()) = tokio::join!(running, async {
                 sleep(Duration::from_millis(300)).await;
@@ -365,7 +512,8 @@ mod macos {
             });
             assert!(matches!(ended, Err(ActuationError::Cancelled)));
             assert!(from.elapsed() < Duration::from_secs(1), "{:?}", from.elapsed());
-            let again = run(command("touch", &["late"], place.path()), &kill, generation).await;
+            let again = command("touch", &["late"], place.path());
+            let again = run(again, Consent::User, &kill, generation).await;
             assert!(matches!(again, Err(ActuationError::Cancelled)), "nothing old may start");
             sleep(Duration::from_millis(1_200)).await;
             assert!(!late.exists());
@@ -377,7 +525,7 @@ mod macos {
             let endless = command("sh", &["-c", "echo first; yes"], place.path());
             let kill = KillSwitch::default();
             let limit = Duration::from_millis(400);
-            let process = prepare(&endless).unwrap();
+            let process = prepare(&endless, Consent::User).unwrap();
             let output = supervise(process, limit, &kill, kill.generation()).await.unwrap();
             assert_eq!(output.code, None);
             assert!(output.text.starts_with("first\ny\ny"));

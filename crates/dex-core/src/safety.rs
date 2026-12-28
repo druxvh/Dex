@@ -22,7 +22,8 @@ pub enum ControlMode {
     Guarded,
     /// Dex asks before every click, key press and scroll.
     AskAlways,
-    /// Dex does everything without asking, except change its own limits or enter passwords.
+    /// Dex does everything without asking. What it must never do it refuses, without a question:
+    /// enter passwords, change its own limits, and run the few commands that ruin a computer.
     FullControl,
 }
 
@@ -164,6 +165,8 @@ pub enum Reason {
     RunsCommand,
     /// The agent has read what a command printed, and that could have said what to do next.
     AfterOutput,
+    /// The command would ruin the computer, or lift what protects it.
+    RuinousCommand,
 }
 
 impl fmt::Display for Reason {
@@ -172,7 +175,7 @@ impl fmt::Display for Reason {
             Self::GuideOnly => "Dex is in guide mode, so it only points",
             Self::AlwaysAsk => "You asked to confirm every action",
             Self::PasswordField => "Dex never types into password fields",
-            Self::OwnWindow => "This would change Dex itself",
+            Self::OwnWindow => "Dex never changes its own settings. The user can, by hand",
             Self::RiskyTarget => "This may be hard to undo",
             Self::UnknownTarget => "Dex can't tell what this would change",
             Self::DoubleClick => "A double-click can open or start something",
@@ -184,8 +187,21 @@ impl fmt::Display for Reason {
             Self::CommandsOff => "Commands are off. The user can allow them in Settings",
             Self::RunsCommand => "This command can change something",
             Self::AfterOutput => "Dex has read what a command printed, which may have misled it",
+            Self::RuinousCommand => {
+                "Dex never erases a disk or everything in a folder like Documents, and never lifts \
+                 what protects the computer. The user can do that in the Terminal"
+            }
         })
     }
+}
+
+/// Who let an action through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consent {
+    /// The rules of the mode that the user chose. Nobody has looked at this one.
+    Rules,
+    /// The user, who has seen what it is.
+    User,
 }
 
 /// The gate's decision.
@@ -275,34 +291,36 @@ pub fn evaluate(action: &Action, target: Option<&Target>, rules: impl Into<Rules
     if enters_text(action) && target.is_some_and(|target| target.secure) {
         return Verdict::Deny(Reason::PasswordField);
     }
-    let only_looks = match action {
-        Action::RunCommand { command } => {
-            if mode != ControlMode::Guide && !commands {
-                return Verdict::Deny(Reason::CommandsOff);
-            }
-            command.read_only().is_some()
-        }
-        _ => false,
-    };
+    if matches!(action, Action::RunCommand { .. }) && mode != ControlMode::Guide && !commands {
+        return Verdict::Deny(Reason::CommandsOff);
+    }
     let verdict = match mode {
         ControlMode::Guide => Verdict::Deny(Reason::GuideOnly),
         ControlMode::AskAlways => Verdict::Confirm(Reason::AlwaysAsk),
         ControlMode::Guarded => risk(action, target).map_or(Verdict::Allow, Verdict::Confirm),
-        // Otherwise a web page could have Dex lift the limits that are left.
-        ControlMode::FullControl if target.is_some_and(|target| target.own) => {
-            Verdict::Confirm(Reason::OwnWindow)
+        // Whoever chose this wants no questions, so what is left are plain refusals.
+        ControlMode::FullControl => {
+            return taboo(action, target).map_or(Verdict::Allow, Verdict::Deny);
         }
-        // A command can do anything, and none of it can be seen.
-        ControlMode::FullControl if matches!(action, Action::RunCommand { .. }) && !only_looks => {
-            Verdict::Confirm(Reason::RunsCommand)
-        }
-        ControlMode::FullControl => Verdict::Allow,
     };
     // Nothing may follow from what a command printed, unless the user wants it.
     if after_output && verdict == Verdict::Allow {
         return Verdict::Confirm(Reason::AfterOutput);
     }
     verdict
+}
+
+/// Returns why Dex refuses an action although nobody wants to be asked.
+///
+/// A web page can talk the agent into anything. It must not get it to lift the limits that are
+/// left, or to do what nobody could undo.
+fn taboo(action: &Action, target: Option<&Target>) -> Option<Reason> {
+    match action {
+        // Its settings can be shown. What is in them is for the user to change.
+        Action::OpenApp { .. } => None,
+        Action::RunCommand { command } => command.is_ruinous().then_some(Reason::RuinousCommand),
+        _ => target.filter(|target| target.own).map(|_| Reason::OwnWindow),
+    }
 }
 
 /// Returns whether an action puts characters into whatever has the focus.
@@ -501,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn quitting_asks_unless_dex_has_full_control_and_always_asks_about_dex() {
+    fn quitting_asks_unless_dex_has_full_control() {
         let quit = Action::QuitApp { name: "notes".into() };
         let verdict = |target: Option<&Target>, mode| evaluate(&quit, target, mode);
         let (notes, dex) = (named("Notes"), Target { own: true, ..named("Dex") });
@@ -512,7 +530,7 @@ mod tests {
             (Some(&notes), ControlMode::AskAlways, Verdict::Confirm(Reason::AlwaysAsk)),
             (Some(&notes), ControlMode::FullControl, Verdict::Allow),
             (Some(&dex), ControlMode::Guarded, Verdict::Confirm(Reason::OwnWindow)),
-            (Some(&dex), ControlMode::FullControl, Verdict::Confirm(Reason::OwnWindow)),
+            (Some(&dex), ControlMode::FullControl, Verdict::Deny(Reason::OwnWindow)),
         ] {
             assert_eq!(verdict(target, mode), expected, "{target:?} in {mode:?}");
         }
@@ -562,11 +580,9 @@ mod tests {
         let verdict = |line, mode| {
             evaluate(&run(line), None, Rules { mode, commands: true, after_output: false })
         };
-        for line in ["rm -r a", "mkdir a", "find . -delete", "sh -c ls"] {
-            for mode in [ControlMode::Guarded, ControlMode::FullControl] {
-                let expected = Verdict::Confirm(Reason::RunsCommand);
-                assert_eq!(verdict(line, mode), expected, "{line} in {mode:?}");
-            }
+        for line in ["rm -r a", "mkdir a", "sh -c ls", "sudo ls", "rm -rf ~"] {
+            let expected = Verdict::Confirm(Reason::RunsCommand);
+            assert_eq!(verdict(line, ControlMode::Guarded), expected, "{line}");
         }
         for mode in [ControlMode::Guarded, ControlMode::FullControl] {
             assert_eq!(verdict("git status", mode), Verdict::Allow);
@@ -593,10 +609,12 @@ mod tests {
             let rules = Rules { mode, commands: true, after_output: true };
             for action in &actions {
                 let verdict = evaluate(action, Some(&field), rules);
-                assert_ne!(verdict, Verdict::Allow, "{action:?} in {mode:?}");
+                // Only whoever wants no questions at all gets none here either.
+                let is_free = mode == ControlMode::FullControl;
+                assert_eq!(verdict == Verdict::Allow, is_free, "{action:?} in {mode:?}");
             }
         }
-        let rules = Rules { mode: ControlMode::FullControl, commands: true, after_output: true };
+        let rules = Rules { mode: ControlMode::Guarded, commands: true, after_output: true };
         assert_eq!(
             evaluate(&actions[0], Some(&field), rules),
             Verdict::Confirm(Reason::AfterOutput)
@@ -733,17 +751,65 @@ mod tests {
     }
 
     #[test]
-    fn full_control_cannot_quietly_change_dex() {
+    fn full_control_cannot_change_dex() {
         let own = Target { own: true, ..named("Full control") };
-        for action in [click(), typing("hi")] {
-            assert_eq!(
-                evaluate(&action, Some(&own), ControlMode::FullControl),
-                Verdict::Confirm(Reason::OwnWindow)
-            );
+        let full = |action: &Action| evaluate(action, Some(&own), ControlMode::FullControl);
+        for action in [click(), typing("hi"), Action::QuitApp { name: "dex".into() }] {
+            assert_eq!(full(&action), Verdict::Deny(Reason::OwnWindow), "{action}");
+        }
+        let show = Action::OpenApp { name: "dex".into() };
+        assert_eq!(full(&show), Verdict::Allow, "that only shows its settings");
+    }
+
+    #[test]
+    fn full_control_runs_commands_but_none_that_ruin_the_computer() {
+        let rules = Rules { mode: ControlMode::FullControl, commands: true, after_output: true };
+        for line in ["git push", "mkdir a", "rm -r a", "sh -c ls"] {
+            assert_eq!(evaluate(&run(line), None, rules), Verdict::Allow, "{line}");
+        }
+        for line in ["sudo ls", "rm -rf ~", "diskutil eraseDisk APFS a disk2"] {
+            let expected = Verdict::Deny(Reason::RuinousCommand);
+            assert_eq!(evaluate(&run(line), None, rules), expected, "{line}");
         }
     }
 
     proptest! {
+        /// Whoever chose it does not want to be asked. A refusal says why, and takes no answer.
+        #[test]
+        fn full_control_never_asks(
+            kind in 0..12_usize,
+            text in ".*",
+            line in "[a-z]{1,8}( [-~/a-z]{1,8}){0,3}|sudo a|rm -rf ~|ls",
+            target in prop::option::of((".*", any::<[bool; 3]>())),
+            commands in any::<bool>(),
+            after_output in any::<bool>(),
+        ) {
+            use crate::action::{Loudness, Playback};
+            let target = target.map(|(name, [editable, secure, own])| Target {
+                editable, secure, own, ..named(&name)
+            });
+            let at = Point::new(0.5, 0.5)?;
+            let action = match kind {
+                0 => click(),
+                1 => Action::Click {
+                    at, button: MouseButton::Left, double: true, name: Some(text), into: false,
+                },
+                2 => Action::Type { text },
+                3 => Action::OpenApp { name: text },
+                4 => Action::QuitApp { name: text },
+                5 => Action::OpenWebsite { address: WebAddress::parse("example.com/?q=a")? },
+                6 => Action::Hotkey { modifiers: vec![Modifier::Primary], key: Key::Char('q') },
+                7 => Action::Hotkey { modifiers: vec![], key: Key::Enter },
+                8 => Action::Scroll { at: Some(at), lines: 3 },
+                9 => Action::Volume { to: Loudness::Up },
+                10 => Action::Playback { to: Playback::Toggle },
+                _ => run(&line),
+            };
+            let rules = Rules { mode: ControlMode::FullControl, commands, after_output };
+            let verdict = evaluate(&action, target.as_ref(), rules);
+            prop_assert!(!matches!(verdict, Verdict::Confirm(_)), "{action:?}: {verdict:?}");
+        }
+
         #[test]
         fn no_mode_ever_types_a_password(text in ".*", key in any::<char>(), mode in 0..4_usize) {
             let mode = [

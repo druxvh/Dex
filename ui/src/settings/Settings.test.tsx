@@ -117,6 +117,7 @@ it("explains what full control means, and saves it", async () => {
   render(<Settings />);
   fireEvent.click(await screen.findByRole("radio", { name: /^Full control/ }));
   screen.getByText(/never types passwords/);
+  screen.getByText(/With full control they run at once/);
   fireEvent.click(screen.getByText("Save"));
   await waitFor(() =>
     expect(calls).toContainEqual([

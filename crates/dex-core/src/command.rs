@@ -9,6 +9,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::taboo::is_taboo;
+
 /// Longest command. All of it has to fit into a question to the user.
 const MAX_CHARS: usize = 300;
 /// Longest path of a folder to run it in, for the same reason.
@@ -126,6 +128,15 @@ impl Command {
         let (.., path, is_harmless) =
             READ_ONLY.iter().find(|(name, path, _)| [*name, *path].contains(&&*self.program))?;
         is_harmless(&arguments).then_some(path)
+    }
+
+    /// Returns whether it would ruin the computer or lift what protects it, as far as its words
+    /// tell. Where nobody is asked, such a command does not run at all.
+    #[must_use]
+    pub fn is_ruinous(&self) -> bool {
+        let arguments = self.arguments.iter().map(String::as_str);
+        let words: Vec<&str> = std::iter::once(&*self.program).chain(arguments).collect();
+        is_taboo(&words, &self.folder)
     }
 }
 

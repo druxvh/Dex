@@ -14,9 +14,7 @@ use dex_core::settings::{ModelChoice, Pace};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::mpsc;
 
-use super::{
-    Exchange, INSTRUCTIONS, MAX_OUTPUT_TOKENS, Observation, Report, ToolCall, ToolResult, Units,
-};
+use super::{Exchange, MAX_OUTPUT_TOKENS, Observation, Report, ToolCall, ToolResult, Units};
 use crate::tools::View;
 use crate::{ServiceError, tools};
 
@@ -66,12 +64,12 @@ impl Claude {
 
         let mut params =
             MessageCreateParams::new(self.model.as_str(), messages, i64::from(MAX_OUTPUT_TOKENS))
-                .system(INSTRUCTIONS)
+                .system(seen.allows.instructions())
                 .cache_control(CacheControl::ephemeral());
         if self.pace == Pace::Quick && !self.plain.load(Ordering::Relaxed) {
             params = params.output_config(OutputConfig::new().effort(EffortLevel::Low));
         }
-        for tool in tools::definitions(seen.commands) {
+        for tool in tools::definitions(seen.allows) {
             let schema = ToolInputSchema::try_from(tool.schema)
                 .expect("every tool schema describes an object");
             params = params.add_tool(Tool::new(tool.name, schema).description(tool.description));

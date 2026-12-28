@@ -260,6 +260,21 @@ pub struct Control {
     pub center: crate::geometry::Point,
 }
 
+/// What Dex can do on a desktop, and what the user lets it do.
+///
+/// All of this only helps the agent. What is allowed is up to the desktop.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Abilities {
+    /// The names of the installed applications. The agent needs them to understand simple requests
+    /// without its model, which never gets this list.
+    pub apps: Vec<String>,
+    /// The user lets Dex run commands. This keeps the model from trying in vain.
+    pub commands: bool,
+    /// The user wants no questions: Dex has full control. The model must not ask any either.
+    pub free: bool,
+}
+
 /// Which words are meant for Dex.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -302,15 +317,7 @@ pub enum ClientMessage {
     /// The desktop changed.
     Context(DesktopContext),
     /// What can be done on this desktop. Sent at the start and whenever it changes.
-    Abilities {
-        /// The names of the installed applications. The agent needs them to understand simple
-        /// requests without its model, which never gets this list.
-        apps: Vec<String>,
-        /// Whether the user lets Dex run commands. The desktop refuses them otherwise, so this
-        /// only keeps the model from trying.
-        #[serde(default)]
-        commands: bool,
-    },
+    Abilities(Abilities),
     /// An action reached a final status.
     ActionResult {
         /// Which action.

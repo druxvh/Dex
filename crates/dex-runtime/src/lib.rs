@@ -24,7 +24,8 @@ use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
 use dex_core::event::{
-    AgentState, Attention, Caption, ClientMessage, Cue, DesktopContext, Event, Speaker as Who,
+    Abilities, AgentState, Attention, Caption, ClientMessage, Cue, DesktopContext, Event,
+    Speaker as Who,
 };
 use dex_core::geometry::{DisplayId, Rect};
 use dex_core::kill::{Generation, KillSwitch};
@@ -445,8 +446,7 @@ impl Engine {
             if let Ok(display) = desktop.face(None).await {
                 shared.work_on(display);
             }
-            let commands = settings.commands && settings.control != ControlMode::Guide;
-            loops.spawn(announce(desktop.clone(), commands, uplink.clone()));
+            loops.spawn(announce(desktop.clone(), abilities(settings), uplink.clone()));
             if sees {
                 let screen = screen.subscribe();
                 loops.spawn(describe(
@@ -720,14 +720,24 @@ async fn pass_on(mut reported: mpsc::UnboundedReceiver<String>, bus: EventBus) {
     }
 }
 
+/// Returns what the agent may count on, apart from the applications.
+fn abilities(settings: &Settings) -> Abilities {
+    Abilities {
+        apps: Vec::new(),
+        commands: settings.commands && settings.control != ControlMode::Guide,
+        free: settings.control == ControlMode::FullControl,
+    }
+}
+
 /// Tells the agent what is installed, and what comes and goes.
-async fn announce(desktop: Desktop, commands: bool, uplink: mpsc::Sender<Uplink>) {
-    let mut known = None;
+async fn announce(desktop: Desktop, mut abilities: Abilities, uplink: mpsc::Sender<Uplink>) {
+    let mut is_known = false;
     loop {
         let apps = within(MAX_APPS_BYTES, desktop.apps().await);
-        if known.as_ref() != Some(&apps) {
-            known = Some(apps.clone());
-            let message = ClientMessage::Abilities { apps, commands };
+        if !is_known || abilities.apps != apps {
+            is_known = true;
+            abilities.apps = apps;
+            let message = ClientMessage::Abilities(abilities.clone());
             if uplink.send(Uplink::Message(message)).await.is_err() {
                 return;
             }

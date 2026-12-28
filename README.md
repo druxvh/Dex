@@ -80,7 +80,8 @@ without a key. If any part is unclear, the model gets the whole request.
 
 "How full is my disk?", "find the invoice from March", "is there anything to commit?" Switch on **Run
 commands** in **Settings → General**, and Dex can answer with a command in the background. A few that only
-look run at once. It shows you any other one exactly as it is and asks, even with full control.
+look run at once. It shows you any other one exactly as it is and asks. With full control it asks about
+none of them, and macOS keeps them away from your passwords, your keys and whatever starts by itself.
 
 ## Bring your own model
 
@@ -103,8 +104,9 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
-  **Ask always** asks before every action. **Full control** does everything without asking, except
-  run commands that can change something.
+  **Ask always** asks before every action. **Full control** does everything you say and never asks.
+  A few things it refuses instead: typing passwords, changing its own settings, and erasing a disk or
+  all of a folder like Documents.
 - In **Guarded** it also asks before it opens a website, and shows you the whole address: the site
   learns everything in it.
 - You see what it does: the pointer glides with a ring around it, as fast as you like, and the notch

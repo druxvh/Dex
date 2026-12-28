@@ -196,19 +196,27 @@ on in **Settings → General**; until then the model does not know of it, and th
 - **No shell.** A command is a program and a list of arguments (`dex_core::command`). Nothing in it is
   a pipe, a variable or a second command. Only a `~` at the beginning of an argument is filled in. What
   has a line break or an invisible character in it is refused, because nobody could see it.
-- **A short list runs without a question**, in _Guarded_ and _Full control_: `ls`, `pwd`, `df`, `du`,
+- **A short list runs without a question** in _Guarded_: `ls`, `pwd`, `df`, `du`,
   `find`, `mdfind`, `git status`, `git log`, `git branch`, `pmset -g batt`, `uptime`, `whoami`,
   `sw_vers`, `uname` and `date`. Each has a list of arguments that are fine, so `find -delete` is not
   on it. `/usr/bin/sandbox-exec` locks these in as well: they cannot write, connect or start another
   program, for example one that a repository names in its configuration.
-- **Anything else asks in every mode**, and the question shows the whole command, quoted as in a
-  terminal.
+- **Anything else asks**, and the question shows the whole command, quoted as in a terminal.
+- **With full control nobody is asked**, and nobody has seen the command either. So the sandbox keeps
+  it, and everything it starts, away from what would get it past the gate (`leash.rs`): passwords, keys,
+  what is in browsers and mail, Dex's own settings, what starts by itself, programs that give more
+  rights, other applications, and the window server, through which it could click and type. Everything
+  else works. `git push` and the like may use the user's keys, but not show them, and `open` opens
+  documents and folders. What the user has approved in another mode runs without any of this.
+- **What nobody could undo is refused** where nobody is asked: `sudo`, erasing a disk, and erasing all of
+  the user's folder, `Documents`, `Library` or `Pictures` (`dex_core::taboo`). It reads the words of a
+  command, also behind `sh -c`. That catches mistakes, not somebody who hides one in a script.
 - **In the background** (`dex-actuation/src/commands.rs`), without a terminal, input, or anything from
   Dex's own environment. It gets 30 seconds. Then, or as soon as the kill switch fires, the program and
   everything it started is ended. Nothing it started outlives it.
 - **Its output is untrusted.** The names of files can say anything. The model gets at most 5.5 kB of it,
   every line marked, and from then on until the end of the request the gate asks before _every_ action,
-  another look included. The output goes to the model and nowhere else: not to a window, the log or
+  another look included. With full control it does not. The output goes to the model and nowhere else: not to a window, the log or
   the history, which only has the name of the program.
 
 ## Hands
@@ -273,17 +281,20 @@ it and the mode the user chose:
 | Delete, send, pay, install, close and the like                | no    | asks              | asks       | yes          |
 | Unknown target                                                | no    | asks              | asks       | yes          |
 | Commands that only look, if commands are on                   | no    | yes               | asks       | yes          |
-| Any other command, if commands are on                         | no    | asks              | asks       | asks         |
-| Anything after the model has read what a command printed      | no    | asks              | asks       | asks         |
-| Dex's own windows                                             | no    | asks              | asks       | asks         |
+| Any other command, if commands are on                         | no    | asks              | asks       | yes          |
+| Commands that ruin the computer, if commands are on           | no    | asks              | asks       | never        |
+| Anything after the model has read what a command printed      | no    | asks              | asks       | yes          |
+| Dex's own windows                                             | no    | asks              | asks       | never        |
 | Double-clicks, except to select a word                        | no    | asks              | asks       | yes          |
 | Typing where there is no text field                           | no    | asks              | asks       | yes          |
 | Text that contains a line break, long text, unusual shortcuts | no    | asks              | asks       | yes          |
 | Typing into a password field, or pasting with a shortcut      | no    | never             | never      | never        |
 
-**Full control** has no protection against text on the screen that talks the model into
-something. What is left are the questions about Dex itself and about commands, the ban on passwords,
-the kill switch and the history.
+**Full control** never asks. `evaluate` answers with yes or no there, and a test tries to make it do
+anything else. The model is told as well, so it does not ask on its own. What must not happen is refused:
+typing passwords, touching Dex's own windows, and ruining the computer. That leaves no protection
+against text on the screen that talks the model into something else, such as deleting a file or sending a
+message. The kill switch and the history are what remains, and the settings say so.
 
 Where an application does not say what has the focus, macOS still tells whether some password
 field is reading the keyboard. If so, Dex does not type.
@@ -320,6 +331,9 @@ Known limits:
 - A terminal is a text field, so a program in it that reads single keys gets them unasked. In **Full
   control** so do whole commands, whatever the switch for commands says.
 - A command that the user allows has all of the user's rights, and those that macOS gave Dex.
+- With full control a command can still delete files, use the network, and read what is in documents and
+  in the `.env` file of a project. The sandbox is only around commands: what Dex types into a terminal is
+  not in it.
 - What the model says at the end of a request is part of the next one, and may repeat what a command
   printed.
 
