@@ -76,9 +76,9 @@ moment without getting in your way. No AI model is asked for any of this, so it 
 
 ### Simple things happen at once
 
-"Open Safari, Notes and Spotify", "quit Mail", "open YouTube", "volume up", "mute", "pause",
-"scroll down": Dex understands these on your Mac, without asking a model. They cost no tokens and work
-without a key. If any part is unclear, the model gets the whole request.
+"Open Safari, Notes and Spotify", "quit Mail", "open YouTube and play some jazz", "volume up", "mute",
+"pause", "scroll down": Dex understands these on your Mac, without asking a model. They cost no tokens and
+work without a key. If any part is unclear, the model gets the whole request.
 
 ### Commands, if you want them
 

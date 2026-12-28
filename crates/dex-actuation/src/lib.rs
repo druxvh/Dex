@@ -15,7 +15,9 @@ mod keymap;
 #[cfg(target_os = "macos")]
 mod leash;
 mod overrides;
+mod page;
 mod sound;
+mod video;
 
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
@@ -72,6 +74,9 @@ pub enum ActuationError {
     /// An application was asked to quit and has not done so.
     #[error("it has not quit yet. Something in it may not be saved, so have a look at it")]
     StillOpen,
+    /// A search has found no video.
+    #[error("the search is open, but Dex can't tell which video to start. Look at the page")]
+    NoVideo,
     /// There is no such program.
     // It does not say which, because this ends up in the history.
     #[error("there is no such program. Name it without its arguments, or give its full path")]
@@ -173,8 +178,16 @@ impl Desktop {
         if let Action::RunCommand { command } = action {
             return commands::run(command, consent, &self.kill, generation).await.map(Some);
         }
+        if let Action::PlayVideo { search } = action {
+            return video::play(self, &search, generation).await.map(|()| None);
+        }
         self.run(move |hands| hands.perform(&action, target.as_ref(), generation)).await??;
         Ok(None)
+    }
+
+    /// Returns the address of the web page in front, if there is one.
+    pub async fn address(&self) -> Option<String> {
+        self.run(|_| page::address()).await.ok().flatten()
     }
 
     /// Returns the UI element or application `action` would affect, or `None` if that is unclear.

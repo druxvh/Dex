@@ -19,4 +19,5 @@ pub mod sentences;
 pub mod settings;
 pub mod sums;
 mod taboo;
+pub mod video;
 pub mod web;

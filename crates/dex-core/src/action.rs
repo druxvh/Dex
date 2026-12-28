@@ -149,6 +149,11 @@ pub enum Action {
         #[schemars(with = "String")]
         address: WebAddress,
     },
+    /// Find a song or a video on YouTube, and start it.
+    PlayVideo {
+        /// What to look for.
+        search: String,
+    },
     /// Type text into the focused field.
     Type {
         /// Literal text to type.
@@ -214,6 +219,8 @@ impl fmt::Display for Action {
             Self::QuitApp { .. } => f.write_str("Quit an application"),
             // The rest of the address can hold what the user searches for.
             Self::OpenWebsite { address } => write!(f, "Open {}", address.site()),
+            // Nor does the history learn what they like to hear.
+            Self::PlayVideo { .. } => f.write_str("Play a video from youtube.com"),
             Self::Type { text } => write!(f, "Type {} characters", text.chars().count()),
             Self::Hotkey { modifiers, key } => {
                 f.write_str("Press ")?;
@@ -279,5 +286,7 @@ mod tests {
         assert_eq!(shown, "Type 7 characters");
         let address = WebAddress::parse("www.google.com/search?q=hunter2").unwrap();
         assert_eq!(Action::OpenWebsite { address }.to_string(), "Open google.com");
+        let play = Action::PlayVideo { search: "hunter2".into() };
+        assert_eq!(play.to_string(), "Play a video from youtube.com");
     }
 }

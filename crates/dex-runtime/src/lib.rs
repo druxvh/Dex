@@ -8,6 +8,7 @@ mod approvals;
 pub mod apps;
 mod downlink;
 mod lookups;
+mod media;
 pub mod permissions;
 mod say;
 mod voice;
@@ -882,7 +883,8 @@ async fn describe(
                 return;
             }
         }
-        let now = desktop.context().await;
+        let (now, is_playing) = tokio::join!(desktop.context(), others_play());
+        let now = DesktopContext { is_playing, ..now };
         // Before the agent hears of it, so that the pictures of the last display are gone.
         if let Some(display) = now.display {
             shared.follow(display);

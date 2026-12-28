@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use device_query::{DeviceQuery, DeviceState, Keycode};
-use dex_core::action::{Action, Key, Modifier, MouseButton};
+use dex_core::action::{Action, Key, Modifier, MouseButton, Playback};
 use dex_core::event::Cue;
 use dex_core::geometry::{Display, DisplayId, Point};
 use dex_core::kill::{Generation, KillSwitch, OverrideDetector};
@@ -13,7 +13,7 @@ use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse, Settings};
 
 use crate::apps::Catalog;
 use crate::glide::{self, glide};
-use crate::{ActuationError, Manner, accessibility, apps, displays, sound};
+use crate::{ActuationError, Manner, accessibility, apps, displays, page, sound};
 
 /// Time for an application to notice the pointer before the button goes down.
 pub(crate) const SETTLE: Duration = Duration::from_millis(40);
@@ -189,10 +189,14 @@ impl Hands {
                 self.press(modifiers, *key, generation)
             }
             Action::Volume { to } => sound::set_volume(*to),
-            // It needs no hands, so `Desktop::perform` never sends one here.
-            Action::RunCommand { .. } => Err(ActuationError::Closed),
-            // The key works for whatever played last, like the one on the keyboard.
-            Action::Playback { .. } => {
+            // They do more than one thing, so `Desktop::perform` never sends them here.
+            Action::RunCommand { .. } | Action::PlayVideo { .. } => Err(ActuationError::Closed),
+            Action::Playback { to } => {
+                // The key can't reach a video that the browser has never let begin.
+                if *to != Playback::Pause && page::press_play(self, generation)? {
+                    return Ok(());
+                }
+                // It works for whatever played last, like the one on the keyboard.
                 self.enigo.key(enigo::Key::MediaPlayPause, Direction::Click).map_err(refused)
             }
             Action::Scroll { at, lines } => {
@@ -215,7 +219,7 @@ impl Hands {
             .map_or(Point::CENTER, |edges| self.display.area(edges).center())
     }
 
-    fn check(&self, generation: Generation) -> Result<(), ActuationError> {
+    pub(crate) fn check(&self, generation: Generation) -> Result<(), ActuationError> {
         if self.kill.is_stale(generation) { Err(ActuationError::Cancelled) } else { Ok(()) }
     }
 
@@ -316,7 +320,7 @@ impl Hands {
         Ok(())
     }
 
-    fn press(
+    pub(crate) fn press(
         &mut self,
         modifiers: &[Modifier],
         key: Key,

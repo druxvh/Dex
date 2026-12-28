@@ -54,7 +54,11 @@ name: string, } | { "type": "open_website",
 /**
  * Its address.
  */
-address: WebAddress, } | { "type": "type", 
+address: WebAddress, } | { "type": "play_video", 
+/**
+ * What to look for.
+ */
+search: string, } | { "type": "type", 
 /**
  * Literal text to type.
  */

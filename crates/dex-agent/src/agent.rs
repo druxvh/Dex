@@ -589,8 +589,10 @@ impl Turn {
         };
         if let Some(actions) = instant::read(&told, &self.apps) {
             info!(actions = actions.len(), done, "understood without the model");
-            self.do_at_once(actions.into_iter().skip(done)).await;
-            return Ok(());
+            if self.do_at_once(actions.into_iter().skip(done).collect()).await {
+                return Ok(());
+            }
+            // The results of a search are open, and the model can look at them.
         }
         if let Some(answer) = self.work_out(&told).await {
             return self.say(answer).await;
@@ -738,13 +740,16 @@ impl Turn {
     /// Carries out a request that is so clear that it needs no model.
     ///
     /// The parts of it are independent, so if one fails the others still happen, unless they are
-    /// about what it should have opened.
-    async fn do_at_once(&mut self, actions: impl IntoIterator<Item = Action>) {
+    /// about what it should have opened. Returns `false` if the model should go on with the last
+    /// one: a video that was looked for and is not clear from the names.
+    async fn do_at_once(&mut self, actions: Vec<Action>) -> bool {
+        let count = actions.len();
         let mut problems = Vec::new();
         // What the user knows already, but the model does not.
         let mut declined = Vec::new();
         let mut opened = None;
-        for action in actions {
+        for (index, action) in actions.into_iter().enumerate() {
+            let is_search = matches!(action, Action::PlayVideo { .. });
             let needs_opened = matches!(
                 action,
                 Action::Scroll { .. } | Action::Playback { .. } | Action::Hotkey { .. }
@@ -771,7 +776,12 @@ impl Turn {
             }
             match outcome {
                 // The desktop is gone, or somebody stopped Dex.
-                None | Some(ActionStatus::Cancelled) => return,
+                None | Some(ActionStatus::Cancelled) => return true,
+                Some(ActionStatus::Failed { .. })
+                    if is_search && index + 1 == count && problems.is_empty() =>
+                {
+                    return false;
+                }
                 Some(
                     ActionStatus::Failed { message }
                     | ActionStatus::Denied { message, asked: false },
@@ -790,6 +800,7 @@ impl Turn {
             let message = problems.join("\n");
             let _ = self.messages.send(AgentMessage::Problem { message }).await;
         }
+        true
     }
 
     /// Waits until the desktop shows the screen again. It stops while nothing happens.
@@ -854,7 +865,7 @@ impl Turn {
 
     /// Returns what the model gets to see after each step.
     fn observe(&self) -> Observation {
-        let DesktopContext { app, window, mut controls, mut display, .. } =
+        let DesktopContext { app, window, mut controls, mut display, is_playing, .. } =
             self.context.borrow().clone();
         let screen = self.screen.borrow().clone();
         let shown = screen.as_ref().and_then(|frame| frame.display);
@@ -865,8 +876,14 @@ impl Turn {
         }
         // Titles name documents, people and websites.
         let window = window.filter(|_| self.is_about_window);
-        let context =
-            DesktopContext { app, window, controls, display, ..DesktopContext::default() };
+        let context = DesktopContext {
+            app,
+            window,
+            controls,
+            display,
+            is_playing,
+            ..DesktopContext::default()
+        };
         Observation { screen, context, ..Observation::default() }
     }
 
@@ -1079,7 +1096,9 @@ impl Effect {
     const fn of(action: &Action) -> Option<Self> {
         match action {
             Action::Annotate { .. } | Action::ClearOverlay | Action::RunCommand { .. } => None,
-            Action::OpenApp { .. } | Action::OpenWebsite { .. } => Some(Self::Opens),
+            Action::OpenApp { .. } | Action::OpenWebsite { .. } | Action::PlayVideo { .. } => {
+                Some(Self::Opens)
+            }
             _ => Some(Self::Changes),
         }
     }
@@ -1492,6 +1511,28 @@ mod tests {
         assert!(messages.iter().any(is_answer), "{messages:?}");
         let requests = server.received_requests().await.unwrap();
         assert!(requests.is_empty(), "{} requests reached the model", requests.len());
+    }
+
+    #[tokio::test]
+    async fn the_model_helps_if_no_video_is_clearly_the_one() {
+        let (mut desktop, server) = start_with_model().await;
+        for (finds, requests) in [(true, 0), (false, 1)] {
+            ask(&desktop, "open YouTube and play Halo").await;
+            loop {
+                match desktop.messages.recv().await.unwrap() {
+                    AgentMessage::Act { id, action, .. } => {
+                        assert_eq!(action, Action::PlayVideo { search: "halo".into() });
+                        let failed = ActionStatus::Failed { message: "no video".into() };
+                        let status = if finds { ActionStatus::Done } else { failed };
+                        let result = ClientMessage::ActionResult { id, status, output: None };
+                        desktop.uplink.send(Uplink::Message(result)).await.unwrap();
+                    }
+                    message if is_idle(&message) => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(server.received_requests().await.unwrap().len(), requests);
+        }
     }
 
     #[tokio::test]

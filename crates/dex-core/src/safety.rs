@@ -373,7 +373,8 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
         Action::QuitApp { .. } => {
             Some(if target.is_some() { Reason::RiskyTarget } else { Reason::UnknownTarget })
         }
-        Action::OpenWebsite { .. } => Some(Reason::OpensWebsite),
+        // What to look for becomes part of an address as well.
+        Action::OpenWebsite { .. } | Action::PlayVideo { .. } => Some(Reason::OpensWebsite),
         Action::RunCommand { command } => {
             command.read_only().is_none().then_some(Reason::RunsCommand)
         }
@@ -508,8 +509,10 @@ mod tests {
 
         let address = WebAddress::parse("https://evil.example/?screen=secret").unwrap();
         let visit = Action::OpenWebsite { address };
+        let play = Action::PlayVideo { search: "secret".into() };
         assert_eq!(guarded(&visit, None), Verdict::Confirm(Reason::OpensWebsite));
-        for action in [open, visit] {
+        assert_eq!(guarded(&play, None), Verdict::Confirm(Reason::OpensWebsite));
+        for action in [open, visit, play] {
             let target = named("Mail");
             let verdict = |mode| evaluate(&action, Some(&target), mode);
             assert_eq!(verdict(ControlMode::Guide), Verdict::Deny(Reason::GuideOnly));
@@ -777,7 +780,7 @@ mod tests {
         /// Whoever chose it does not want to be asked. A refusal says why, and takes no answer.
         #[test]
         fn full_control_never_asks(
-            kind in 0..12_usize,
+            kind in 0..13_usize,
             text in ".*",
             line in "[a-z]{1,8}( [-~/a-z]{1,8}){0,3}|sudo a|rm -rf ~|ls",
             target in prop::option::of((".*", any::<[bool; 3]>())),
@@ -803,6 +806,7 @@ mod tests {
                 8 => Action::Scroll { at: Some(at), lines: 3 },
                 9 => Action::Volume { to: Loudness::Up },
                 10 => Action::Playback { to: Playback::Toggle },
+                11 => Action::PlayVideo { search: text },
                 _ => run(&line),
             };
             let rules = Rules { mode: ControlMode::FullControl, commands, after_output };

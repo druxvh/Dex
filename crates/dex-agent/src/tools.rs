@@ -112,6 +112,12 @@ struct OpenWebsite {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct PlayVideo {
+    /// Title, artist or kind of music
+    search: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct PressKey {
     /// Keys to hold. "primary" is Command on a Mac
     #[serde(default)]
@@ -170,6 +176,10 @@ pub(crate) fn definitions(allows: Allows) -> Vec<Definition> {
     let mut tools = vec![
         define::<OpenApp>("open_app", "Open an application, or bring it to the front."),
         define::<OpenWebsite>("open_website", "Open a page or a search in the browser."),
+        define::<PlayVideo>(
+            "play_video",
+            "Find a song or video on YouTube and start it, all in one.",
+        ),
         define::<ClickControl>(
             "click_control",
             "Click a control from the latest list. It always hits.",
@@ -399,6 +409,17 @@ fn to_action(name: &str, input: Value, view: &View) -> Result<Action, String> {
             let OpenWebsite { address } = parse(input)?;
             let address = WebAddress::parse(&address).map_err(|error| error.to_string())?;
             Ok(Action::OpenWebsite { address })
+        }
+        "play_video" => {
+            let PlayVideo { search } = parse(input)?;
+            let search = search.trim().to_owned();
+            // The desktop would only find out later.
+            dex_core::video::search(&search).map_err(|error| error.to_string())?;
+            if search.is_empty() {
+                Err("name what to play".into())
+            } else {
+                Ok(Action::PlayVideo { search })
+            }
         }
         "press_key" => {
             let PressKey { modifiers, key } = parse(input)?;

@@ -28,6 +28,7 @@ export function Question({ record }: { record: ActionRecord }) {
       <p className="question-what">{describe(record) ?? summary}?</p>
       {action.type === "type" && <pre className="typed">{visible(action.text)}</pre>}
       {action.type === "open_website" && <pre className="typed">{visible(action.address)}</pre>}
+      {action.type === "play_video" && <pre className="typed">{visible(action.search)}</pre>}
       {action.type === "run_command" && (
         <>
           <pre className="typed">{visible(action.command.line)}</pre>

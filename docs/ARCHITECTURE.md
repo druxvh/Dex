@@ -98,7 +98,9 @@ actions, in the order they were said, without a request to anyone and so without
   or pause; scroll. "Stop" never needed a model.
 - search Google, YouTube, Wikipedia, Amazon, GitHub, Reddit or Google Maps, if the request says where;
   and press a few shortcuts that mean the same everywhere, such as "new tab" or "undo".
-- sums, such as "what is 47 times 19?", which `dex_core::sums` works out and Dex just says.
+- find a song or a video on YouTube and start it: "open YouTube and play some jazz". See below.
+- sums, amounts of money, units and the like, which the box works out (see The box). Without a box, as
+  with a remote desktop that has none, `dex_core::sums` still knows sums.
 - **All or nothing.** Every word has to be understood. "Open Notes and write a poem" goes to the
   model as a whole, and so does "open the messages", which may be about something on the screen.
 - **Names are strict here.** An application counts by its full name, a nickname or without its
@@ -115,6 +117,31 @@ actions, in the order they were said, without a request to anyone and so without
   opened.
 
 It works without a model in Settings too.
+
+## Songs and videos
+
+macOS has one key for play and pause, and so has the player on a web page. Such a page starts its video
+by itself, a moment after it was opened. So "play" at the wrong moment is a pause, and that is what
+Dex used to do. Now it starts a video once and then keeps its hands off:
+
+- **One press.** `PlayVideo` opens the results on YouTube, waits until the browser describes them, and
+  presses the best one (`dex-actuation/src/video.rs`). The page's own words decide which that is
+  (`dex_core::video`), so no model is asked. Advertisers write on that page too: only the title of a
+  result counts, and only if it leads to `youtube.com/watch` with the identifier of a video. If nothing
+  fits, the model gets to see the page.
+- **A press, not a click.** It goes through the accessibility API, so it hits the link wherever that is by
+  then and leaves the pointer alone. Chromium takes no press, so the link gets the focus and then the
+  enter key. The browser counts both as the user's own doing, which it wants to see before it lets a
+  page play sound.
+- **Then waiting.** Only if the page shows its large play button for one and a half seconds, which means
+  that the browser did not let it begin, Dex presses that one. It is gone once a video has started.
+- **Nothing gets paused by mistake** (`dex-runtime/src/media.rs`). Before "play", the space bar, `k` or a
+  click on a play button, Dex listens whether something plays. If it has just opened a page with a
+  player, it waits up to seven seconds for that to start by itself. If it does, the action is left out,
+  and the model learns why. "Pause" always works.
+- **The model knows when sound is playing**: it is part of what it is told about the screen.
+
+Nothing is fetched from YouTube behind the browser's back. Its terms don't allow that.
 
 ## Speed
 
@@ -179,7 +206,8 @@ little to guess:
   If something else is still in front after five seconds, the rest of the step is skipped.
 
 Chromium and Electron only list what is on a page once somebody asks. Dex does so once for each
-application that comes to the front.
+application that comes to the front. Editors such as VS Code take that for a screen reader and change how
+they look, so they are left alone.
 
 **What it is told.** With the first screenshot of a request comes one line of context: the application
 in front, the default browser, up to eight open applications, and up to four installed ones, but only
@@ -277,7 +305,7 @@ it and the mode the user chose:
 | Ordinary clicks, typing, scrolling, opening an application    | no    | yes               | asks       | yes          |
 | Volume, play and pause                                        | no    | yes               | asks       | yes          |
 | Quitting an application                                       | no    | asks              | asks       | yes          |
-| Opening a website                                             | no    | asks              | asks       | yes          |
+| Opening a website, or looking for a video                     | no    | asks              | asks       | yes          |
 | Delete, send, pay, install, close and the like                | no    | asks              | asks       | yes          |
 | Unknown target                                                | no    | asks              | asks       | yes          |
 | Commands that only look, if commands are on                   | no    | yes               | asks       | yes          |

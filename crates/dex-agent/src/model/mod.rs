@@ -50,7 +50,8 @@ that reply with finish, and with that the request. Otherwise you get a new scree
 Earlier ones may be gone, so note what you need from them later. Do not \
 guess what something you have just opened looks like: end the reply there and look. Before you say \
 that something is done, check that the screen shows it. If an action changed nothing, do not repeat \
-it: try another way, and after two that failed say what is in the way.
+it: try another way, and after two that failed say what is in the way. A video starts by itself. Once \
+sound is playing, leave the player alone.
 
 Dex's own notch at the top of the screen is not part of the user's work. Requests come from speech \
 recognition, so a word that makes no sense may be one that sounds like it.
@@ -159,6 +160,9 @@ impl Observation {
         }
         if let Some(window) = &context.window {
             let _ = write!(text, " Window: {window}.");
+        }
+        if context.is_playing {
+            text.push_str(" Sound is playing.");
         }
         if !self.held_back && !context.controls.is_empty() {
             text.push_str("\nControls:");
@@ -383,8 +387,8 @@ mod tests {
             .map(|tool| tool.name.len() + tool.description.len() + tool.schema.to_string().len())
             .sum();
         // About four characters are a token.
-        assert!(INSTRUCTIONS.len() < 2_600, "{}", INSTRUCTIONS.len());
-        assert!(tools < 3_600, "{tools}");
+        assert!(INSTRUCTIONS.len() < 2_700, "{}", INSTRUCTIONS.len());
+        assert!(tools < 3_900, "{tools}");
     }
 
     #[test]
@@ -417,6 +421,7 @@ mod tests {
                 running: vec!["Mail".into(), "Music".into()],
                 browser: Some("Safari".into()),
                 display: None,
+                is_playing: true,
             },
             similar: vec!["Photoshop".into()],
             allows: Allows::default(),
@@ -424,6 +429,7 @@ mod tests {
         };
         let text = seen.describe(Units::Pixels);
         assert!(text.contains("101x51") && text.contains("Application: Notes"), "{text}");
+        assert!(text.contains(" Sound is playing.\n"), "{text}");
         assert!(text.contains("3. (Button) at 75,10"), "{text}");
         let text = seen.describe(Units::Thousandths);
         assert!(text.contains("1000,1000") && !text.contains("101"), "{text}");
@@ -441,7 +447,9 @@ mod tests {
         let mut held_back = seen.clone();
         held_back.hold_back();
         let text = held_back.describe(Units::Pixels);
-        assert_eq!(text, "Call look if you need to see the screen. Application: Notes.");
+        let expected =
+            "Call look if you need to see the screen. Application: Notes. Sound is playing.";
+        assert_eq!(text, expected);
         assert_eq!((held_back.jpeg(), held_back.view(Units::Pixels).controls), (None, vec![]));
         let mut unseen = blind;
         unseen.hold_back();

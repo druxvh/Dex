@@ -254,6 +254,9 @@ pub struct DesktopContext {
     /// The display with the focused window. All positions are on it.
     #[serde(default)]
     pub display: Option<DisplayId>,
+    /// Another application is sending sound to the speakers.
+    #[serde(default)]
+    pub is_playing: bool,
 }
 
 /// One on-screen control from the accessibility tree.

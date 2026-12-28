@@ -6,7 +6,8 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    context, element_at, focus, focused, front_window, has_window, limit_waits,
+    Focus, answers, ask_for_web_pages, attribute, context, element_at, focus, focused,
+    front_window, has_window, limit_waits, own_process, text, unpack,
 };
 #[cfg(target_os = "macos")]
 pub use macos::{has_permission, request_permission};
@@ -30,7 +31,8 @@ mod macos {
     use dex_core::safety::{Place, Target};
     use dispatch2::run_on_main;
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSScreen, NSWindow, NSWorkspace,
+        NSApplication, NSApplicationActivationPolicy, NSRunningApplication, NSScreen, NSWindow,
+        NSWorkspace,
     };
     use objc2_application_services::{
         AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
@@ -230,7 +232,7 @@ mod macos {
         edges.map(|edge| edge.round() as i32)
     }
 
-    fn own_process() -> i32 {
+    pub(crate) fn own_process() -> i32 {
         std::process::id().cast_signed()
     }
 
@@ -260,6 +262,7 @@ mod macos {
         DesktopContext {
             running: running(app.processIdentifier()),
             browser: None,
+            is_playing: false,
             display: Some(display.id),
             app: app.localizedName().map(|name| name.to_string()),
             window: window.as_deref().and_then(|window| text(window, "AXTitle")),
@@ -280,14 +283,18 @@ mod macos {
 
     /// Browsers and applications made with web technology say what is on a page only once
     /// someone wants to know. Others ignore this.
-    fn ask_for_web_pages(app: &AXUIElement) {
+    pub(crate) fn ask_for_web_pages(app: &AXUIElement) {
         static LAST: AtomicI32 = AtomicI32::new(0);
         let process = process(app);
         if process == own_process() || LAST.load(Ordering::Relaxed) == process {
             return;
         }
-        // Chromium notices the question.
+        // Chromium and Firefox notice the question.
         let role = query_text(app, "AXRole");
+        if is_editor(process) {
+            LAST.store(process, Ordering::Relaxed);
+            return;
+        }
         // Electron documents this switch for tools like Dex.
         let switch = CFString::from_static_str("AXManualAccessibility");
         // SAFETY: both arguments are valid objects, and the value is a boolean as documented.
@@ -295,6 +302,24 @@ mod macos {
         if role.is_ok() && is_answer(status) {
             LAST.store(process, Ordering::Relaxed);
         }
+    }
+
+    /// Returns whether a process is one of the editors that take the switch for a screen reader.
+    /// They then look different until they are started again, and say so in a message that stays.
+    fn is_editor(process: i32) -> bool {
+        const EDITORS: [&str; 5] = [
+            "com.microsoft.VSCode",
+            "com.vscodium",
+            "com.todesktop.230313mzl4w4u92", // Cursor
+            "com.exafunction.windsurf",
+            "com.trae.app",
+        ];
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process);
+        let identifier = app.and_then(|app| app.bundleIdentifier());
+        identifier.is_some_and(|identifier| {
+            let identifier = identifier.to_string();
+            EDITORS.iter().any(|editor| identifier.starts_with(editor))
+        })
     }
 
     /// Returns whether an application has heard a request, even if it means nothing to it. One
@@ -375,7 +400,10 @@ mod macos {
     }
 
     /// Returns one answer for each question, or something of another type where there is none.
-    fn answers(element: &AXUIElement, questions: &CFArray) -> Option<CFRetained<CFArray<CFType>>> {
+    pub(crate) fn answers(
+        element: &AXUIElement,
+        questions: &CFArray,
+    ) -> Option<CFRetained<CFArray<CFType>>> {
         if process(element) == own_process() {
             return None; // see the top of this file
         }
@@ -484,7 +512,7 @@ mod macos {
     }
 
     /// Reads a `CGPoint` or `CGSize`. `kind` must describe `T`.
-    fn unpack<T: Default>(value: &AXValue, kind: AXValueType) -> Option<T> {
+    pub(crate) fn unpack<T: Default>(value: &AXValue, kind: AXValueType) -> Option<T> {
         let mut out = T::default();
         // SAFETY: the API checks that the value is of type `kind` and writes only if so.
         // Every caller passes the kind that matches `T`, so the write fits into `out`.
@@ -492,7 +520,7 @@ mod macos {
         copied.then_some(out)
     }
 
-    fn text(element: &AXUIElement, name: &str) -> Option<String> {
+    pub(crate) fn text(element: &AXUIElement, name: &str) -> Option<String> {
         query_text(element, name).ok().flatten()
     }
 
@@ -500,7 +528,10 @@ mod macos {
         Ok(query::<CFString>(element, name)?.map(|value| value.to_string()))
     }
 
-    fn attribute<T: ConcreteType>(element: &AXUIElement, name: &str) -> Option<CFRetained<T>> {
+    pub(crate) fn attribute<T: ConcreteType>(
+        element: &AXUIElement,
+        name: &str,
+    ) -> Option<CFRetained<T>> {
         query(element, name).ok().flatten()
     }
 
