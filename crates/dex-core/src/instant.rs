@@ -221,6 +221,27 @@ const PLAY: &[&str] = &[
 ];
 const TOGGLE: &[&str] = &["play pause", "play or pause"];
 
+/// What is in front, or was a moment ago, if somebody wants it to play. "Play music" is for any.
+const PAUSED: [&str; 9] =
+    ["song", "track", "video", "movie", "film", "podcast", "episode", "audio", "clip"];
+/// Words that begin the rest of a request, and no title: "play the video from the beginning".
+const NO_TITLE: [&str; 9] = ["from", "at", "on", "in", "with", "until", "for", "to", "of"];
+
+/// Words that say nothing about which one is meant.
+const VAGUE: [&str; 11] = [
+    "the",
+    "a",
+    "an",
+    "trailer",
+    "playlist",
+    "recording",
+    "show",
+    "series",
+    "album",
+    "mix",
+    "radio",
+];
+
 /// What people say if any song will do, and what Dex looks for then.
 const ANYTHING: [&str; 16] = [
     "music",
@@ -257,7 +278,7 @@ const TITLED: [&str; 12] = [
     "music by",
 ];
 /// Words that a title has only if they mean something on the screen, or a game.
-const NOT_PLAYED: [&str; 27] = [
+const NOT_PLAYED: [&str; 31] = [
     "this",
     "that",
     "these",
@@ -275,6 +296,10 @@ const NOT_PLAYED: [&str; 27] = [
     "previous",
     "another",
     "again",
+    "selected",
+    "current",
+    "result",
+    "results",
     "game",
     "games",
     "chess",
@@ -463,7 +488,8 @@ impl Reader<'_> {
     /// Reads what comes after "play": "Shape of You on YouTube", "some jazz".
     fn play(&self, wanted: &str) -> Option<Action> {
         // "Play the music" goes on with it. "Play music" is for some other.
-        if ["the music", "the song", "the video", "my music"].contains(&wanted) {
+        let own = after(wanted, "the").or_else(|| after(wanted, "my"));
+        if own == Some("music") || PAUSED.contains(&own.unwrap_or(wanted)) {
             return Some(Action::Playback { to: Playback::Play });
         }
         let place = ["on ", "in ", "from "].iter().find_map(|link| {
@@ -485,7 +511,9 @@ impl Reader<'_> {
         let all: Vec<&str> = words.split(' ').collect();
         let is_title = !words.is_empty()
             && all.len() <= MAX_SEARCHED
+            && !NO_TITLE.contains(&all[0])
             && !all.iter().any(|word| NOT_PLAYED.contains(word))
+            && !all.iter().all(|word| VAGUE.contains(word))
             // "Rock and roll" is one, and "jazz and open Notes" is a song and something to do.
             && (1..all.len()).filter(|at| LINKS.contains(&all[at - 1])).all(|at| {
                 let rest = all[at..].join(" ");
@@ -882,6 +910,8 @@ mod tests {
             ("play a song called Halo please", vec![play("halo")]),
             ("play songs by Arijit Singh on YouTube Music", vec![play("arijit singh")]),
             ("play rock and roll", vec![play("rock and roll")]),
+            ("play One Dance", vec![play("one dance")]),
+            ("play the Oppenheimer trailer", vec![play("the oppenheimer trailer")]),
             ("play Beauty and the Beast", vec![play("beauty and the beast")]),
             ("play lofi and open Notes", vec![play("lofi"), open("Notes")]),
             (
@@ -890,6 +920,9 @@ mod tests {
             ),
             ("play the music", vec![playback(Playback::Play)]),
             ("play the video", vec![playback(Playback::Play)]),
+            ("play video", vec![playback(Playback::Play)]),
+            ("play the movie", vec![playback(Playback::Play)]),
+            ("play my podcast", vec![playback(Playback::Play)]),
         ]);
         for text in [
             "play this",
@@ -897,6 +930,13 @@ mod tests {
             "play the first one",
             "play the next song",
             "play my playlist",
+            "play the playlist",
+            "play the trailer",
+            "play the song from the beginning",
+            "play the video at double speed",
+            "play the top result",
+            "play the selected video",
+            "play it cool",
             "play a game",
             "play chess with me",
             "play halo on Spotify",

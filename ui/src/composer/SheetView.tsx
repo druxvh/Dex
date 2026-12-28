@@ -18,6 +18,7 @@ export function SheetView({ page, copy }: { page: Page; copy: (text: string) => 
       timer.current = setTimeout(() => setCopied(false), COPIED_MS);
     }, console.error);
   };
+  const reading = source === null ? "Reading" : `Reading ${source}`;
   return (
     <>
       <article className="sheet" aria-busy={!isDone} aria-label={title ?? "What Dex has read"}>
@@ -41,8 +42,10 @@ export function SheetView({ page, copy }: { page: Page; copy: (text: string) => 
       </article>
       <div className="box-foot">
         <span className="box-does">
-          {source === null ? "Reading\u2026" : isDone ? source : `Reading ${source}\u2026`}
-          {isDone && <span className="sheet-extent">{isWhole ? "all of it" : "a part of it"}</span>}
+          {isDone ? source : source === "" ? "Writing\u2026" : `${reading}\u2026`}
+          {isDone && source && (
+            <span className="sheet-extent">{isWhole ? "all of it" : "a part of it"}</span>
+          )}
         </span>
         {isDone && (
           <button

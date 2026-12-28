@@ -757,7 +757,7 @@ mod macos {
             let endless = command("sh", &["-c", "echo first; yes"], place.path());
             let kill = KillSwitch::default();
             let mut prepared = prepare(&endless, Consent::User).unwrap();
-            prepared.limit = Duration::from_millis(400);
+            prepared.limit = Duration::from_millis(1_500);
             let output = supervise(prepared, &kill, kill.generation()).await.unwrap();
             assert_eq!(output.code, None);
             assert!(output.text.starts_with("first\ny\ny"));

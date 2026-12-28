@@ -19,6 +19,8 @@ pub(crate) const SETTINGS: &str = "settings";
 /// Size of the composer window. The box inside grows with what it has to show, and needs room for
 /// its shadow. What is left of the window cannot be seen.
 const COMPOSER_SIZE: (f64, f64) = (720.0, 640.0);
+/// Time until a window that was told to hide is gone from the screen.
+const HIDING: Duration = Duration::from_millis(60);
 /// How long the box may take to fold up before its window goes away without it.
 const FOLDING: Duration = Duration::from_millis(400);
 
@@ -101,6 +103,7 @@ pub(crate) fn create_composer(app: &AppHandle) -> tauri::Result<()> {
                 && window.is_visible().unwrap_or(false)
             {
                 crate::log(window.hide());
+                uncover(&handle);
             }
         }
         _ => {}
@@ -117,6 +120,8 @@ fn show_composer(app: &AppHandle) -> tauri::Result<()> {
     if let Some(place) = composer_place(app) {
         window.set_position(place)?;
     }
+    // An answer lets them through.
+    window.set_ignore_cursor_events(false)?;
     window.show()?;
     window.set_focus()
 }
@@ -193,7 +198,20 @@ pub(crate) fn hide_composer(app: &AppHandle) -> tauri::Result<()> {
     }
     let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
     window.hide()?;
+    uncover(app);
     release_focus(app)
+}
+
+/// Lets Dex look at the screen again, once the box has really gone from it.
+pub(crate) fn uncover(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(HIDING).await;
+        let dex = app.state::<Dex>();
+        if !dex.answer.is_shown() {
+            dex.engine.set_card(false);
+        }
+    });
 }
 
 #[cfg(target_os = "macos")]

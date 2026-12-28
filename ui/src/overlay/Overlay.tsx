@@ -8,7 +8,7 @@ import { movePointer, useStrokes } from "../lib/pointer";
 import { Hands } from "./Hands";
 import { Highlights } from "./Highlights";
 import { initial, reduce } from "./model";
-import { isQuiet, Notch, type Size } from "./Notch";
+import { isFree, Notch, type Size } from "./Notch";
 
 /** How long finished words stay readable. */
 const LINGER_MS = 7000;
@@ -74,7 +74,7 @@ export function Overlay() {
   const visible = active || problem !== null;
   // While Dex works, clicks have to go through: some of them are its own. And on the left and the
   // right, they belong to the menus and icons of the system under the notch.
-  const hasTime = active && isQuiet(overlay);
+  const hasTime = active && isFree(overlay);
   const rests = hasTime && position === "center";
   const watches = hasTime && look.appearance.expressive;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the bounds are those on this display

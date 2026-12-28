@@ -3,4 +3,4 @@
 /**
  * What the user wants to happen with it.
  */
-export type Scrolling = "go" | "keep" | "slow" | "fast" | "faster" | "slower" | "back" | "forward" | "next" | "stop";
+export type Scrolling = "go" | "keep" | "slow" | "fast" | "faster" | "slower" | "back" | "forward" | "next" | "previous" | "stop";

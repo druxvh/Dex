@@ -76,6 +76,7 @@ export function Composer() {
   useEffect(() => {
     const unfold = () => {
       latest.current.refresh();
+      setHeard(null);
       setStays(null);
       setAside(false);
       ipc
@@ -117,8 +118,12 @@ export function Composer() {
     };
     const reply = (event: Event) => void lookup(event).catch(console.error);
     let page: Page | null = null;
+    /** Somebody was typing when it began, so they only hear it. */
+    let isHeard = false;
     const read = (event: Event) => {
       const part = (event as CustomEvent<Sheet>).detail;
+      if (part.type === "begins") isHeard = document.hasFocus();
+      if (isHeard) return;
       page = grow(page, part);
       setSheet(page);
       if (part.type === "begins") {
@@ -128,15 +133,19 @@ export function Composer() {
         show(async () => {}).catch(console.error);
       }
       if (part.type !== "ends") return;
+      // Whoever has clicked on it closes it themselves.
+      if (document.hasFocus()) return;
       if (page) setStays(readingTime(page));
-      else if (!document.hasFocus()) host.close?.();
+      else host.close?.();
     };
     if (document.hasFocus()) unfold();
     const close = () => host.close?.();
     window.addEventListener("focus", unfold);
     window.addEventListener("blur", away);
     window.addEventListener("fold", close);
-    const listen = (event: Event) => setHeard((event as CustomEvent<string | null>).detail);
+    // Whoever types sees what they type.
+    const listen = (event: Event) =>
+      setHeard(document.hasFocus() ? null : (event as CustomEvent<string | null>).detail);
     window.addEventListener("lookup", reply);
     window.addEventListener("sheet", read);
     window.addEventListener("hearing", listen);

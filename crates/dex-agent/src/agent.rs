@@ -110,11 +110,13 @@ struct Task {
     done: usize,
     /// What was said in what the Mac has played, if that is what the request is about.
     heard: Option<Text>,
+    /// It was typed. The box has shown already what it can work out, and the user asked Dex.
+    by_hand: bool,
 }
 
 impl Task {
     const fn new(text: String, generation: Generation) -> Self {
-        Self { text, generation, done: 0, heard: None }
+        Self { text, generation, done: 0, heard: None, by_hand: false }
     }
 }
 
@@ -134,6 +136,8 @@ enum Then {
     Listen(Wish),
     /// It has listened for long enough.
     HeardEnough,
+    /// It stops listening, and nobody wants to know what it was about.
+    Forget,
 }
 
 /// What Dex tells the user about.
@@ -155,6 +159,8 @@ struct Progress {
 
 /// A turn that is running, and what must survive of it.
 struct Running {
+    /// Whatever it asks for has a later id.
+    since: ActionId,
     work: BoxFuture<'static, Ended>,
     progress: Arc<Mutex<Progress>>,
 }
@@ -186,9 +192,13 @@ impl Agent {
             allows: Allows::default(),
             has_box: false,
             scrolls: None,
+            interrupted: None,
         };
         let mut was_engaged = false;
         loop {
+            if let Some(listener) = &mut listener {
+                listener.listen_along(desk.so_far().is_some());
+            }
             let is_engaged = listener.as_ref().is_some_and(Listener::is_engaged);
             if is_engaged != was_engaged {
                 was_engaged = is_engaged;
@@ -268,6 +278,8 @@ struct Desk {
     has_box: bool,
     /// What scrolls by itself on the desktop, and since when it does not any more.
     scrolls: Option<(Motion, Option<Instant>)>,
+    /// What still did when somebody began to speak to Dex as a whole, which has stopped it.
+    interrupted: Option<Motion>,
 }
 
 impl Desk {
@@ -315,9 +327,8 @@ impl Desk {
                 let _ = self.replies_tx.try_send((id, Reply::Done((status, output))));
             }
             Uplink::Message(ClientMessage::Found { id, finding }) => {
-                // It begins at once, and the turn that has asked for it still has something to say.
-                if let (Finding::Sound, Some(ears)) = (&finding, &self.agent.ears) {
-                    self.recorder = Some(Recorder::new(ears.clone()));
+                if finding == Finding::Sound {
+                    self.begin_recording(id).await;
                 }
                 let _ = self.replies_tx.try_send((id, Reply::Found(finding)));
             }
@@ -334,13 +345,15 @@ impl Desk {
             Uplink::Message(ClientMessage::Stopped { generation, then }) => {
                 self.renewed.send_replace(generation);
                 if let Some(text) = then {
-                    self.read(&text, generation).await;
+                    self.read(&text, generation, false).await;
                 }
             }
             Uplink::Message(ClientMessage::SpeechStarted { generation, attention }) => {
                 if attention == Attention::Everything {
                     // This may be about what Dex is listening to, so that goes on.
                     self.drop_tasks().await;
+                    self.interrupted =
+                        self.scrolls().filter(|(_, is_over)| !is_over).map(|(motion, _)| motion);
                     self.recording = Some((generation, Vec::new()));
                     self.show(AgentState::Listening).await;
                 } else if let Some(listener) = listener {
@@ -366,19 +379,30 @@ impl Desk {
                 }
             }
             Uplink::Message(ClientMessage::Text { text, generation }) => {
-                self.read(&text, generation).await;
+                self.read(&text, generation, true).await;
             }
         }
     }
 
+    /// Dex can hear what the Mac plays from now on. The turn that has asked for it still has something
+    /// to say.
+    async fn begin_recording(&mut self, asked: ActionId) {
+        let is_awaited = self.running.as_ref().is_some_and(|running| running.since.0 < asked.0);
+        match self.agent.ears.as_ref().filter(|_| is_awaited) {
+            Some(ears) => self.recorder = Some(Recorder::new(ears.clone())),
+            // It took the user a while to allow it, and nobody waits for it any more.
+            None => self.send(AgentMessage::HeardEnough).await,
+        }
+    }
+
     /// Does what a text says, all of which is meant for Dex.
-    async fn read(&mut self, text: &str, generation: Generation) {
+    async fn read(&mut self, text: &str, generation: Generation, by_hand: bool) {
         // The name is not needed here, but people type it all the same.
         match attention::order(attention::without_name(text)) {
             Some(Order::Enjoy(feeling)) if feeling.can_answer() && is_asked(&self.history) => {
-                self.obey(Order::Task(text.to_owned()), generation).await;
+                self.carry_out(Order::Task(text.to_owned()), generation, by_hand).await;
             }
-            Some(order) => self.obey(order, generation).await,
+            Some(order) => self.carry_out(order, generation, by_hand).await,
             None => self.show(self.state()).await,
         }
     }
@@ -402,23 +426,35 @@ impl Desk {
         self.send(AgentMessage::Queue { tasks }).await;
     }
 
-    /// Does what the user said, as soon as everything before it is done.
+    /// Does what the user said.
     async fn obey(&mut self, order: Order, generation: Generation) {
+        self.carry_out(order, generation, false).await;
+    }
+
+    /// Does what the user said or typed, as soon as everything before it is done.
+    async fn carry_out(&mut self, order: Order, generation: Generation, by_hand: bool) {
         let order = match order {
             Order::Task(task) if sound::is_enough(&task) => {
                 if self.hear_enough(generation).await {
                     return;
                 }
-                Order::Stop { then: None }
+                // Dex does not listen, so "sum it up" is about something else.
+                if sound::says_enough(&task) {
+                    Order::Stop { then: None }
+                } else {
+                    Order::Task(task)
+                }
             }
             order => order,
         };
         match order {
             // Nothing is there to be stopped, so only the rest matters.
-            Order::Stop { then: Some(task) } if self.running.is_none() => {
-                self.take_on(Task::new(task, generation)).await;
+            Order::Stop { then: Some(task) } if !self.is_at_work() => {
+                self.take_on(Task { by_hand, ..Task::new(task, generation) }).await;
             }
-            Order::Task(task) => self.take_on(Task::new(task, generation)).await,
+            Order::Task(task) => {
+                self.take_on(Task { by_hand, ..Task::new(task, generation) }).await;
+            }
             // Whatever is going on goes on. No model has to hear of it.
             Order::Enjoy(feeling) => {
                 self.send(AgentMessage::Feeling { feeling }).await;
@@ -433,6 +469,11 @@ impl Desk {
                 self.show(AgentState::Idle).await;
             }
         }
+    }
+
+    /// Returns whether there is anything to stop.
+    const fn is_at_work(&self) -> bool {
+        self.running.is_some() || self.recorder.is_some() || matches!(self.scrolls, Some((_, None)))
     }
 
     /// Begins with a task, or puts it behind the others.
@@ -496,14 +537,24 @@ impl Desk {
             apps: Arc::clone(&self.apps),
             allows: self.allows,
             has_box: self.has_box,
-            scrolls: self.scrolls(),
+            scrolls: match (&request, self.interrupted.take()) {
+                (Request::Spoken(_), Some(motion)) => Some((motion, false)),
+                _ => self.scrolls(),
+            },
+            so_far: self.so_far(),
             then: Then::Nothing,
             is_about_window: false,
             printed: Printed::Nothing,
             sees: false,
             display: None,
         };
-        self.running = Some(Running { work: Box::pin(turn.run(request)), progress });
+        let since = ActionId(self.next_action);
+        self.running = Some(Running { since, work: Box::pin(turn.run(request)), progress });
+    }
+
+    /// Returns what Dex has heard of what the Mac plays, if it listens to that for the user.
+    fn so_far(&self) -> Option<String> {
+        self.recorder.as_ref().filter(|recorder| recorder.wish.is_some()).map(Recorder::so_far)
     }
 
     /// Stops listening to what the Mac plays, and tells the user about it. Returns `false` if Dex
@@ -548,10 +599,10 @@ impl Desk {
         }
     }
 
-    /// Returns what scrolls, or did until a moment ago.
-    fn scrolls(&self) -> Option<Motion> {
+    /// Returns what scrolls, or did until a moment ago, and whether it is over.
+    fn scrolls(&self) -> Option<(Motion, bool)> {
         let (motion, ended) = self.scrolls?;
-        ended.is_none_or(|ended| ended.elapsed() < SCROLLED).then_some(motion)
+        ended.is_none_or(|ended| ended.elapsed() < SCROLLED).then_some((motion, ended.is_some()))
     }
 
     /// Wraps up the turn that just ended, and begins with the next task.
@@ -568,6 +619,7 @@ impl Desk {
                     return;
                 }
             }
+            (Then::Forget, _) => self.stop_listening().await,
             _ => {}
         }
         let Some(task) = self.waiting.pop_front() else {
@@ -579,7 +631,7 @@ impl Desk {
 
     /// Stops the running turn, keeping what was said so far.
     async fn interrupt(&mut self) {
-        let Some(Running { work, progress }) = self.running.take() else { return };
+        let Some(Running { work, progress, .. }) = self.running.take() else { return };
         drop(work);
         remember(&mut self.history, &progress);
         if self.recorder.as_ref().is_some_and(|recorder| recorder.wish.is_none()) {
@@ -672,8 +724,10 @@ struct Turn {
     allows: Allows,
     /// See [`Desk::has_box`].
     has_box: bool,
-    /// See [`Desk::scrolls`].
-    scrolls: Option<Motion>,
+    /// What scrolls, or did until a moment ago, and whether it is over.
+    scrolls: Option<(Motion, bool)>,
+    /// See [`Desk::so_far`].
+    so_far: Option<String>,
     then: Then,
     /// The request needs the title of the window.
     is_about_window: bool,
@@ -717,7 +771,10 @@ impl Turn {
 
     async fn fulfil(&mut self, request: Request) -> Result<(), ServiceError> {
         let (user, done, heard) = match request {
-            Request::Said(task) => (task.text, task.done, task.heard),
+            Request::Said(task) => {
+                self.has_box &= !task.by_hand;
+                (task.text, task.done, task.heard)
+            }
             Request::Spoken(samples) => match &self.agent.ears {
                 Some(ears) => {
                     let from = Instant::now();
@@ -742,15 +799,25 @@ impl Turn {
 
         // Whatever is spoken while a key is held arrives here as it is.
         let told = match attention::order(attention::without_name(&user)) {
-            Some(Order::Stop { then: None }) => return Ok(()),
+            Some(Order::Stop { then: None }) => {
+                self.then = Then::Forget;
+                return Ok(());
+            }
             Some(Order::Enjoy(feeling)) if !feeling.can_answer() || !is_asked(&self.history) => {
                 let _ = self.messages.send(AgentMessage::Feeling { feeling }).await;
                 return Ok(());
             }
-            Some(Order::Stop { then: Some(task) }) => task,
+            Some(Order::Stop { then: Some(task) }) => {
+                self.then = Then::Forget;
+                task
+            }
             Some(Order::Task(_) | Order::Enjoy(_)) | None => user.clone(),
         };
-        if let Some(to) = scroll::read(&told, self.scrolls) {
+        let to = match self.scrolls {
+            Some((last, true)) => scroll::read_again(&told, last),
+            scrolls => scroll::read(&told, scrolls.map(|(motion, _)| motion)),
+        };
+        if let Some(to) = to {
             info!(?to, "understood without the model");
             if self.do_at_once(vec![Action::AutoScroll { to }]).await {
                 return Ok(());
@@ -767,11 +834,14 @@ impl Turn {
         if let Some(answer) = self.work_out(&told).await {
             return self.say(answer).await;
         }
-        if sound::is_enough(&told) {
+        if self.so_far.is_some() && sound::is_enough(&told) {
             self.then = Then::HeardEnough;
             return Ok(());
         }
         if !matches!(self.agent.model, Model::Demo) {
+            if let Some(so_far) = self.so_far.clone().filter(|_| sound::asks_so_far(&told)) {
+                return self.tell_so_far(&user, so_far).await;
+            }
             if let Some(span) = self.wants_to_hear(&told) {
                 return self.listen_in(user, span).await;
             }
@@ -892,11 +962,17 @@ impl Turn {
 
     /// Starts to listen to what the Mac plays. The user can go on with other things meanwhile.
     async fn listen_in(&mut self, request: String, span: Span) -> Result<(), ServiceError> {
+        if self.so_far.is_some() {
+            // It goes on, and whatever has been heard is part of the answer.
+            self.then = Then::Listen(Wish { request, span, generation: self.generation });
+            let says = "I'm listening already. Say \u{201c}that's enough\u{201d} when you want it.";
+            return self.say(says.to_owned()).await;
+        }
         if self.agent.ears.is_none() {
             let detail = "Dex needs speech recognition for that. Choose one in Settings, Voice";
             return Err(ServiceError::Stopped(detail.to_owned()));
         }
-        match self.find(Query::Sound, CONSENT).await {
+        match self.find(Query::Sound { generation: self.stamp() }, CONSENT).await {
             Finding::Sound => {}
             Finding::Refused { message } => return Err(ServiceError::Stopped(message)),
             _ => return Err(ServiceError::Stopped("Dex can't hear what the Mac plays".into())),
@@ -911,22 +987,50 @@ impl Turn {
         self.say(says.to_owned()).await
     }
 
+    /// Returns the stamp for whatever this turn has the desktop do.
+    fn stamp(&self) -> Generation {
+        self.generation.max(*self.renewed.borrow())
+    }
+
+    /// Answers a question about what the Mac plays, while Dex goes on listening to it.
+    async fn tell_so_far(&mut self, user: &str, text: String) -> Result<(), ServiceError> {
+        if text.trim().is_empty() {
+            let says = "I haven't made out any words yet. Ask me again in a moment.";
+            return self.say(says.to_owned()).await;
+        }
+        let title = "What is playing right now, the latest at the end".to_owned();
+        self.read_out(user, Subject::Heard(Text { title, text, ..Text::default() })).await
+    }
+
     /// Says what something comes down to, and shows the rest.
     async fn read_out(&mut self, user: &str, subject: Subject) -> Result<(), ServiceError> {
+        // Before the box opens, which covers some of what the user means.
+        let seen = match subject {
+            Subject::Seen(_) => {
+                self.look_up().await;
+                self.observe()
+            }
+            Subject::Heard(_) => Observation::default(),
+        };
         self.show_part(Sheet::Begins { request: user.to_owned() }).await;
-        let read = self.read_and_show(user, subject).await;
+        let read = self.read_and_show(user, subject, seen).await;
         // Also after a failure, or the box would wait for more.
         self.show_part(Sheet::Ends).await;
         read
     }
 
-    async fn read_and_show(&mut self, user: &str, subject: Subject) -> Result<(), ServiceError> {
+    async fn read_and_show(
+        &mut self,
+        user: &str,
+        subject: Subject,
+        seen: Observation,
+    ) -> Result<(), ServiceError> {
         let seen = match subject {
-            Subject::Seen(reading) => self.read(reading).await?,
+            Subject::Seen(reading) => self.read(reading, seen).await?,
             Subject::Heard(text) => {
                 let source = text.title.clone();
                 self.show_part(Sheet::Reads { source, is_whole: true }).await;
-                Observation { purpose: Purpose::Retell(text), ..Observation::default() }
+                Observation { purpose: Purpose::Retell(text), ..seen }
             }
         };
         let from = Instant::now();
@@ -1001,9 +1105,12 @@ impl Turn {
         self.show_part(Sheet::Adds { line }).await;
     }
 
-    /// Returns what is in front of the user, for a model that is to tell them about it.
-    async fn read(&mut self, reading: Reading) -> Result<Observation, ServiceError> {
-        self.look_up().await;
+    /// Adds what there is to read to what Dex has seen, for a model that is to tell the user about it.
+    async fn read(
+        &mut self,
+        reading: Reading,
+        mut seen: Observation,
+    ) -> Result<Observation, ServiceError> {
         let text = match self.find(Query::Page, PAGE).await {
             Finding::Page { mut text } => {
                 text.cut(match reading {
@@ -1014,7 +1121,6 @@ impl Turn {
             }
             _ => None,
         };
-        let mut seen = self.observe();
         if text.is_none() && seen.screen.is_none() {
             let detail = "Dex can't see the screen. Allow it under System Settings, Privacy & \
                           Security, Screen Recording";
@@ -1093,7 +1199,7 @@ impl Turn {
             let is_guess = matches!(
                 action,
                 Action::PlayVideo { .. }
-                    | Action::AutoScroll { to: Scrolling::Next | Scrolling::Back }
+                    | Action::AutoScroll { to: Scrolling::Next | Scrolling::Previous }
             );
             let needs_opened = matches!(
                 action,
@@ -1387,7 +1493,7 @@ impl Turn {
     async fn carry_out(&mut self, action: Action) -> Option<Outcome> {
         self.next_action += 1;
         let id = ActionId(self.next_action);
-        let generation = self.generation.max(*self.renewed.borrow());
+        let generation = self.stamp();
         let after_output = self.printed == Printed::Read;
         self.progress.lock().unwrap_or_else(PoisonError::into_inner).acted = true;
         let mut replies = self.replies.lock().await;
@@ -1974,9 +2080,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_model_helps_if_there_is_no_next_reel() {
-        for (reply, is_asked) in [("this is no feed", true), ("", false)] {
+        for (request, reply, is_asked) in [
+            ("next video", "this is no feed", true),
+            ("go back to the previous video", "this is no feed", true),
+            ("next video", "", false),
+        ] {
             let (mut desktop, server) = start_with_model().await;
-            ask(&desktop, "next video").await;
+            ask(&desktop, request).await;
             loop {
                 let message = desktop.messages.recv().await.unwrap();
                 if let AgentMessage::Act { id, .. } = message {
@@ -1992,7 +2102,7 @@ mod tests {
                     break;
                 }
             }
-            assert_eq!(!sent(&server).await.is_empty(), is_asked, "{reply}");
+            assert_eq!(!sent(&server).await.is_empty(), is_asked, "{request}: {reply}");
         }
     }
 
@@ -2001,7 +2111,7 @@ mod tests {
         let mut messages = Vec::new();
         loop {
             let message = desktop.messages.recv().await.unwrap();
-            if let AgentMessage::Query { id, query: Query::Sound } = message {
+            if let AgentMessage::Query { id, query: Query::Sound { .. } } = message {
                 let found = ClientMessage::Found { id, finding: finding.clone() };
                 desktop.uplink.send(Uplink::Message(found)).await.unwrap();
             }
@@ -2063,6 +2173,92 @@ mod tests {
         assert_eq!(sent(&server).await.len(), 0);
     }
 
+    /// Starts to listen, and hears something.
+    async fn start_listening(heard: [&'static str; 2]) -> (DesktopEnd, wiremock::MockServer) {
+        let (mut desktop, server) = start_with_voice(heard).await;
+        ask(&desktop, "listen to this").await;
+        let_it_hear(&mut desktop, Finding::Sound).await;
+        play(&desktop, 30).await;
+        (desktop, server)
+    }
+
+    #[tokio::test]
+    async fn a_question_in_between_ends_nothing() {
+        let (mut desktop, server) = start_listening(NEWS).await;
+        // It takes a moment until the first piece has become words.
+        loop {
+            ask(&desktop, "what are they talking about?").await;
+            let messages = until(&mut desktop, is_idle).await;
+            let ends = |message: &AgentMessage| {
+                matches!(
+                    message,
+                    AgentMessage::HeardEnough
+                        | AgentMessage::Query { query: Query::Sound { .. }, .. }
+                )
+            };
+            assert!(!messages.iter().any(ends), "{messages:?}");
+            if !sent(&server).await.is_empty() {
+                break;
+            }
+        }
+        assert!(sent(&server).await[0].contains("The bridge opens on Monday."));
+        // So does saying it again, only that it is about something else now.
+        ask(&desktop, "listen to this and take notes").await;
+        assert!(!until(&mut desktop, is_idle).await.contains(&AgentMessage::HeardEnough));
+        ask(&desktop, "that's enough").await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert_eq!(asked(&messages), ["listen to this and take notes"]);
+    }
+
+    #[tokio::test]
+    async fn every_way_to_stop_ends_the_listening() {
+        let (mut desktop, _server) = start_listening(["Stop.", NEWS[1]]).await;
+        say(&desktop, Attention::Everything).await;
+        let messages = until(&mut desktop, |message| *message == AgentMessage::HeardEnough).await;
+        assert!(!asked(&messages).iter().any(|text| text.contains("listen")), "{messages:?}");
+
+        // With something to do after it, the desktop hears of the stop first.
+        let (mut desktop, _server) = start_listening(NEWS).await;
+        ask(&desktop, "stop, open Notes").await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert!(messages.contains(&AgentMessage::HeardEnough), "{messages:?}");
+        let hands_back = |message: &AgentMessage| matches!(message, AgentMessage::Stop { then: Some(then), .. } if then == "open Notes");
+        assert!(messages.iter().any(hands_back), "{messages:?}");
+    }
+
+    #[tokio::test]
+    async fn nothing_listens_for_somebody_who_has_changed_their_mind() {
+        let (mut desktop, _server) = start_with_voice(NEWS).await;
+        ask(&desktop, "listen to this").await;
+        let is_question = |message: &AgentMessage| {
+            matches!(message, AgentMessage::Query { query: Query::Sound { .. }, .. })
+        };
+        let messages = until(&mut desktop, is_question).await;
+        let Some(&AgentMessage::Query { id, .. }) = messages.last() else { panic!() };
+        // The question of macOS is still open, and then the user allows it.
+        desktop.uplink.send(Uplink::Message(ClientMessage::Cancel)).await.unwrap();
+        let found = ClientMessage::Found { id, finding: Finding::Sound };
+        desktop.uplink.send(Uplink::Message(found)).await.unwrap();
+        until(&mut desktop, |message| *message == AgentMessage::HeardEnough).await;
+        play(&desktop, 30).await;
+        ask(&desktop, "that's enough").await;
+        let messages = until(&mut desktop, is_idle).await;
+        assert!(messages.iter().any(|message| matches!(message, AgentMessage::Stop { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_summary_is_about_the_page_if_dex_does_not_listen() {
+        for text in ["sum it up", "what's the summary?", "summarise it now"] {
+            let (mut desktop, _server) = start_with_voice(NEWS).await;
+            ask(&desktop, text).await;
+            let is_page = |message: &AgentMessage| {
+                matches!(message, AgentMessage::Query { query: Query::Page, .. })
+            };
+            let messages = until(&mut desktop, is_page).await;
+            assert!(!messages.iter().any(|message| matches!(message, AgentMessage::Stop { .. })));
+        }
+    }
+
     #[tokio::test]
     async fn whoever_says_stop_gets_no_summary() {
         let (mut desktop, server) = start_with_voice(NEWS).await;
@@ -2090,11 +2286,10 @@ mod tests {
         // Unless the user says that Dex should listen.
         ask(&desktop, "listen to this video").await;
         let messages = let_it_hear(&mut desktop, Finding::Sound).await;
-        assert!(
-            messages
-                .iter()
-                .any(|message| matches!(message, AgentMessage::Query { query: Query::Sound, .. }))
-        );
+        assert!(messages.iter().any(|message| matches!(
+            message,
+            AgentMessage::Query { query: Query::Sound { .. }, .. }
+        )));
     }
 
     #[tokio::test]
@@ -2206,13 +2401,25 @@ mod tests {
         let abilities = Abilities { answers: true, ..Abilities::default() };
         let abilities = ClientMessage::Abilities(abilities);
         desktop.uplink.send(Uplink::Message(abilities)).await.unwrap();
-        for (request, knows) in [("Hey Dex, 100 dollars in rupees", true), ("a poem", false)] {
-            ask(&desktop, request).await;
+        let mut asked_model = 0;
+        for (request, is_spoken, knows) in [
+            ("Hey Dex, 100 dollars in rupees", true, true),
+            ("a poem", true, false),
+            // The box knows this as well, but whoever types it sees that and asks Dex all the same.
+            ("100 dollars in rupees", false, false),
+        ] {
+            let (generation, text) = (Generation::default(), request.to_owned());
+            let message = if is_spoken {
+                ClientMessage::Stopped { generation, then: Some(text) }
+            } else {
+                ClientMessage::Text { text, generation }
+            };
+            desktop.uplink.send(Uplink::Message(message)).await.unwrap();
             let mut said = String::new();
             loop {
                 match desktop.messages.recv().await.unwrap() {
                     AgentMessage::Query { id, query: Query::Answer { text } } => {
-                        assert!(request.ends_with(&text), "{text}");
+                        assert!(is_spoken && request.ends_with(&text), "{text}");
                         let say = "It is 9,283 rupees.".to_owned();
                         let finding =
                             if knows { Finding::Answer { say } } else { Finding::Nothing };
@@ -2230,8 +2437,9 @@ mod tests {
                 }
             }
             assert_eq!(said, if knows { "It is 9,283 rupees." } else { "Sure." });
+            asked_model += usize::from(!knows);
             let requests = server.received_requests().await.unwrap().len();
-            assert_eq!(requests, usize::from(!knows), "{request}");
+            assert_eq!(requests, asked_model, "{request}");
         }
     }
 
@@ -2787,6 +2995,7 @@ mod tests {
             allows: Allows::default(),
             has_box: false,
             scrolls: None,
+            so_far: None,
             then: Then::Nothing,
             is_about_window: false,
             printed: Printed::Nothing,

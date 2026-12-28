@@ -3,9 +3,13 @@
 //! All of it is asked through the accessibility API, on the thread of the hands.
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::{Followed, find, is_in_front, look, look_elsewhere, step};
+pub(crate) use fallback::{
+    Followed, SPOTS, find, is_in_front, is_shown, is_writing, look, look_elsewhere, step,
+};
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{Followed, find, is_in_front, look, look_elsewhere, step};
+pub(crate) use macos::{
+    Followed, SPOTS, find, is_in_front, is_shown, is_writing, look, look_elsewhere, step,
+};
 
 use dex_core::scroll::Feed;
 
@@ -27,7 +31,8 @@ pub(crate) struct Sight {
     pub(crate) address: Option<String>,
     /// How far the video is, from 0 to 1, if the page has a slider for that.
     pub(crate) share: Option<f32>,
-    /// Something in the page and where it is. Either changes whenever the page moves.
+    /// Something in the page and where it is. Either changes whenever the page moves. 0 is the scroll
+    /// bar, which is always right.
     pub(crate) position: Option<(u32, f64)>,
 }
 
@@ -113,13 +118,14 @@ mod macos {
     /// be moved by itself, such as a map.
     const HEIGHT: f64 = 0.42;
     /// Parts of the page, as shares of its size, where to look for something to follow.
-    const SPOTS: [(f64, f64); 7] =
+    pub(crate) const SPOTS: [(f64, f64); 7] =
         [(0.5, 0.5), (0.4, 0.4), (0.6, 0.6), (0.5, 0.3), (0.35, 0.65), (0.65, 0.35), (0.5, 0.75)];
 
     /// What Dex follows, as the application knows it.
     pub(crate) struct Followed {
         app: Element,
         process: i32,
+        window: Element,
         /// The page, the document or the list.
         part: Element,
         /// What can be seen of it, on the desktop.
@@ -182,6 +188,7 @@ mod macos {
         hands.followed = Some(Followed {
             app: front.app,
             process: front.process,
+            window: front.window,
             part,
             area,
             bar,
@@ -229,11 +236,29 @@ mod macos {
         })
     }
 
-    /// Returns whether the user has what Dex follows in front.
+    /// Returns whether the user has the window with what Dex follows in front.
     pub(crate) fn is_in_front(hands: &Hands) -> bool {
+        let Some(followed) = &hands.followed else { return false };
         let front = NSWorkspace::sharedWorkspace().frontmostApplication();
-        let followed = hands.followed.as_ref().map(|followed| followed.process);
-        followed.is_some() && front.map(|front| front.processIdentifier()) == followed
+        front.map(|front| front.processIdentifier()) == Some(followed.process)
+            && attribute(&followed.app, "AXFocusedWindow").is_none_or(|window: Element| {
+                // Not every application says which one it is.
+                window == followed.window
+            })
+    }
+
+    /// Returns whether the user has the page itself in front, and not only another one in the same
+    /// window. That takes a moment to find out.
+    pub(crate) fn is_shown(hands: &Hands) -> bool {
+        let Some(followed) = &hands.followed else { return false };
+        is_in_front(hands)
+            && largest(followed.window.clone()).page.is_some_and(|(_, page)| page == followed.part)
+    }
+
+    /// Returns whether the user writes something right now, or enters a password.
+    pub(crate) fn is_writing() -> bool {
+        focused()
+            .is_some_and(|target| target.editable || target.secure || target.owner != Owner::App)
     }
 
     /// Returns how it is now, or `None` if it is gone.
@@ -371,10 +396,7 @@ mod macos {
             (Step::SideKey, true) => Key::Left,
         };
         // Anywhere else it would move the cursor in what somebody writes.
-        let is_safe = is_in_front(hands)
-            && focused().is_none_or(|target| {
-                !target.editable && !target.secure && target.owner == Owner::App
-            });
+        let is_safe = is_shown(hands) && !is_writing();
         if is_safe {
             hands.press(&[], key, generation)?;
         }
@@ -392,6 +414,16 @@ mod fallback {
     use crate::input::Hands;
 
     pub(crate) struct Followed;
+
+    pub(crate) const SPOTS: [(f64, f64); 0] = [];
+
+    pub(crate) fn is_shown(_hands: &Hands) -> bool {
+        false
+    }
+
+    pub(crate) fn is_writing() -> bool {
+        false
+    }
 
     pub(crate) fn find(_hands: &mut Hands) -> Option<Place> {
         None

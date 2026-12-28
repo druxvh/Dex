@@ -75,6 +75,9 @@ const MAX_REMOTE_TEXT: usize = 6_000;
 /// Longest time to find out where the user is. Somebody waits for a window.
 const COMING: Duration = Duration::from_millis(250);
 
+/// Longest time that an answer covers the screen.
+const CARD: Duration = Duration::from_mins(3);
+
 /// How many of the last things that the user said can be meant by what Dex does now.
 const SAID: usize = 3;
 /// How long the user can go on without Dex's name after it has done something.
@@ -202,7 +205,12 @@ impl Shared {
         });
     }
 
-    async fn found(&self, session: &Session, id: ActionId, query: Query) -> Option<Finding> {
+    async fn found(
+        self: &Arc<Self>,
+        session: &Session,
+        id: ActionId,
+        query: Query,
+    ) -> Option<Finding> {
         match query {
             Query::Answer { text } => {
                 let answer = self.lookups.ask(id);
@@ -216,7 +224,7 @@ impl Shared {
                 }
                 Some(Finding::Page { text })
             }
-            Query::Sound => Some(sound::share(self, session).await),
+            Query::Sound { generation } => Some(sound::share(self, session, generation).await),
         }
     }
 
@@ -448,6 +456,15 @@ impl Engine {
     /// Returns `false` if that question is no longer open.
     pub fn resolve(&self, id: ActionId, approve: bool) -> bool {
         self.shared.approvals.resolve(id, approve)
+    }
+
+    /// Tells screen capture that an answer covers the screen, or that it is gone. Until then there
+    /// are no pictures, and whoever needs one waits for the first without it.
+    pub fn set_card(&self, shows: bool) {
+        self.drawings.send_modify(|drawings| {
+            // If nobody says that it is gone, Dex is not blind forever.
+            drawings.card = shows.then(|| std::time::Instant::now() + CARD);
+        });
     }
 
     /// Tells screen capture which part of the screen the notch covers.
@@ -803,11 +820,14 @@ async fn hear(
                 Uplink::Message(ClientMessage::SpeechStarted { generation, attention })
             }
             Some(Heard::Started) => {
-                let mut attention = Attention::Name;
-                // It stays open, because this may be no more than a noise.
-                if follow_up.is_open() && !others_are_heard().await {
-                    attention = Attention::FollowUp;
-                }
+                let attention = if others_are_heard().await {
+                    Attention::OnlyName
+                } else if follow_up.is_open() {
+                    // It stays open, because this may be no more than a noise.
+                    Attention::FollowUp
+                } else {
+                    Attention::Name
+                };
                 let generation = shared.kill.generation();
                 Uplink::Message(ClientMessage::SpeechStarted { generation, attention })
             }

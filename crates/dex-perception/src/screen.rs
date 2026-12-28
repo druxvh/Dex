@@ -60,11 +60,18 @@ pub struct Drawings {
     pub notch: Option<Rect>,
     /// What marks the work of Dex's hands, and when it will be gone.
     pub hands: Option<(Rect, Instant)>,
+    /// Until when an answer covers the screen, if nobody takes it away before that. A picture of it
+    /// would say nothing about what the user means.
+    pub card: Option<Instant>,
 }
 
 impl Drawings {
     fn hands(&self, now: Instant) -> Option<Rect> {
         self.hands.filter(|(_, until)| now < *until).map(|(area, _)| area)
+    }
+
+    fn are_in_the_way(&self, now: Instant) -> bool {
+        self.card.is_some_and(|until| now < until)
     }
 }
 
@@ -295,15 +302,15 @@ impl DesktopCapturerCallback for Frames {
                 {
                     self.glance.show(picture);
                 }
-                if !*self.awake.borrow() {
+                let (drawn, now) = (*self.drawings.borrow(), Instant::now());
+                if !*self.awake.borrow() || drawn.are_in_the_way(now) {
                     // Nobody else sees anything now, and later everything is new.
                     self.sink.send_if_modified(|latest| latest.take().is_some());
                     self.differ = FrameDiffer::default();
                     return;
                 }
-                let drawn = *self.drawings.borrow();
                 self.differ.ignore(drawn.notch);
-                self.differ.set_own(drawn.hands(Instant::now()));
+                self.differ.set_own(drawn.hands(now));
                 if let Some((frame, counts)) = self.shrink_if_changed(&frame) {
                     // Whoever looks gets the newest frame, but only a real change wakes anyone.
                     self.sink.send_if_modified(|latest| {

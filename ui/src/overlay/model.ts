@@ -141,7 +141,10 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
       return { ...overlay, hears: change.on };
     case "scrolls": {
       const { motion } = change;
-      return { ...overlay, motion, isNew: motion !== null && (overlay.isNew || !overlay.motion) };
+      const begins = motion !== null && !overlay.motion;
+      // What to say from now on is worth more than what was said.
+      const lines = begins ? [] : overlay.lines;
+      return { ...overlay, motion, lines, isNew: begins || (motion !== null && overlay.isNew) };
     }
     case "follow_up":
       return { ...overlay, followUp: change.open };

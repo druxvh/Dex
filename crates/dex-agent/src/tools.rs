@@ -494,7 +494,7 @@ mod tests {
         let tools = definitions(Allows::default());
         let tool = tools.iter().find(|tool| tool.name == "auto_scroll").unwrap();
         let words = &tool.schema["properties"]["to"]["enum"];
-        assert_eq!(words.as_array().unwrap().len(), 10, "{}", tool.schema);
+        assert_eq!(words.as_array().unwrap().len(), 11, "{}", tool.schema);
     }
 
     #[test]

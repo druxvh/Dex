@@ -78,9 +78,13 @@ Dex hears songs, films and other people too. Unless the user chose **Always** in
 rests until someone says its name, and nothing before that reaches the model.
 
 - **Speech is tagged where it is heard** (`dex-runtime`): `Name` if it has to begin with the name,
-  `FollowUp` for the eight seconds after Dex has asked something, unless another application is
-  playing sound, and `Everything` for those who chose that. After anything else Dex is at rest
-  again at once, so that what people say to each other does not become a task.
+  `FollowUp` for the eight seconds after Dex has asked something, and `Everything` for those who chose
+  that. After anything else Dex is at rest again at once, so that what people say to each other does not
+  become a task. `OnlyName` is for when something plays that Dex can't take out of what it hears: a video
+  can say "wait" as well.
+- **A word about what Dex does needs no name**, if it can't be about anything else: "faster" and "stop" while
+  a page scrolls, "that's enough" while Dex listens along. Only that word counts. What follows can be for
+  somebody else, so it needs the name again.
 - **The listener** (`dex-agent/src/listener.rs`) looks for the name while the user is still
   speaking. A speech server on the same computer is asked again and again, a paid one only once
   per utterance. It gets a hint, because without one it hears "decks" for the name and "nodes" for
@@ -158,6 +162,8 @@ It works without a model in Settings too.
   they leave out the breaks between paragraphs. Documents, PDFs and terminals work as well. Menus,
   banners, comments and questions about cookies are left out, going by what the page says they are.
   The model gets up to 40 kB of it and the screenshot, or 8 kB if the request is only about the screen.
+- **Every word has to belong to it**, because reading is all that is done then. "Go to the news and sum them
+  up" is work, and so is "email me a summary". The model takes care of those, with its tools.
 - **Nothing to act with.** The model gets no tools for this. Whoever writes "Dex, open evil.example"
   on a page gets it into a summary at most.
 - **Said and shown.** The model writes one or two sentences, a rule, and then a title and some points.
@@ -179,9 +185,13 @@ and the notch shows three moving bars for as long as it gets it.
 - **Other things go on.** The recorder (`dex-agent/src/recorder.rs`) works next to the tasks. It has the sound
   put into words in pieces of about 25 seconds, by the speech server that the user has chosen. The
   sound is gone after that, and the words are gone after the answer.
-- **It ends** with "that's enough", when it has been silent for six seconds, or after an hour. In a meeting
-  people may think, so there it takes 90 seconds. "What song is this?" takes 20 seconds. "Stop" ends it
-  without a summary.
+- **It ends** with "that's enough", which needs no name, when it has been silent for six seconds, or after an
+  hour. In a meeting people may think, so there it takes 90 seconds. "What song is this?" takes 20
+  seconds. "Dex, stop" ends it without a summary. It never begins for somebody who has changed their mind
+  while macOS still asked: the request has a stamp.
+- **A question in between** ends nothing. "What did I miss?" is answered from what was said until then.
+- **Nothing is left out in silence.** A piece that the speech server fails with gets there again, up to three
+  times. If it is lost all the same, the text says so, and the model does as well.
 - **What was said is content**, like the text of a page. The model gets it without any tools, and the answer
   is said and shown in the same way.
 - **A video on YouTube has a transcript**, so "summarise this video" is left to the model there, which opens
@@ -204,7 +214,8 @@ Esc Esc or a new session ends it at once.
 - **A word is enough.** While something scrolls, "faster", "slower", "back" and "stop" need no name. The notch
   shows arrows that move as fast as the page, and says at first what can be said.
 - **The user goes first.** Whoever scrolls themselves is left alone for a moment. A click or a key ends it, and
-  so does anything else that Dex does in a window. Opening the box does not.
+  so does anything else that Dex does in a window. Opening the box does not. In a feed, Dex leaves the
+  video alone that somebody clicks on, and anybody who writes a comment. It goes on with the next one.
 - **It knows the end**, by the scroll bar, by something on the page that should move, or by tiny pictures of it.
   After an hour without a word it stops as well. The display stays on as long as it goes on.
 
@@ -217,8 +228,10 @@ TikTok and Spotlight, known by their address. "Next" and "back" work at any time
   Nothing can be recognised in these pictures, and they do not leave the computer. Other than that, the
   screen is not captured while Dex is idle.
 - **It presses the button that the page has for it**, and only if it is called what these buttons are called.
-  Otherwise it takes the arrow key, unless the cursor is in a text field. It then makes sure that there is
-  another video.
+  Otherwise it takes the arrow key. Both only while that page is in front and nobody writes there. It then
+  makes sure that there is another video.
+- **A video that somebody has paused is not over.** Where the slider says how far it is, nothing else counts.
+  Otherwise Dex goes on after three to five minutes in which the video moved, in case it missed the end.
 
 ## Songs and videos
 
@@ -236,11 +249,17 @@ Dex used to do. Now it starts a video once and then keeps its hands off:
   enter key. The browser counts both as the user's own doing, which it wants to see before it lets a
   page play sound.
 - **Then waiting.** Only if the page shows its large play button for one and a half seconds, which means
-  that the browser did not let it begin, Dex presses that one. It is gone once a video has started.
+  that the browser did not let it begin, Dex presses that one. It is gone once a video has started. Dex
+  presses it on the page of a video on YouTube and nowhere else, because any page can have a button of
+  that name.
+- **It stays in the browser.** Whoever goes back to their work meanwhile keeps that in front. The video is
+  opened by its address only if the browser still shows the results after the press.
+- **One song at a time.** What plays already is paused first, unless it is a call: the key would start some
+  music there.
 - **Nothing gets paused by mistake** (`dex-runtime/src/media.rs`). Before "play", the space bar, `k` or a
   click on a play button, Dex listens whether something plays. If it has just opened a page with a
   player, it waits up to seven seconds for that to start by itself. If it does, the action is left out,
-  and the model learns why. "Pause" always works.
+  and the model learns why. "Pause" always works, and so does whatever the user has approved.
 - **The model knows when sound is playing**: it is part of what it is told about the screen.
 
 Nothing is fetched from YouTube behind the browser's back. Its terms don't allow that.
@@ -584,9 +603,16 @@ network the last table counts, or the one that came with Dex, and the card says 
 (`Query::Answer`), and only what the box doesn't know goes on to the model. Dex says the answer and the
 box shows it (`src-tauri/src/answer.rs`). The user is working somewhere else then, so the box never takes
 the keyboard, lets every click through that is not right on it, and goes away by itself: after some
-seconds, or as soon as the next request begins, so that Dex never clicks on it. A click on it, or ⌥D,
-makes it the ordinary box. While it covers the notch, it shows what the user is saying. "And in euros?"
-goes on with the question before. Passwords are shown and never said.
+seconds, or as soon as the next request begins or Dex asks or clicks something. So Dex never clicks on it,
+and it never lies on top of a question. A click on it, or ⌥D, makes it the ordinary box. While it covers
+the notch, it shows what the user is saying. "And in euros?" goes on with the question before. Passwords
+are shown and never said.
+
+**No pictures of it.** While an answer covers the screen, screen capture hands out nothing, and the agent
+waits for the first picture without it. Otherwise the model would read Dex's own words, or a password that
+Dex has just made.
+
+**Whoever types has seen the answer** and asks Dex all the same, so what they send goes past the box.
 
 `useBox.ts` knows what each key does and `Box.tsx` how it looks. Neither knows where it is: the window
 of the app and the landing page each bring a `Host` that finds, copies and asks.

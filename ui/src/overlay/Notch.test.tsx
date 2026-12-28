@@ -2,7 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { PLAIN_LOOK } from "../lib/look";
 import { type Change, initial, reduce } from "./model";
-import { isQuiet, Notch } from "./Notch";
+import { isFree, isQuiet, Notch } from "./Notch";
 import { covered } from "./Overlay";
 
 vi.stubGlobal(
@@ -92,11 +92,16 @@ it("shows what scrolls, and what to say about it", () => {
   const first = show([page]);
   expect(first.form).toBe("open");
   expect(first.text).toBe("Say faster, slower, back or stop");
+  // What the user has just said would be in its place.
+  const said = show([say("user", "endless scroll"), state("thinking"), page, state("idle")]);
+  expect(said.text).toBe("Say faster, slower, back or stop");
   // Everybody knows that after a while, or can ask with the pointer.
   const later = show([page, { type: "quiet" }]);
   expect(later).toMatchObject({ form: "rest", text: "dex" });
   screen.getByRole("img", { name: "Scrolling" });
   expect(isQuiet(later.overlay)).toBe(false);
+  // It goes on for a long time, and the notch can be clicked meanwhile.
+  expect(isFree(later.overlay)).toBe(true);
   expect(show([page, { type: "quiet" }], true).text).toContain("faster");
   const faster: Change = { type: "scrolls", motion: { type: "page", speed: 60 } };
   expect(show([page, { type: "quiet" }, faster]).text).toBe("dex");

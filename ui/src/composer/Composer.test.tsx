@@ -162,6 +162,46 @@ it("shows what Dex has read, and copies all of it", async () => {
   screen.getByRole("option", { name: "2 + 2: 4" });
 });
 
+it("leaves alone what somebody types while something to read arrives", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await act(async () => void render(<Composer />));
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  fireEvent.change(field(), { target: { value: "and then" } });
+  await send("sheet", { type: "begins", request: "summarise this page" });
+  await send("sheet", { type: "adds", line: "- They sleep" });
+  await send("sheet", { type: "ends" });
+  expect(field().value).toBe("and then");
+  expect(screen.queryByText("They sleep")).toBeNull();
+  expect(isForEyesOnly()).toBe(false);
+  // What they say meanwhile does not hide it either.
+  await send("hearing", "what about dogs");
+  expect(field().value).toBe("and then");
+});
+
+it("stays with whoever has clicked on it, and shows what they type", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => void render(<Composer />));
+  await send("sheet", { type: "begins", request: "how do I export a PDF?" });
+  await send("sheet", { type: "reads", source: "", is_whole: true });
+  screen.getByText("Writing…");
+  await send("sheet", { type: "adds", line: "- Open the menu" });
+  await send("hearing", "");
+  expect(field().value).toBe("");
+
+  focus.mockReturnValue(true);
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  expect(field().value).toBe("how do I export a PDF?");
+  await send("sheet", { type: "ends" });
+  expect(isForEyesOnly()).toBe(false);
+  screen.getByText("Open the menu");
+  // Dex has read nothing for this one, so there is nothing to say about that.
+  for (const wrong of ["Writing…", "Reading…", "all of it"]) {
+    expect(screen.queryByText(wrong)).toBeNull();
+  }
+  fireEvent.change(field(), { target: { value: "x" } });
+  expect(field().value).toBe("x");
+});
+
 it("goes away again if there was nothing to read", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(false);
   await act(async () => void render(<Composer />));

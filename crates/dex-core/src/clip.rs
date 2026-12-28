@@ -82,6 +82,8 @@ const LONGEST_OPENING: f32 = 8.0;
 const GAP: f32 = 0.35;
 const SHORTEST_CLIP: f32 = 3.0;
 const FROZEN: f32 = 5.0;
+/// Longer than almost any shot in which nothing moves.
+const RESTS: f32 = 1.5;
 const PHOTO: f32 = 8.0;
 
 // These are steps of brightness, out of 255.
@@ -152,6 +154,12 @@ impl Clip {
         self.others.push(differs);
         let is_opening = differs <= NOISE.max(OF_STEP * step) && differs <= OF_USUAL * usual;
         is_opening.then_some(End::Restarted)
+    }
+
+    /// Returns whether nothing has moved for a moment. Somebody has paused it then, most likely.
+    #[must_use]
+    pub fn rests(&self, at: f32) -> bool {
+        self.resting.as_ref().is_some_and(|(since, _)| at - since > RESTS)
     }
 
     /// Remembers the opening, until there is enough of it to recognise it.

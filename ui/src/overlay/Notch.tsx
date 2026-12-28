@@ -183,11 +183,15 @@ export function Ears({ size, background }: { size: number; background: string })
   ));
 }
 
-/** Nothing is going on and nothing is left to read. */
-export function isQuiet(overlay: Overlay): boolean {
-  const { state, asking, problem, lines, highlights, followUp, hears, motion } = overlay;
+/** Nobody waits for Dex, and nothing is left to read. Something may still go on beside that. */
+export function isFree({ state, asking, problem, lines, highlights, followUp }: Overlay): boolean {
   const isIdle = state === "idle" && !asking && !problem && !followUp;
-  return isIdle && !hears && !motion && lines.length + highlights.length === 0;
+  return isIdle && lines.length + highlights.length === 0;
+}
+
+/** The same, and nothing goes on at all. */
+export function isQuiet(overlay: Overlay): boolean {
+  return isFree(overlay) && !overlay.hears && !overlay.motion;
 }
 
 /** What Dex is doing if that is worth some light. At rest there is none, and nothing that moves. */

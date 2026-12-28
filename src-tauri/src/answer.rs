@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use dex_core::action::ActionId;
+use dex_core::action::{Action, ActionId};
+use dex_core::event::ActionStatus;
 use dex_core::reading::Sheet;
 use serde::Deserialize;
 use tauri::async_runtime::spawn;
@@ -70,7 +71,30 @@ pub(crate) fn read_out(app: &AppHandle, part: &Sheet) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
     let detail = serde_json::json!(part);
     window.eval(format!("dispatchEvent(new CustomEvent('sheet', {{ detail: {detail} }}))"))?;
-    if matches!(part, Sheet::Begins { .. }) { show(app) } else { Ok(()) }
+    if !matches!(part, Sheet::Begins { .. }) {
+        return Ok(());
+    }
+    // Only that thread knows the displays, and so where the box goes.
+    let handle = app.clone();
+    app.run_on_main_thread(move || crate::log(show(&handle)))
+}
+
+/// Returns whether an action needs the place where an answer shows. The question about one shows
+/// there, and Dex must not click on its own box.
+pub(crate) const fn is_in_the_way(action: &Action, status: &ActionStatus) -> bool {
+    match status {
+        ActionStatus::AwaitingApproval { .. } => true,
+        ActionStatus::Running => matches!(
+            action,
+            Action::Annotate { .. }
+                | Action::Click { .. }
+                | Action::Type { .. }
+                | Action::Hotkey { .. }
+                | Action::Scroll { .. }
+                | Action::AutoScroll { .. }
+        ),
+        _ => false,
+    }
 }
 
 /// Tells the page of the box what somebody is saying to Dex while it shows an answer, or that they
@@ -84,7 +108,8 @@ pub(crate) fn hear(app: &AppHandle, text: Option<&str>) -> tauri::Result<()> {
     window.eval(format!("dispatchEvent(new CustomEvent('hearing', {{ detail: {detail} }}))"))
 }
 
-/// Brings the box to the front with an answer in it. Does nothing if the user is typing there.
+/// Brings the box to the front with an answer in it. Does nothing if the user is typing there. Only
+/// for the main thread.
 pub(crate) fn show(app: &AppHandle) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
     let answer = &app.state::<Dex>().answer;
@@ -95,6 +120,7 @@ pub(crate) fn show(app: &AppHandle) -> tauri::Result<()> {
     if let Some(place) = windows::composer_place(app) {
         window.set_position(place)?;
     }
+    app.state::<Dex>().engine.set_card(true);
     let before = answer.set(Some(Area::default()));
     answer.catches.store(false, Ordering::Relaxed);
     window.set_ignore_cursor_events(true)?;
@@ -120,6 +146,9 @@ pub(crate) fn dismiss(app: &AppHandle) -> tauri::Result<bool> {
     }
     if let Some(window) = app.get_webview_window(COMPOSER) {
         window.hide()?;
+        windows::uncover(app);
+        // Whoever opens it with a key wants to click in it.
+        window.set_ignore_cursor_events(false)?;
         // Next time it folds out of the notch again.
         window.eval("dispatchEvent(new Event('blur'))")?;
     }
@@ -197,6 +226,8 @@ fn order_front(window: &WebviewWindow) -> tauri::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use dex_core::safety::Reason;
+
     use super::*;
 
     #[test]
@@ -213,6 +244,16 @@ mod tests {
             assert_eq!(contains(area, point), is_above, "{point:?}");
         }
         assert!(!contains(Area::default(), (0.0, 0.0)), "until the page says where it is");
+    }
+
+    #[test]
+    fn a_question_and_whatever_happens_on_the_screen_need_the_place() {
+        let asks = ActionStatus::AwaitingApproval { reason: Reason::RiskyTarget };
+        let open = Action::OpenApp { name: "Notes".into() };
+        let typing = Action::Type { text: "a".into() };
+        assert!(is_in_the_way(&open, &asks) && is_in_the_way(&typing, &ActionStatus::Running));
+        assert!(!is_in_the_way(&open, &ActionStatus::Running), "nothing is clicked for that");
+        assert!(!is_in_the_way(&typing, &ActionStatus::Done));
     }
 
     #[test]

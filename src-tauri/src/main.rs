@@ -300,6 +300,11 @@ async fn forward_events(app: AppHandle) {
             Event::Killed
             | Event::Caption(Caption { speaker: Speaker::User, .. })
             | Event::Session { .. } => log(answer::dismiss(&app).map(drop)),
+            Event::Action(ActionRecord { action, status, .. })
+                if answer::is_in_the_way(action, status) =>
+            {
+                log(answer::dismiss(&app).map(drop));
+            }
             _ => {}
         }
         // Before the window hears of it, and before anything is drawn there.

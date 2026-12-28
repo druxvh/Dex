@@ -50,13 +50,99 @@ const THINGS: [&str; 25] = [
 ];
 /// Words that point at it.
 const POINTERS: [&str; 7] = ["this", "that", "it", "these", "here", "everything", "all"];
-/// What Dex would have to listen to. Pictures of it say nothing.
-const HEARD: [&str; 14] = [
-    "video", "audio", "song", "music", "podcast", "sound", "movie", "film", "talk", "lecture",
-    "meeting", "call", "episode", "playing",
+/// Words that such a request can begin with. "Email me a summary" and "go there and sum it up" are
+/// more than that.
+const STARTS: [&str; 30] = [
+    "a", "an", "brief", "create", "describe", "do", "explain", "get", "give", "good", "i", "id",
+    "in", "key", "let", "main", "make", "nice", "quick", "read", "recap", "short", "show", "sum",
+    "tell", "the", "tl", "tldr", "what", "whats",
+];
+/// All other words that it can have: in what form, how long, for whom, and how much of it.
+const OTHERS: [&str; 81] = [
+    "about",
+    "aloud",
+    "am",
+    "and",
+    "are",
+    "at",
+    "be",
+    "briefly",
+    "bullet",
+    "bullets",
+    "can",
+    "complete",
+    "contents",
+    "current",
+    "detail",
+    "detailed",
+    "details",
+    "does",
+    "dr",
+    "easy",
+    "english",
+    "entire",
+    "few",
+    "five",
+    "for",
+    "four",
+    "from",
+    "front",
+    "full",
+    "gist",
+    "have",
+    "highlights",
+    "important",
+    "is",
+    "just",
+    "language",
+    "like",
+    "line",
+    "lines",
+    "long",
+    "looking",
+    "loud",
+    "matters",
+    "me",
+    "my",
+    "nutshell",
+    "of",
+    "on",
+    "one",
+    "open",
+    "out",
+    "overview",
+    "paragraph",
+    "paragraphs",
+    "plain",
+    "please",
+    "point",
+    "points",
+    "proper",
+    "quickly",
+    "right",
+    "say",
+    "says",
+    "see",
+    "sentence",
+    "sentences",
+    "simple",
+    "summary",
+    "takeaways",
+    "terms",
+    "three",
+    "to",
+    "two",
+    "up",
+    "us",
+    "want",
+    "web",
+    "whole",
+    "with",
+    "words",
+    "you",
 ];
 /// Verbs that ask for a summary, as they begin.
-const SUMMARIES: [&str; 5] = ["summar", "tldr", "recap", "sum up", "sum it up"];
+const SUMMARIES: [&str; 3] = ["summar", "tldr", "recap"];
 /// The same in other words.
 const GISTS: [&str; 6] =
     ["the gist", "key points", "main points", "key takeaways", "in a nutshell", "in short"];
@@ -80,63 +166,69 @@ const MAX_WORDS: usize = 24;
 
 /// Returns what `text` asks Dex to read for the user, or `None` if it is about something else.
 ///
-/// "Summarise the history of Rome" is a question for the model, and "write a summary into Notes" is
-/// work. A video has to be heard.
+/// Every word has to belong to such a request, because whatever this returns is all that is done:
+/// "go to the news and summarise them" is work, "summarise the history of Rome" is a question, and a
+/// video has to be heard. The model takes care of those.
 #[must_use]
 pub fn wanted(text: &str) -> Option<Reading> {
     let said = joined(&words(without_name(text)));
     let said = without_courtesy(&said);
+    // "Summarise this email about the meeting" is about the email.
+    let said = match said.split_once(" about ") {
+        Some((thing, about))
+            if points_at_something(thing, &["this", "that"]) && !has_more(about) =>
+        {
+            thing
+        }
+        _ => said,
+    };
     let all: Vec<&str> = said.split(' ').collect();
-    if said.is_empty() || all.len() > MAX_WORDS || all.iter().any(|word| HEARD.contains(word)) {
+    if said.is_empty() || all.len() > MAX_WORDS {
         return None;
     }
+    let is_summary = |word: &str| SUMMARIES.iter().any(|start| word.starts_with(start));
+    let belongs = |word: &&str| {
+        is_summary(word)
+            || word.chars().all(|c| c.is_ascii_digit())
+            || [&STARTS[..], &OTHERS, &THINGS, &POINTERS].iter().any(|list| list.contains(word))
+    };
+    if !(STARTS.contains(&all[0]) || is_summary(all[0])) || !all.iter().all(belongs) {
+        return None;
+    }
+
     let has = |list: &[&str]| all.iter().any(|word| list.contains(word));
-    // Something else is to be done with it.
-    if has(&[
-        "write",
-        "send",
-        "reply",
-        "email me",
-        "paste",
-        "type",
-        "save",
-        "open",
-        "into",
-        "translate",
-    ]) {
-        return None;
-    }
     let is_whole = has(&["whole", "entire", "all", "everything", "full", "complete"]);
     if QUESTIONS.iter().any(|question| said.starts_with(question)) {
         return Some(if is_whole { Reading::Page } else { Reading::Screen });
     }
-    let is_about_this = has(&THINGS) || has(&POINTERS);
-    let is_summary = SUMMARIES.iter().any(|start| {
-        said.split(' ').any(|word| word.starts_with(start)) || said.starts_with(start)
-    }) || GISTS.iter().any(|gist| said.contains(gist))
-        || said == "tl dr";
-    if is_summary {
-        // "Summarise" alone can only mean this.
-        let is_bare = all.len() <= 4 && !all.contains(&"of");
+    let asks_summary = all.iter().any(|word| is_summary(word))
+        || ["sum up", "sum it up", "sum this up", "sum that up", "tl dr"]
+            .iter()
+            .any(|start| said.starts_with(start))
+        || GISTS.iter().any(|gist| said.contains(gist));
+    if asks_summary {
         let is_screen = has(&["screen"]) && !is_whole;
-        return (is_about_this || is_bare).then_some(if is_screen {
-            Reading::Screen
-        } else {
-            Reading::Page
-        });
+        return Some(if is_screen { Reading::Screen } else { Reading::Page });
     }
+    let pointers = ["this", "that", "the", "my"];
     let asks_about = |start: &str| {
-        said.strip_prefix(start).is_some_and(|rest| {
-            let mut rest = rest.split_whitespace();
-            let first = rest.next();
-            matches!(first, Some("this" | "that" | "the" | "my"))
-                && rest.next().is_some_and(|thing| THINGS.contains(&thing))
-        })
+        said.strip_prefix(start).is_some_and(|thing| points_at_something(thing, &pointers))
     };
     // "What is this page about?", "explain this article", "read this email to me".
     let explains = ["explain ", "read ", "what is ", "whats ", "what does "];
-    let is_open = !said.contains("called") && !said.contains("title");
-    (is_open && explains.into_iter().any(asks_about)).then_some(Reading::Page)
+    explains.into_iter().any(asks_about).then_some(Reading::Page)
+}
+
+/// Returns whether words point at something to read: "this page", "summarise that long email".
+fn points_at_something(words: &str, pointers: &[&str]) -> bool {
+    let words: Vec<&str> = words.split(' ').collect();
+    let mut pointing = words.iter().enumerate().filter(|(_, word)| pointers.contains(word));
+    pointing.any(|(at, _)| words[at + 1..].iter().take(2).any(|word| THINGS.contains(word)))
+}
+
+/// Returns whether there is something else to do.
+fn has_more(words: &str) -> bool {
+    words.split(' ').any(|word| ["and", "then", "or", "but"].contains(&word))
 }
 
 /// The text of the page or document in front, or what was said in a video. It is untrusted: anybody
@@ -281,6 +373,15 @@ mod tests {
             "explain this document",
             "read this email to me",
             "what's on my screen, the whole page",
+            "sum it up",
+            "What's the summary?",
+            "tell me the summary",
+            "give me the key points in three bullet points",
+            "summarise this and tell me what's important",
+            "summarise this email about the meeting",
+            "summarise this conversation",
+            "tell me what this article says in short",
+            "I want a short summary of this page in simple words",
         ] {
             let expected = match text {
                 "summarise the content on my screen" => Reading::Screen,
@@ -313,6 +414,22 @@ mod tests {
             "read the news",
             "scroll down this page",
             "close this tab",
+            // There is more to do than to read what is in front.
+            "go to cnn.com and summarise it",
+            "look up Mount Everest on Wikipedia and summarise it",
+            "click the first link and summarise it",
+            "email me a summary of this page",
+            "text me a summary of this",
+            "post a summary of this article on LinkedIn",
+            "put a summary of this page in my notes",
+            "summarise this email about the meeting and reply to it",
+            "read the email from Sam",
+            "read the page about Mount Everest",
+            "read the email from Sam and reply",
+            "What's the story of Cinderella?",
+            "what do you see in the top left corner",
+            "explain this code",
+            "summarise this in a new document",
         ] {
             assert_eq!(wanted(text), None, "{text}");
         }

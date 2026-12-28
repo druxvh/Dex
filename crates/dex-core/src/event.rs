@@ -301,7 +301,11 @@ pub enum Query {
     Page,
     /// Whether the agent can hear what the Mac plays. If it can, that begins right away and goes on
     /// until [`AgentMessage::HeardEnough`]. Only for a user who has asked for it.
-    Sound,
+    Sound {
+        /// The stamp of the request. If it is stale by the time the user has allowed it, nobody
+        /// wants it any more.
+        generation: Generation,
+    },
 }
 
 /// What the desktop has found out about a [`Query`].
@@ -354,8 +358,11 @@ pub enum Attention {
     /// All of them.
     #[default]
     Everything,
-    /// Those that follow its name. Until it falls, nothing stops and nothing shows.
+    /// Those that follow its name. Until it falls, nothing stops and nothing shows. A few need no
+    /// name, if they can only be about what Dex does meanwhile.
     Name,
+    /// The same, but without exceptions: something else plays that can say those words as well.
+    OnlyName,
     /// All of them, because Dex just did something and the user may have more to say. Falls back
     /// to [`Self::Name`] while others are talking as well.
     FollowUp,

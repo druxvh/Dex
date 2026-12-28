@@ -161,6 +161,14 @@ impl Desktop {
         Ok(Self { jobs, kill, scroller: Arc::new(scroll::Scroller::new(lookout)) })
     }
 
+    /// Returns one whose worker is gone, for tests without a permission.
+    #[cfg(test)]
+    fn without_hands(lookout: Lookout) -> Self {
+        let (jobs, _) = channel();
+        let scroller = Arc::new(scroll::Scroller::new(lookout));
+        Self { jobs, kill: KillSwitch::default(), scroller }
+    }
+
     /// Turns to a display: the positions of what comes next are on that one. `None` stands for the
     /// one with the focused window. Returns which one it is.
     ///

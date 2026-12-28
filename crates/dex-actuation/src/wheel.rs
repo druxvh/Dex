@@ -4,12 +4,12 @@
 //! user does something in another window.
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) use fallback::Wheel;
+pub(crate) use fallback::{Wheel, pointer};
 #[cfg(target_os = "macos")]
-pub(crate) use macos::Wheel;
+pub(crate) use macos::{Wheel, pointer};
 
-use std::sync::atomic::{AtomicBool, AtomicI32};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use dex_core::kill::{Generation, KillSwitch};
 
@@ -40,6 +40,17 @@ pub(crate) struct Controls {
     pub(crate) generation: Arc<Mutex<Generation>>,
 }
 
+impl Controls {
+    /// Returns the points to turn by now, if any. This is asked right before each of them, so nothing
+    /// turns any more once Dex was stopped.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "nothing turns there"))]
+    fn step(&self, carry: &mut i32) -> Option<i32> {
+        let step = due(carry, self.speed.load(Ordering::Relaxed));
+        let generation = *self.generation.lock().unwrap_or_else(PoisonError::into_inner);
+        (step != 0 && !self.kill.is_stale(generation)).then_some(step)
+    }
+}
+
 /// How often the user has touched the mouse and the keyboard, as far as the system has counted.
 /// What Dex does itself is not part of it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -67,7 +78,6 @@ mod macos {
     use std::cell::Cell;
     use std::ffi::c_void;
     use std::ptr;
-    use std::sync::PoisonError;
     use std::sync::atomic::Ordering;
 
     use block2::RcBlock;
@@ -85,7 +95,7 @@ mod macos {
     };
     use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
 
-    use super::{Aim, Controls, TICKS, Touches, due};
+    use super::{Aim, Controls, TICKS, Touches};
 
     /// The fields that say which window an event is for. Only the last two have a name.
     const WINDOW_FIELDS: [u32; 3] = [51, 91, 92];
@@ -102,6 +112,13 @@ mod macos {
                 keys: count(CGEventType::KeyDown),
             }
         }
+    }
+
+    /// Returns where the pointer is on the desktop.
+    pub(crate) fn pointer() -> Option<(f64, f64)> {
+        let event = CGEvent::new(None)?;
+        let at = CGEvent::location(Some(&event));
+        Some((at.x, at.y))
     }
 
     /// Tells an event where in its window it is.
@@ -140,13 +157,9 @@ mod macos {
             let (locate, carry) = (set_window_location(), Cell::new(0));
             let tick = RcBlock::new(move || {
                 let mut left = carry.get();
-                let step = due(&mut left, controls.speed.load(Ordering::Relaxed));
+                let step = controls.step(&mut left);
                 carry.set(left);
-                let generation =
-                    *controls.generation.lock().unwrap_or_else(PoisonError::into_inner);
-                if step == 0 || controls.kill.is_stale(generation) {
-                    return;
-                }
+                let Some(step) = step else { return };
                 let locate = locate.filter(|_| !controls.at_pointer.load(Ordering::Relaxed));
                 turn(&source, step, controls.aim, locate);
             });
@@ -242,6 +255,10 @@ mod fallback {
         }
     }
 
+    pub(crate) const fn pointer() -> Option<(f64, f64)> {
+        None
+    }
+
     #[derive(Debug)]
     pub(crate) struct Wheel;
 
@@ -271,6 +288,27 @@ mod tests {
             let gaps: Vec<usize> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
             assert!(gaps.windows(2).all(|pair| pair[0] == pair[1]), "{speed}: {gaps:?}");
         }
+    }
+
+    #[test]
+    fn nothing_turns_after_the_kill_switch() {
+        let kill = KillSwitch::default();
+        let controls = Controls {
+            aim: Aim::default(),
+            speed: Arc::new(AtomicI32::new(TICKS)),
+            at_pointer: Arc::default(),
+            generation: Arc::new(Mutex::new(kill.generation())),
+            kill: kill.clone(),
+        };
+        let mut carry = 0;
+        assert_eq!(controls.step(&mut carry), Some(1));
+        kill.trigger();
+        assert_eq!(controls.step(&mut carry), None);
+        // Whoever wants it again has a new stamp.
+        *controls.generation.lock().unwrap() = kill.generation();
+        assert_eq!(controls.step(&mut carry), Some(1));
+        controls.speed.store(0, Ordering::Relaxed);
+        assert_eq!(controls.step(&mut carry), None);
     }
 
     #[test]

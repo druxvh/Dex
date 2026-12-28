@@ -3,7 +3,7 @@ import type { Sheet } from "../bindings/Sheet";
 /** What Dex has read for the user, as far as it has come. */
 export type Page = {
   request: string;
-  /** The website or the document, once that is known. */
+  /** The website or the document, once that is known. Empty if it is about neither. */
   source: string | null;
   /** Dex has all of the text, and not only what can be seen. */
   isWhole: boolean;
@@ -25,7 +25,7 @@ export function grow(page: Page | null, part: Sheet): Page | null {
   if (!page) return null;
   switch (part.type) {
     case "reads":
-      return { ...page, source: part.source || null, isWhole: part.is_whole };
+      return { ...page, source: part.source, isWhole: part.is_whole };
     case "adds":
       return added(page, part.line);
     case "ends":

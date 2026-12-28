@@ -34,6 +34,8 @@ pub enum Scrolling {
     Forward,
     /// The next video of a feed, now.
     Next,
+    /// The one before it. Means nothing for a page.
+    Previous,
     /// Stay here.
     Stop,
 }
@@ -48,6 +50,7 @@ impl fmt::Display for Scrolling {
             Self::Slower => "Scroll slower",
             Self::Back => "Scroll back",
             Self::Next => "Go to the next video",
+            Self::Previous => "Go to the previous video",
             Self::Stop => "Stop scrolling",
         })
     }
@@ -103,12 +106,17 @@ impl Glide {
             Scrolling::Back => self.is_back = true,
             Scrolling::Forward => self.is_back = false,
             Scrolling::Stop => self.is_on = false,
-            Scrolling::Next => {
+            Scrolling::Next | Scrolling::Previous => {
                 self.is_on = was_on;
                 return false;
             }
         }
         true
+    }
+
+    /// Goes on in the direction of a speed that it had a moment ago.
+    pub const fn resume(&mut self, speed: i16) {
+        (self.is_on, self.is_back) = (true, speed < 0);
     }
 
     /// Returns the points per second. Less than 0 goes back, and 0 stands still.
@@ -352,6 +360,24 @@ pub fn read(text: &str, meanwhile: Option<Motion>) -> Option<Scrolling> {
     })
 }
 
+/// The same a moment after it was over. A word is still enough for more of it: "go on", "faster".
+/// "Go back" is about the page again.
+#[must_use]
+pub fn read_again(text: &str, last: Motion) -> Option<Scrolling> {
+    let asks_for_more = |to: &Scrolling| {
+        matches!(
+            to,
+            Scrolling::Go
+                | Scrolling::Keep
+                | Scrolling::Slow
+                | Scrolling::Fast
+                | Scrolling::Faster
+                | Scrolling::Slower
+        )
+    };
+    read(text, None).or_else(|| read(text, Some(last)).filter(asks_for_more))
+}
+
 /// Reads what is only about videos that follow each other: "next reel", "skip this one".
 fn in_a_feed(said: &[&str], meanwhile: Option<Motion>) -> Option<Scrolling> {
     let is_feed = meanwhile == Some(Motion::Feed);
@@ -372,7 +398,7 @@ fn in_a_feed(said: &[&str], meanwhile: Option<Motion>) -> Option<Scrolling> {
     };
     let to = match *which {
         "next" => Scrolling::Next,
-        "previous" | "last" => Scrolling::Back,
+        "previous" | "last" => Scrolling::Previous,
         _ => return None,
     };
     let is_clear = match rest {
@@ -450,8 +476,8 @@ mod tests {
             ("Scroll a bit faster", Scrolling::Faster),
             ("scroll slower please", Scrolling::Slower),
             ("scroll back", Scrolling::Back),
-            ("previous reel", Scrolling::Back),
-            ("Go back to the previous video", Scrolling::Back),
+            ("previous reel", Scrolling::Previous),
+            ("Go back to the previous video", Scrolling::Previous),
             ("next reel", Scrolling::Next),
             ("scroll to the next one", Scrolling::Next),
             ("Skip this reel", Scrolling::Next),
@@ -460,6 +486,34 @@ mod tests {
             assert_eq!(read(text, None), Some(to), "{text}");
             assert_eq!(read(text, PAGE), Some(to), "{text}");
         }
+    }
+
+    #[test]
+    fn a_moment_later_only_more_of_it_needs_nothing_else() {
+        for last in [Motion::Page { speed: 30 }, Motion::Feed] {
+            for (text, to) in [
+                ("go on", Some(Scrolling::Keep)),
+                ("faster", Some(Scrolling::Faster)),
+                ("scroll back", Some(Scrolling::Back)),
+                ("go back", None),
+                ("up", None),
+                ("next", None),
+                ("stop", None),
+            ] {
+                assert_eq!(read_again(text, last), to, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_video_means_nothing_for_a_page() {
+        let mut glide = Glide::default();
+        for to in [Scrolling::Next, Scrolling::Previous] {
+            assert!(!glide.change(to) && glide.speed() == 0, "{to}");
+        }
+        glide.resume(-60);
+        assert!(glide.change(Scrolling::Slower));
+        assert!(glide.speed() < 0, "it still goes back");
     }
 
     #[test]
@@ -484,7 +538,7 @@ mod tests {
             ("next", Scrolling::Next),
             ("Next one, please", Scrolling::Next),
             ("skip", Scrolling::Next),
-            ("previous", Scrolling::Back),
+            ("previous", Scrolling::Previous),
             ("back", Scrolling::Back),
         ] {
             assert_eq!(read(text, FEED), Some(to), "{text}");
