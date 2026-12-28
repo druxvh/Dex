@@ -357,6 +357,10 @@ on in **Settings → General**; until then the model does not know of it, and th
   write what starts by itself or what others run, talk to anything else on this computer, or get at the
   screen, the mouse, the clipboard and the microphone. These are lists of what is allowed, so what nobody
   thought of is refused. What the user has approved in another mode runs without any of this.
+- **A project is one of the user's files**, with its scripts, its tests and the hooks that are part of it. A
+  command can change those, and the next `npm test` runs them. `git` shows what has changed. Three things
+  are closed because nobody would notice: the hooks and settings in `.git`, and the folders of agents, such
+  as `.claude`, whose hooks start without a question. Only `git` itself brings those back.
 - **Keys are for `git` and `gh`**, and only with words that Dex knows (`leash.rs`). Each option has to be
   on a list, and hooks and helpers of the repository are off meanwhile. Otherwise a repository could
   name a program that runs next to the keys.

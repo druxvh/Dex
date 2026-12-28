@@ -48,7 +48,9 @@ pub(crate) enum Leash {
 pub(crate) enum May {
     /// Nothing more than all others.
     Nothing,
-    /// Change the settings of a repository, for `git`.
+    /// Bring back files of a repository, for `git`.
+    Files,
+    /// Change its settings.
     Settings,
     /// Use the keys that `git` needs for a server.
     Server,
@@ -87,7 +89,7 @@ const ONLY_GIT_SETTINGS: [(&str, &str); 9] = [
 
 /// What a `git` may do, and with which options. Others can make it start a program, or read
 /// settings from somewhere else.
-const GIT: [(&str, May, &str); 12] = [
+const GIT: [(&str, May, &str); 19] = [
     (
         "clone",
         May::ServerAndSettings,
@@ -124,6 +126,17 @@ const GIT: [(&str, May, &str); 12] = [
     ("checkout", May::Settings, "- -- -B -b -f -t --force --track"),
     ("switch", May::Settings, "- -C -c -d -f -t --create --detach --force --track"),
     ("worktree", May::Settings, "-B -b -d -f --detach --force"),
+    ("cherry-pick", May::Files, "-n -x --abort --continue --no-commit --skip"),
+    (
+        "merge",
+        May::Files,
+        "-m --abort --continue --ff --ff-only --no-commit --no-edit --no-ff --squash",
+    ),
+    ("rebase", May::Files, "--abort --autostash --continue --onto --skip"),
+    ("reset", May::Files, "-- --hard --keep --merge --mixed --soft"),
+    ("restore", May::Files, "-- -S -W --source --staged --worktree"),
+    ("revert", May::Files, "-n --abort --continue --no-commit --no-edit --skip"),
+    ("stash", May::Files, "-- -m -u --include-untracked --index --keep-index --message --staged"),
 ];
 /// The same for every one of them.
 const GIT_ALWAYS: &str = "-q -v --no-progress --progress --quiet --verbose";
@@ -517,6 +530,7 @@ pub(crate) fn start(
     for (name, is_given) in [
         // `gh` can be what has the key to GitHub.
         ("GITHUB", has_keys || may == May::GitHub),
+        ("CHECKOUT", !matches!(may, May::Nothing | May::Signals)),
         ("REPOSITORY", matches!(may, May::Settings | May::ServerAndSettings | May::GitHub)),
         ("SIGNALS", may == May::Signals),
     ] {

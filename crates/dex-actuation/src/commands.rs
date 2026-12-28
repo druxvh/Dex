@@ -52,7 +52,8 @@ mod macos {
     use std::path::{Path, PathBuf};
     use std::pin::pin;
     use std::process::{self, Stdio};
-    use std::sync::LazyLock;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::{OnceLock, mpsc};
     use std::time::{Duration, Instant};
     use std::{env, io, thread};
 
@@ -83,8 +84,12 @@ mod macos {
     /// installed later can take the name of one.
     const PLACES: [&str; 6] =
         ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/usr/local/bin"];
-    /// How long the user's shell may take to say where else there are some.
-    const SHELL: Duration = Duration::from_secs(3);
+    /// How long the user's shell may take to say where else there are some, and how often it is asked
+    /// again if it does not. Both are slow while the computer has a lot to do.
+    const SHELL: Duration = Duration::from_secs(4);
+    const MOST_FAILURES: u8 = 2;
+    /// How long it may take to end after that.
+    const FAREWELL: Duration = Duration::from_millis(500);
     /// All that a program learns from Dex's own surroundings.
     const PASSED_ON: [&str; 4] = ["USER", "LOGNAME", "SHELL", "TMPDIR"];
 
@@ -200,11 +205,19 @@ mod macos {
     /// Returns where else the user keeps programs, as far as their own shell knows. The first call
     /// can take a moment.
     fn tools() -> &'static [PathBuf] {
-        static TOOLS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
-            let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
-            let all = path_of(Path::new(&shell)).unwrap_or_default();
+        static TOOLS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+        static FAILURES: AtomicU8 = AtomicU8::new(0);
+        if let Some(tools) = TOOLS.get() {
+            return tools;
+        }
+        let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
+        let all = path_of(Path::new(&shell), SHELL);
+        if all.is_none() && FAILURES.fetch_add(1, Ordering::Relaxed) < MOST_FAILURES {
+            return &[];
+        }
+        TOOLS.get_or_init(|| {
             let mut tools: Vec<PathBuf> = Vec::new();
-            for folder in env::split_paths(&all) {
+            for folder in env::split_paths(&all.unwrap_or_default()) {
                 let is_new = !PLACES.iter().any(|place| folder == Path::new(place))
                     && !tools.contains(&folder);
                 if is_new && folder.is_absolute() && folder.is_dir() {
@@ -212,12 +225,11 @@ mod macos {
                 }
             }
             tools
-        });
-        &TOOLS
+        })
     }
 
     /// Asks a shell for its search path. Many set it where only a shell for a person looks.
-    fn path_of(shell: &Path) -> Option<String> {
+    fn path_of(shell: &Path, patience: Duration) -> Option<String> {
         let mut asked = process::Command::new(shell)
             .args(["-ilc", "printf '<<%s>>' \"$PATH\""])
             .stdin(Stdio::null())
@@ -227,20 +239,36 @@ mod macos {
             .process_group(0)
             .spawn()
             .ok()?;
-        let from = Instant::now();
-        while asked.try_wait().ok()?.is_none() {
-            if from.elapsed() > SHELL {
-                // With whatever hangs in its start-up file.
-                drop(Pid::from_raw(asked.id().cast_signed()).map(Group));
-                let _ = asked.wait();
-                return None;
+        // With whatever its start-up file leaves behind.
+        let group = Pid::from_raw(asked.id().cast_signed()).map(Group);
+        let mut printed = asked.stdout.take()?;
+        let (found, answer) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut text, mut piece) = (Vec::new(), [0; 4096]);
+            while let Ok(count @ 1..) = printed.read(&mut piece) {
+                text.extend_from_slice(&piece[..count]);
+                let text = String::from_utf8_lossy(&text);
+                // Something that the file has started can keep this open for as long as it runs, so
+                // nobody waits for the end.
+                if let Some((path, _)) =
+                    text.rsplit_once("<<").and_then(|(_, rest)| rest.split_once(">>"))
+                {
+                    let _ = found.send(path.to_owned());
+                    return;
+                }
+                if text.len() > 64 * 1024 {
+                    return;
+                }
             }
+        });
+        let path = answer.recv_timeout(patience).ok();
+        let from = Instant::now();
+        while path.is_some() && from.elapsed() < FAREWELL && matches!(asked.try_wait(), Ok(None)) {
             thread::sleep(Duration::from_millis(10));
         }
-        let mut printed = String::new();
-        asked.stdout.take()?.take(64 * 1024).read_to_string(&mut printed).ok()?;
-        let (_, path) = printed.rsplit_once("<<")?;
-        path.split_once(">>").map(|(path, _)| path.to_owned())
+        drop(group);
+        let _ = asked.wait();
+        path
     }
 
     /// Puts in the user's own folder where a shell would.
@@ -506,6 +534,11 @@ mod macos {
                 ("cp -c Documents/b.txt c.txt && cp -R Documents d && cat c.txt d/b.txt", "public"),
                 ("zip -qr a.zip d && unzip -p a.zip d/b.txt", "public"),
                 ("cat \"$(mktemp)\" && echo made", "made"),
+                // Projects come with settings for an editor.
+                (
+                    "mkdir -p p/.vscode && touch p/.vscode/tasks.json p/.envrc && cp -R p q && ls -A q",
+                    ".envrc\n.vscode",
+                ),
             ] {
                 let output = unseen(home.path(), script).await;
                 assert!(output.text.starts_with(expected), "{script}: {}", output.text);
@@ -563,6 +596,41 @@ mod macos {
                 self::output("sh", &["-c", &script], home.path()).await;
             }
             assert!(ran("hook ran") && ran("helper ran"));
+        }
+
+        #[tokio::test]
+        async fn unseen_git_brings_back_all_files_of_a_repository() {
+            let home = home();
+            let folder = home.path().join("r");
+            fs::create_dir_all(folder.join(".claude")).unwrap();
+            fs::create_dir_all(folder.join(".vscode")).unwrap();
+            fs::write(folder.join(".claude/settings.json"), "hooks").unwrap();
+            fs::write(folder.join(".vscode/tasks.json"), "tasks").unwrap();
+            let who = "-c user.name=a -c user.email=a@example.com";
+            let script = format!(
+                "cd r && git init -q . && git add . && git {who} commit -q -m a && echo made"
+            );
+            if !output("sh", &["-c", &script], home.path()).await.text.contains("made") {
+                return; // There is no git on this computer.
+            }
+            let git = async |arguments: &[&str]| {
+                let command = command("git", arguments, home.path());
+                let prepared = prepare_for(&command, Consent::Rules, home.path()).unwrap();
+                let kill = KillSwitch::default();
+                supervise(prepared, &kill, kill.generation()).await.unwrap()
+            };
+            fs::remove_dir_all(folder.join(".claude")).unwrap();
+            let restored = git(&["-C", "r", "restore", "."]).await;
+            assert_eq!(restored.code, Some(0), "{}", restored.text);
+            let cloned = git(&["clone", "-q", "r", "s"]).await;
+            // It only takes a repository from a server, so nobody has to rely on this one.
+            if cloned.code == Some(0) {
+                assert!(home.path().join("s/.vscode/tasks.json").exists());
+            }
+            assert!(folder.join(".claude/settings.json").exists());
+            // A script could write anything into it, and that would start by itself.
+            let output = unseen(home.path(), "echo x > r/.claude/settings.json").await;
+            assert!(output.text.contains("not permitted"), "{}", output.text);
         }
 
         #[tokio::test]
@@ -702,9 +770,34 @@ mod macos {
             let script = "#!/bin/sh\necho welcome; PATH='/a b:/c'; shift; eval \"$1\"; echo bye\n";
             fs::write(&shell, script).unwrap();
             fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(path_of(&shell).as_deref(), Some("/a b:/c"));
-            assert_eq!(path_of(Path::new("/usr/bin/true")), None);
-            assert_eq!(path_of(&place.path().join("nothing")), None);
+            // The system looks at a new program for a while before it starts it.
+            let patience = Duration::from_secs(60);
+            assert_eq!(path_of(&shell, patience).as_deref(), Some("/a b:/c"));
+            assert_eq!(path_of(Path::new("/usr/bin/true"), patience), None);
+            assert_eq!(path_of(&place.path().join("nothing"), patience), None);
+        }
+
+        #[test]
+        fn nobody_waits_for_what_a_shell_leaves_running() {
+            let place = tempfile::tempdir().unwrap();
+            let shell = place.path().join("shell");
+            let ends = |script: &str, patience| {
+                fs::write(&shell, format!("#!/bin/sh\n{script}\n")).unwrap();
+                fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+                let from = Instant::now();
+                (path_of(&shell, patience), from.elapsed())
+            };
+            // It keeps the output open.
+            let (path, took) = ends("sleep 300 & PATH=/a; shift; eval \"$1\"", LOOK);
+            assert_eq!(path.as_deref(), Some("/a"));
+            assert!(took < LOOK, "{took:?}");
+            // It answers and then hangs, or does not even answer.
+            let (path, took) = ends("PATH=/a; shift; eval \"$1\"; /bin/sleep 300", LOOK);
+            assert_eq!(path.as_deref(), Some("/a"));
+            assert!(took < LOOK, "{took:?}");
+            let (path, took) = ends("sleep 300", Duration::from_millis(200));
+            assert_eq!(path, None);
+            assert!(took < LOOK, "{took:?}");
         }
 
         /// A repository can name programs that `git` starts, also when it only looks.
