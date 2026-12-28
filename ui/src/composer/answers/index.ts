@@ -19,8 +19,10 @@ const QUESTION =
   /^(?:what(?:'|’)?s |what is |what are |how much is |how much are |how much does )/i;
 const AFTER = /(?: please| for me| right now|(?<! from) now)$/i;
 
-/** Two numbers that are written as one. */
-const NAMED = /^\d+[-/]\d+$/;
+/** Two numbers with a meaning of their own: a day, a shop, all the time. */
+const NAMED = /^(?:9[-/]11|7[-/]11|24\/7|50[-/]50|20\/20)$/;
+/** Nobody asks that about one of those. */
+const HOW_MUCH = /^how much /i;
 
 /** The most particular ones come first. Sums are the last, as almost anything can be one. */
 const READERS = [chance, code, colour, time, date, unit, money];
@@ -68,6 +70,6 @@ function work(text: string, moment: Moment): Answer | null {
     }
   }
   // "What is 9/11?" and "what's 24/7" are no sums. Whoever types nothing else wants one.
-  if (bare(said) !== said && NAMED.test(bare(said))) return null;
+  if (bare(said) !== said && NAMED.test(bare(said)) && !HOW_MUCH.test(said)) return null;
   return sum(bare(exact), moment) ?? sum(bare(said), moment);
 }

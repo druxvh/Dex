@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use dex_core::action::{Action, ActionId};
 use dex_core::event::ActionStatus;
+use dex_core::geometry::Rect;
 use dex_core::reading::Sheet;
 use serde::Deserialize;
 use tauri::async_runtime::spawn;
@@ -71,12 +72,29 @@ pub(crate) fn read_out(app: &AppHandle, part: &Sheet) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(COMPOSER) else { return Ok(()) };
     let detail = serde_json::json!(part);
     window.eval(format!("dispatchEvent(new CustomEvent('sheet', {{ detail: {detail} }}))"))?;
-    if !matches!(part, Sheet::Begins { .. }) {
-        return Ok(());
-    }
+    let &Sheet::Begins { goes_on, .. } = part else { return Ok(()) };
     // Only that thread knows the displays, and so where the box goes.
     let handle = app.clone();
-    app.run_on_main_thread(move || crate::log(show(&handle)))
+    app.run_on_main_thread(move || {
+        crate::log(show(&handle));
+        let dex = handle.state::<Dex>();
+        if goes_on && dex.answer.is_shown() {
+            // Dex still works on the request, and has to see what it does.
+            dex.engine.set_card(false);
+        }
+    })
+}
+
+/// Dex has nothing more to do. Whoever asks for something next means what is behind the answer.
+pub(crate) fn settle(app: &AppHandle) -> tauri::Result<()> {
+    let handle = app.clone();
+    // After the answer that has come just now.
+    app.run_on_main_thread(move || {
+        let dex = handle.state::<Dex>();
+        if dex.answer.is_shown() {
+            dex.engine.set_card(true);
+        }
+    })
 }
 
 /// Returns whether an action needs the place where an answer shows. The question about one shows
@@ -86,8 +104,7 @@ pub(crate) const fn is_in_the_way(action: &Action, status: &ActionStatus) -> boo
         ActionStatus::AwaitingApproval { .. } => true,
         ActionStatus::Running => matches!(
             action,
-            Action::Annotate { .. }
-                | Action::Click { .. }
+            Action::Click { .. }
                 | Action::Type { .. }
                 | Action::Hotkey { .. }
                 | Action::Scroll { .. }
@@ -95,6 +112,39 @@ pub(crate) const fn is_in_the_way(action: &Action, status: &ActionStatus) -> boo
         ),
         _ => false,
     }
+}
+
+/// Takes an answer away if it covers what Dex points at.
+pub(crate) fn make_room(app: &AppHandle, area: Rect) -> tauri::Result<()> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if card(&handle).is_some_and(|card| overlap(card, area)) {
+            crate::log(dismiss(&handle).map(drop));
+        }
+    })
+}
+
+/// Returns the edges of the box as fractions of its display, while it shows an answer: left, top,
+/// right and bottom. Only for the main thread.
+fn card(app: &AppHandle) -> Option<[f64; 4]> {
+    let Area { x, y, width, height } = app.state::<Dex>().answer.area()?;
+    let window = app.get_webview_window(COMPOSER)?;
+    let (display, corner) = (window.current_monitor().ok()??, window.outer_position().ok()?);
+    let scale = display.scale_factor();
+    let left = f64::from(corner.x - display.position().x) / scale + x;
+    let top = f64::from(corner.y - display.position().y) / scale + y;
+    let size = display.size().to_logical::<f64>(scale);
+    Some([
+        left / size.width,
+        top / size.height,
+        (left + width) / size.width,
+        (top + height) / size.height,
+    ])
+}
+
+fn overlap([left, top, right, bottom]: [f64; 4], area: Rect) -> bool {
+    let (x, y) = (area.x.get(), area.y.get());
+    x < right && x + area.width.get() > left && y < bottom && y + area.height.get() > top
 }
 
 /// Tells the page of the box what somebody is saying to Dex while it shows an answer, or that they
@@ -229,6 +279,7 @@ fn order_front(window: &WebviewWindow) -> tauri::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use dex_core::geometry::Point;
     use dex_core::safety::Reason;
 
     use super::*;
@@ -257,6 +308,23 @@ mod tests {
         assert!(is_in_the_way(&open, &asks) && is_in_the_way(&typing, &ActionStatus::Running));
         assert!(!is_in_the_way(&open, &ActionStatus::Running), "nothing is clicked for that");
         assert!(!is_in_the_way(&typing, &ActionStatus::Done));
+    }
+
+    #[test]
+    fn what_dex_points_at_can_be_next_to_the_box() {
+        // 640 points in the middle of the top of a display with 1440 by 900.
+        let card = [400.0 / 1440.0, 0.0, 1040.0 / 1440.0, 300.0 / 900.0];
+        for (corners, is_covered) in [
+            ([0.4, 0.05, 0.45, 0.1], true),
+            ([0.2, 0.2, 0.3, 0.5], true),
+            ([0.1, 0.05, 0.2, 0.1], false),
+            ([0.4, 0.4, 0.5, 0.5], false),
+        ] {
+            let [left, top, right, bottom] = corners;
+            let corner = |x, y| Point::new(x, y).unwrap();
+            let area = Rect::between(corner(left, top), corner(right, bottom));
+            assert_eq!(overlap(card, area), is_covered, "{corners:?}");
+        }
     }
 
     #[test]

@@ -178,6 +178,59 @@ it("leaves alone what somebody types while something to read arrives", async () 
   expect(field().value).toBe("and then");
 });
 
+it("shows what has come meanwhile once somebody is done typing", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await act(async () => void render(<Composer />));
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  fireEvent.change(field(), { target: { value: "and then" } });
+  await send("sheet", { type: "begins", request: "listen to this meeting" });
+  await send("sheet", { type: "adds", line: "- They agreed" });
+  fireEvent.change(field(), { target: { value: "" } });
+  // Also what comes only now.
+  await send("sheet", { type: "adds", line: "- On Monday" });
+  await send("sheet", { type: "ends" });
+  expect(field().value).toBe("listen to this meeting");
+  screen.getByText("They agreed");
+  screen.getByText("On Monday");
+
+  // Or they ask, so the box goes away, and is empty when they open it again.
+  fireEvent.change(field(), { target: { value: "x" } });
+  await send("sheet", { type: "begins", request: "what did I miss" });
+  await send("sheet", { type: "adds", line: "- The end" });
+  await send("sheet", { type: "ends" });
+  expect(field().value).toBe("x");
+  focus.mockReturnValue(false);
+  await act(async () => void window.dispatchEvent(new Event("blur")));
+  focus.mockReturnValue(true);
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(isOpen()).toBe("true"));
+  expect(field().value).toBe("x");
+  fireEvent.change(field(), { target: { value: "" } });
+  screen.getByText("The end");
+});
+
+it("shows it at once to somebody who has it open and types nothing", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => void render(<Composer />));
+  await send("sheet", { type: "begins", request: "what did I miss" });
+  await send("sheet", { type: "adds", line: "- The beginning" });
+  await send("sheet", { type: "ends" });
+  // They click on it to keep it, and then the meeting is over.
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await act(async () => void window.dispatchEvent(new Event("focus")));
+  await send("sheet", { type: "begins", request: "listen to this meeting" });
+  await send("sheet", { type: "adds", line: "- They agreed" });
+  await send("sheet", { type: "ends" });
+  expect(field().value).toBe("listen to this meeting");
+  screen.getByText("They agreed");
+  expect(screen.queryByText("The beginning")).toBeNull();
+  expect(isForEyesOnly()).toBe(false);
+  answered.mockClear();
+  await hear("2 + 2");
+  expect(field().value).toBe("2 + 2");
+  expect(isForEyesOnly()).toBe(false);
+});
+
 it("stays with whoever has clicked on it, and shows what they type", async () => {
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   await act(async () => void render(<Composer />));

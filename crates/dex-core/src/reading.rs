@@ -270,6 +270,8 @@ pub enum Sheet {
     Begins {
         /// What the user wants to know.
         request: String,
+        /// This can be only a part of what they want, so Dex has to see the screen for the rest.
+        goes_on: bool,
     },
     /// This is what it reads.
     Reads {

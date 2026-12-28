@@ -3,7 +3,7 @@ import type { Sheet } from "../bindings/Sheet";
 import { copyOf, grow, type Page, readingTime } from "./sheet";
 
 const read = (...parts: Sheet[]) => parts.reduce<Page | null>(grow, null) as Page;
-const begins: Sheet = { type: "begins", request: "summarise this" };
+const begins: Sheet = { type: "begins", request: "summarise this", goes_on: false };
 const adds = (line: string): Sheet => ({ type: "adds", line });
 
 it("grows line by line", () => {

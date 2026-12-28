@@ -624,7 +624,12 @@ are shown and never said.
 
 **No pictures of it.** While an answer covers the screen, screen capture hands out nothing, and the agent
 waits for the first picture without it. Otherwise the model would read Dex's own words, or a password that
-Dex has just made.
+Dex has just made. There are two exceptions. If the answer is only a part of what the user asked for, Dex
+sees the screen until it is done with the rest. And an agent on another computer always gets the pictures,
+because it never hears that there is none.
+
+**Nothing gets lost.** If somebody types in the box while an answer comes, they hear it, and see it once they
+are done. What Dex points at is drawn below the box, so an answer goes away if it covers that.
 
 **Whoever types has seen the answer** and asks Dex all the same, so what they send goes past the box.
 

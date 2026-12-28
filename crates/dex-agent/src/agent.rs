@@ -1026,7 +1026,7 @@ impl Turn {
             }
             Subject::Heard(_) => Observation::default(),
         };
-        self.show_part(Sheet::Begins { request: user.to_owned() }).await;
+        self.show_part(Sheet::Begins { request: user.to_owned(), goes_on: false }).await;
         let read = self.read_and_show(user, subject, seen).await;
         // Also after a failure, or the box would wait for more.
         self.show_part(Sheet::Ends).await;
@@ -1112,7 +1112,8 @@ impl Turn {
             Part::Show(line) => line,
         };
         if let (Some(request), "") = (request, shown.as_str()) {
-            self.show_part(Sheet::Begins { request: request.to_owned() }).await;
+            let begins = Sheet::Begins { request: request.to_owned(), goes_on: true };
+            self.show_part(begins).await;
             self.show_part(Sheet::Reads { source: String::new(), is_whole: true }).await;
         }
         let _ = writeln!(shown, "{line}");
@@ -2061,7 +2062,7 @@ mod tests {
         let line = |line: &str| Sheet::Adds { line: line.into() };
         let source = Sheet::Reads { source: "cats.example".into(), is_whole: true };
         let night = line("- **Night:** awake");
-        let begins = Sheet::Begins { request: "summarise this page".into() };
+        let begins = Sheet::Begins { request: "summarise this page".into(), goes_on: false };
         assert_eq!(shown, [begins, source, line("# Cats"), night, Sheet::Ends]);
         let request = server.received_requests().await.unwrap().pop().unwrap();
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
@@ -2334,7 +2335,7 @@ mod tests {
             })
             .collect();
         let adds = |line: &str| Sheet::Adds { line: line.into() };
-        let begins = Sheet::Begins { request: "how do I export a PDF?".into() };
+        let begins = Sheet::Begins { request: "how do I export a PDF?".into(), goes_on: true };
         let reads = Sheet::Reads { source: String::new(), is_whole: true };
         assert_eq!(
             shown,

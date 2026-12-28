@@ -450,6 +450,7 @@ it("leaves requests to Dex", () => {
     "faster",
     "what is 9/11?",
     "what's 24/7",
+    "what is 50/50?",
     "pick one of these songs and play it",
     "choose from the menu and click save",
     "can you pick one of these two shirts and add it to the cart",
@@ -462,6 +463,14 @@ it("leaves requests to Dex", () => {
 it("still works out what only looks like that", () => {
   expect(ask("9/11")?.value).toBe("0.8181818182");
   expect(ask("what is 9 / 12?")?.value).toBe("0.75");
+  for (const [text, value] of [
+    ["how much is 120/4?", "30"],
+    ["what is 100-20", "80"],
+    ["what's 1200/12", "100"],
+    ["how much is 50/50", "1"],
+  ]) {
+    expect(ask(text as string)?.value, text).toBe(value);
+  }
   expect(["pizza", "pasta"]).toContain(ask("choose between pizza and pasta")?.value);
   expect(["a", "b", "the c"]).toContain(ask("pick one of a, b or the c")?.value);
 });

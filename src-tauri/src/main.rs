@@ -19,7 +19,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dex_core::action::ActionId;
+use dex_core::action::{Action, ActionId};
 use dex_core::event::{ActionRecord, ActionStatus, AgentState, Caption, Event, Speaker};
 use dex_core::safety::ControlMode;
 use dex_core::settings::{Appearance, Connection, Settings};
@@ -308,11 +308,20 @@ async fn forward_events(app: AppHandle) {
             Event::Hearing { text } => log(answer::hear(&app, Some(text))),
             Event::State { state } if *state != AgentState::Listening => {
                 log(answer::hear(&app, None));
+                if *state == AgentState::Idle {
+                    log(answer::settle(&app));
+                }
             }
             // Something new begins, and Dex may click where the last answer is.
             Event::Killed
             | Event::Caption(Caption { speaker: Speaker::User, .. })
             | Event::Session { .. } => log(answer::dismiss(&app).map(drop)),
+            // The overlay draws it now, below the answer.
+            Event::Action(ActionRecord {
+                action: Action::Annotate { area, .. },
+                status: ActionStatus::Done,
+                ..
+            }) => log(answer::make_room(&app, *area)),
             Event::Action(ActionRecord { action, status, .. })
                 if answer::is_in_the_way(action, status) =>
             {

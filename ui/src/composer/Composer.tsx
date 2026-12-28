@@ -67,11 +67,15 @@ export function Composer() {
     };
   }, []);
   const box = useBox(host);
-  const { refresh, hear, show, setText } = box;
-  const latest = useRef({ refresh, hear, show, setText });
+  const { text, refresh, hear, show, setText } = box;
+  const latest = useRef({ text, refresh, hear, show, setText });
   useEffect(() => {
-    latest.current = { refresh, hear, show, setText };
+    latest.current = { text, refresh, hear, show, setText };
   });
+  /** What Dex has written into the field. Everything else in it is the user's. */
+  const own = useRef("");
+  /** Somebody was typing when it came, so they have only heard it so far. */
+  const isMissed = useRef(false);
 
   useEffect(() => {
     const unfold = () => {
@@ -90,17 +94,25 @@ export function Composer() {
         });
     };
     let page: Page | null = null;
-    /** Somebody was typing when it began, so they only hear it. */
-    let isHeard = false;
+    /** Whoever is typing does not want to lose that. The keyboard alone says little. */
+    const isTyping = () => {
+      const typed = latest.current.text.trim();
+      return document.hasFocus() && typed !== "" && typed !== own.current.trim();
+    };
+    const write = (request: string) => {
+      own.current = request;
+      latest.current.setText(request);
+    };
     const away = () => {
-      // Whatever is still to come of it has nowhere to go.
-      page = null;
       latest.current.refresh();
       setHeard(null);
       setStays(null);
       setAside(false);
-      setSheet(null);
       setOpen(false);
+      if (isMissed.current) return;
+      // Whatever is still to come of it has nowhere to go.
+      page = null;
+      setSheet(null);
     };
     const show = async (start: () => Promise<void>) => {
       await ipc.composerReady().then(setStart, console.error);
@@ -114,25 +126,29 @@ export function Composer() {
       const found = await latest.current.hear(text).catch(() => null);
       if (!found) return ipc.answered(id, null);
       const say = found.answer.say ?? HERE;
-      // Whoever is typing here does not want to lose that. They hear the answer.
-      if (document.hasFocus()) return ipc.answered(id, say);
+      if (isTyping()) return ipc.answered(id, say);
+      isMissed.current = false;
+      page = null;
       setSheet(null);
+      own.current = found.text;
       latest.current.show(found);
+      // Whoever has opened it closes it themselves.
+      if (document.hasFocus()) return ipc.answered(id, say);
       await show(() => ipc.answered(id, say));
       setStays(LINGER_MS + say.length * LETTER_MS);
     };
     const reply = (event: Event) => void lookup(event).catch(console.error);
     const read = (event: Event) => {
       const part = (event as CustomEvent<Sheet>).detail;
-      if (part.type === "begins") isHeard = document.hasFocus();
-      if (isHeard) return;
+      if (part.type === "begins") isMissed.current = isTyping();
       page = grow(page, part);
       setSheet(page);
+      if (isMissed.current) return;
       if (part.type === "begins") {
         setStays(null);
-        latest.current.setText(part.request);
-        // The window comes with this event.
-        show(async () => {}).catch(console.error);
+        write(part.request);
+        // The window comes with this event, unless it is there.
+        if (!document.hasFocus()) show(async () => {}).catch(console.error);
       }
       if (part.type !== "ends") return;
       // Whoever has clicked on it closes it themselves.
@@ -160,6 +176,14 @@ export function Composer() {
       window.removeEventListener("hearing", listen);
     };
   }, [host]);
+
+  // Once they are done with what they were typing, they get to see it.
+  useEffect(() => {
+    if (!open || !sheet || !isMissed.current || text !== "") return;
+    isMissed.current = false;
+    own.current = sheet.request;
+    latest.current.setText(sheet.request);
+  }, [open, sheet, text]);
 
   // Clicks next to the box go to what is behind it, so it has to be known where it is.
   const isShown = isAside && open;

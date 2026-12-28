@@ -7,7 +7,11 @@ export type Sheet = { "type": "begins",
 /**
  * What the user wants to know.
  */
-request: string, } | { "type": "reads", 
+request: string, 
+/**
+ * This can be only a part of what they want, so Dex has to see the screen for the rest.
+ */
+goes_on: boolean, } | { "type": "reads", 
 /**
  * The name of the website or of the document.
  */

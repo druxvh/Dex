@@ -471,8 +471,10 @@ impl Engine {
     }
 
     /// Tells screen capture that an answer covers the screen, or that it is gone. Until then there
-    /// are no pictures, and whoever needs one waits for the first without it.
+    /// are no pictures, and whoever needs one waits for the first without it. An agent somewhere else
+    /// can't do that: it never hears that there is none, so it gets them as they are.
     pub fn set_card(&self, shows: bool) {
+        let shows = shows && !self.shared.session().is_some_and(|session| session.is_remote);
         self.drawings.send_modify(|drawings| {
             // If nobody says that it is gone, Dex is not blind forever.
             drawings.card = shows.then(|| std::time::Instant::now() + CARD);
