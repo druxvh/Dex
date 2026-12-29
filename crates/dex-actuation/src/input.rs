@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use device_query::{DeviceQuery, DeviceState, Keycode};
-use dex_core::action::{Action, Key, Modifier, MouseButton};
+use dex_core::action::{Action, Key, Modifier, MouseButton, Playback};
 use dex_core::event::Cue;
 use dex_core::geometry::{Display, DisplayId, Point};
 use dex_core::kill::{Generation, KillSwitch, OverrideDetector};
@@ -12,8 +12,9 @@ use dex_core::safety::{Target, is_unchanged};
 use enigo::{Axis, Button, Direction, Enigo, Keyboard, Mouse, Settings};
 
 use crate::apps::Catalog;
+use crate::followed::Followed;
 use crate::glide::{self, glide};
-use crate::{ActuationError, Manner, accessibility, apps, displays, sound};
+use crate::{ActuationError, Manner, accessibility, apps, displays, page, sound};
 
 /// Time for an application to notice the pointer before the button goes down.
 pub(crate) const SETTLE: Duration = Duration::from_millis(40);
@@ -47,6 +48,8 @@ pub(crate) struct Hands {
     display: Display,
     /// Where the focused window was when there last was one.
     at_work: Display,
+    /// What scrolls by itself.
+    pub(crate) followed: Option<Followed>,
 }
 
 pub(crate) type OnCue = Box<dyn Fn(Cue) + Send>;
@@ -75,6 +78,7 @@ impl Hands {
             manner,
             display: main,
             at_work: main,
+            followed: None,
         })
     }
 
@@ -124,8 +128,13 @@ impl Hands {
         generation: Generation,
     ) -> Result<(), ActuationError> {
         let result = self.carry_out(action, approved, generation);
-        (self.on_cue)(Cue::Rest);
+        self.rest();
         result
+    }
+
+    /// Takes the marks off the screen, because the hands have nothing more to do.
+    pub(crate) fn rest(&mut self) {
+        (self.on_cue)(Cue::Rest);
     }
 
     fn carry_out(
@@ -189,10 +198,18 @@ impl Hands {
                 self.press(modifiers, *key, generation)
             }
             Action::Volume { to } => sound::set_volume(*to),
-            // It needs no hands, so `Desktop::perform` never sends one here.
-            Action::RunCommand { .. } => Err(ActuationError::Closed),
-            // The key works for whatever played last, like the one on the keyboard.
-            Action::Playback { .. } => {
+            // They do more than one thing, so `Desktop::perform` never sends them here.
+            Action::RunCommand { .. } | Action::PlayVideo { .. } | Action::AutoScroll { .. } => {
+                Err(ActuationError::Closed)
+            }
+            Action::Playback { to } => {
+                // The key can't reach a video that the browser has never let begin.
+                if *to != Playback::Pause && page::press_play(self, generation)? {
+                    return Ok(());
+                }
+                // Looking for that takes a while.
+                self.check(generation)?;
+                // It works for whatever played last, like the one on the keyboard.
                 self.enigo.key(enigo::Key::MediaPlayPause, Direction::Click).map_err(refused)
             }
             Action::Scroll { at, lines } => {
@@ -215,7 +232,7 @@ impl Hands {
             .map_or(Point::CENTER, |edges| self.display.area(edges).center())
     }
 
-    fn check(&self, generation: Generation) -> Result<(), ActuationError> {
+    pub(crate) fn check(&self, generation: Generation) -> Result<(), ActuationError> {
         if self.kill.is_stale(generation) { Err(ActuationError::Cancelled) } else { Ok(()) }
     }
 
@@ -251,7 +268,7 @@ impl Hands {
     }
 
     /// Moves the pointer, then makes sure the user did not grab the mouse meanwhile.
-    fn move_to(
+    pub(crate) fn move_to(
         &mut self,
         point: Point,
         generation: Generation,
@@ -303,9 +320,10 @@ impl Hands {
         (self.on_cue)(Cue::Typing { area });
         for burst in characters.chunks(TYPING_BURST) {
             self.check_pointer(pointer)?;
-            // A dialog that opens meanwhile must not get the rest.
+            // A dialog that opens meanwhile must not get the rest. Some terminals never say what has the
+            // focus, but a password field that takes it over looks different from them.
             if accessibility::focus() != focus
-                || (focus.is_none() && accessibility::focused().is_some())
+                || (focus.is_none() && !is_unchanged(approved, accessibility::focused().as_ref()))
             {
                 return Err(ActuationError::Changed);
             }
@@ -316,7 +334,7 @@ impl Hands {
         Ok(())
     }
 
-    fn press(
+    pub(crate) fn press(
         &mut self,
         modifiers: &[Modifier],
         key: Key,

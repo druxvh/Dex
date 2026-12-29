@@ -1,5 +1,5 @@
 import { evaluate, isFunction } from "./calc";
-import { plain, shown } from "./numbers";
+import { plain, shown, said as spoken } from "./numbers";
 import type { Answer, Moment } from "./types";
 
 /** Words that stand for a sign. */
@@ -22,6 +22,11 @@ const NO_SUM = /^(?:\d+([-/.])\d+(?:\1\d+)+|\d{3}-\d{4})$/;
 const GROUPS = /\b\d{1,3}(?:,\d{2,3})*,\d{3}\b/g;
 const PERCENT_OF = /^([\d.]+)\s*%\s*of\s+(.+)$/;
 const PERCENT_OFF = /^([\d.]+)\s*%\s*off(?:\s+of)?\s+(.+)$/;
+/** "18% GST on 1200" */
+const PERCENT_ON =
+  /^([\d.]+)\s*%\s*(?:tip|tax|vat|gst|interest|commission|service)\s+(?:on|of|for)\s+(.+)$/;
+const SPLIT =
+  /^split\s+(.+?)\s+(?:by|between|among|for)\s+(\d+)(?:\s+(?:people|persons|friends|ways|of us))?$/;
 
 /**
  * Works out "12*(3+4)", "15% of 240", "20% off $80" and "47 times 19".
@@ -42,21 +47,38 @@ export function sum(text: string, { locale }: Moment): Answer | null {
     said = said.replace(GROUPS, (number) => number.replaceAll(",", ""));
   }
 
-  const value = part(said) ?? whole(said);
+  const added = PERCENT_ON.exec(said);
+  const base = added && evaluate(added[2] ?? "");
+  const value =
+    added && base !== null ? (base * Number(added[1])) / 100 : (part(said) ?? whole(said));
   if (value === null || !Number.isFinite(value)) return null;
   const [currency = ""] = money;
-  const digits = currency ? 2 : 10;
-  const amount = shown(Math.abs(value), locale, digits);
+  const write = (amount: number) =>
+    `${amount < 0 ? "−" : ""}${currency}${shown(Math.abs(amount), locale, currency ? 2 : 10)}`;
+  const rounded = currency ? Math.round(value * 100) / 100 : value;
+  const speak = (amount: number) =>
+    // "$26.67" is what people read, and what the voice reads as dollars and cents.
+    currency ? `${currency}${shown(amount, "en-US", 2)}` : spoken(amount);
   return {
     kind: "sum",
     asked: text.trim(),
-    value: `${value < 0 ? "−" : ""}${currency}${amount}`,
-    copy: plain(currency ? Math.round(value * 100) / 100 : value),
+    value: write(value),
+    copy: plain(rounded),
+    say: `That is ${speak(value)}.`,
+    ...(added && base !== null
+      ? {
+          note: `${write(base + value)} in total`,
+          say: `That is ${speak(value)}, and ${speak(base + value)} in total.`,
+        }
+      : {}),
   };
 }
 
-/** "15% of 240" and "20% off 80". */
+/** "15% of 240", "20% off 80" and "split 120 by 4". */
 function part(said: string): number | null {
+  const split = SPLIT.exec(said);
+  const [shared, people] = [split && evaluate(split[1] ?? ""), Number(split?.[2])];
+  if (typeof shared === "number" && people > 0) return shared / people;
   const [of, off] = [PERCENT_OF.exec(said), PERCENT_OFF.exec(said)];
   const base = evaluate((of ?? off)?.[2] ?? "");
   const percent = Number((of ?? off)?.[1]);

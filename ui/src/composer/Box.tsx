@@ -6,6 +6,8 @@ import { Eyes } from "../overlay/Eyes";
 import type { Mood } from "../overlay/mood";
 import { Ears, GROW } from "../overlay/Notch";
 import { AnswerCard } from "./AnswerCard";
+import { SheetView } from "./SheetView";
+import type { Page } from "./sheet";
 import type { Action, Result } from "./suggest";
 import type { Box as State } from "./useBox";
 
@@ -30,12 +32,23 @@ type Props = {
   panel?: Ref<HTMLDivElement>;
   field?: Ref<HTMLInputElement>;
   onFocus?: () => void;
+  /**
+   * How many milliseconds it stays, if it only shows an answer, and what happens then. There is
+   * nothing about keys in it meanwhile, because the keyboard is somewhere else.
+   */
+  stays?: { ms: number; onEnd: () => void } | null;
+  /** What somebody is saying to Dex. It shows where they would type. */
+  heard?: string | null;
+  /** What Dex has read, instead of suggestions, and how to copy that. */
+  sheet?: { page: Page; copy: (text: string) => Promise<void> } | null;
 };
 
 /** The box: a field, and what can be done with what is typed into it. */
 export function Box(props: Props) {
   const { box, look, open, hangs = true, fromNotch = true, inset = 0, panel, field } = props;
-  const { text, results, picked, problem, copied, menu, result } = box;
+  const { stays = null, sheet = null, heard = null } = props;
+  const { text, picked, problem, copied, menu, result } = box;
+  const results = stays === null ? box.results : box.results.filter(({ answer }) => answer);
   const id = useId();
   const { appearance } = look;
   const { background } = appearance;
@@ -48,7 +61,18 @@ export function Box(props: Props) {
   const corners = hangs
     ? { borderBottomLeftRadius: radius, borderBottomRightRadius: radius }
     : { borderRadius: 14 };
-  const mood: Mood = problem ? "worried" : copied ? "happy" : "idle";
+  const mood: Mood =
+    heard !== null
+      ? "listening"
+      : problem
+        ? "worried"
+        : copied
+          ? "happy"
+          : sheet && !sheet.page.isDone
+            ? "thinking"
+            : stays !== null && open
+              ? "speaking"
+              : "idle";
   // They follow the text, and then the line that is picked.
   const toward =
     text === "" ? null : { x: Math.min(1, 0.3 + text.length / FAR), y: Math.min(1, picked / 3) };
@@ -62,6 +86,7 @@ export function Box(props: Props) {
         className="box"
         data-open={open}
         data-hangs={hangs}
+        data-hears={heard !== null}
         style={{ ...corners, ...(open ? {} : folded) }}
       >
         {hangs && (open || fromNotch) && (
@@ -80,7 +105,7 @@ export function Box(props: Props) {
               <Eyes mood={mood} shape={appearance.eyes} toward={toward} />
               <input
                 ref={field}
-                value={text}
+                value={heard ?? text}
                 onChange={(event) => box.setText(event.target.value)}
                 onKeyDown={box.onKeyDown}
                 onFocus={props.onFocus}
@@ -102,23 +127,27 @@ export function Box(props: Props) {
                 {problem}
               </p>
             )}
-            <div id={`${id}-list`} role="listbox" aria-label="Suggestions" className="box-list">
-              {results.map((entry, index) => {
-                const common = {
-                  id: `${id}-${entry.id}`,
-                  result: entry,
-                  isPicked: index === picked,
-                  onPick: () => index !== picked && box.pick(index),
-                  onRun: box.perform,
-                };
-                return entry.answer ? (
-                  <AnswerCard key={entry.id} {...common} answer={entry.answer} copied={copied} />
-                ) : (
-                  <Line key={entry.id} {...common} order={index} />
-                );
-              })}
-            </div>
-            <Footer box={box} />
+            {sheet ? (
+              <SheetView {...sheet} />
+            ) : (
+              <div id={`${id}-list`} role="listbox" aria-label="Suggestions" className="box-list">
+                {results.map((entry, index) => {
+                  const common = {
+                    id: `${id}-${entry.id}`,
+                    result: entry,
+                    isPicked: index === picked,
+                    onPick: () => index !== picked && box.pick(index),
+                    onRun: box.perform,
+                  };
+                  return entry.answer ? (
+                    <AnswerCard key={entry.id} {...common} answer={entry.answer} copied={copied} />
+                  ) : (
+                    <Line key={entry.id} {...common} order={index} />
+                  );
+                })}
+              </div>
+            )}
+            {stays ? <Rest key={text} {...stays} /> : !sheet && <Footer box={box} />}
             {/* Says the answer to those who cannot see it. */}
             <p role="status" className="sr-only">
               {result.answer && `${result.answer.asked}: ${result.answer.value}`}
@@ -171,6 +200,18 @@ function Line({ id, result, isPicked, onPick, onRun, order }: LineProps & { orde
       <span className="box-title">{result.title}</span>
       <span className="box-hint">{result.hint}</span>
     </motion.div>
+  );
+}
+
+/** How long an answer still stays. It waits for whoever has the pointer on it. */
+function Rest({ ms, onEnd }: { ms: number; onEnd: () => void }) {
+  return (
+    <span
+      className="box-rest"
+      style={{ animationDuration: `${ms}ms` }}
+      onAnimationEnd={onEnd}
+      aria-hidden="true"
+    />
   );
 }
 

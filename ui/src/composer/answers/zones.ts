@@ -135,7 +135,7 @@ function difference(minutes: number): string {
 }
 
 const HERE =
-  /^(?:time|time now|now|current time|what time is it(?: now)?|what(?:'s| is) the time)$/i;
+  /^(?:(?:the )?time(?: now)?|now|(?:the )?current time|what time is it(?: now)?|what(?:'s| is) the time)$/i;
 const THERE = [
   /^(?:what(?:'s| is) the |what )?(?:current )?time(?: is it| now)? (?:in|at|for) (.+)$/i,
   /^(?:current )?time (.+)$/i,
@@ -155,7 +155,8 @@ export function time(text: string, moment: Moment): Answer | null {
   if (HERE.test(said)) {
     const value = clock(now, zone, locale);
     const note = weekday(now, zone, locale);
-    return { kind: "time", asked: "Here", value, copy: value, note };
+    const say = `It is ${clock(now, zone, "en-US")}.`;
+    return { kind: "time", asked: "Here", value, copy: value, note, say };
   }
   const moved = MOVED.exec(said);
   const elsewhere = ELSEWHERE.exec(said);
@@ -169,7 +170,8 @@ export function time(text: string, moment: Moment): Answer | null {
     const value = clock(now, place.zone, locale);
     const apart = aheadOfUtc(place.zone, now) - aheadOfUtc(zone, now);
     const note = `${weekday(now, place.zone, locale)}, ${difference(apart)}`;
-    return { kind: "time", asked: place.name, value, copy: value, note };
+    const say = `It is ${clock(now, place.zone, "en-US")} in ${place.name}.`;
+    return { kind: "time", asked: place.name, value, copy: value, note, say };
   }
   return null;
 }
@@ -208,5 +210,6 @@ function meeting(
     value,
     copy: value,
     note: `${end.name || "Your time"}${days}`,
+    say: `That is ${clock(at, end.zone, "en-US")}${end.name ? ` in ${end.name}` : " here"}${days}.`,
   };
 }

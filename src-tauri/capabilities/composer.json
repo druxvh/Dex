@@ -1,13 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "composer",
-  "description": "The box that opens out of the notch. It can find applications, not open them.",
+  "description": "The box that opens out of the notch. It can find applications, not open them, and answer what Dex asks it.",
   "windows": ["composer"],
   "permissions": [
     "allow-send-text",
     "allow-close-composer",
     "allow-composer-ready",
     "allow-find-apps",
+    "allow-load-rates",
+    "allow-answered",
+    "allow-fit-answer",
     "allow-set-glass"
   ]
 }

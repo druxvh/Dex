@@ -10,6 +10,9 @@
 //! answers, so that it only counts how often it is asked. The recordings have to be mono, 16 bit
 //! and 16 kHz. With `--fast` in front of them they are not played in real time, so only the words
 //! count and not the times.
+//!
+//! If there is a `hello.played.wav` next to `hello.wav`, that is what the Mac plays meanwhile, as macOS
+//! hands it out.
 
 use std::error::Error;
 use std::path::Path;
@@ -19,7 +22,9 @@ use dex_agent::agent::Agent;
 use dex_agent::model::Model;
 use dex_agent::speech::Ears;
 use dex_core::action::Action;
-use dex_core::event::{ActionStatus, AgentMessage, Attention, Caption, ClientMessage, Speaker};
+use dex_core::event::{
+    Abilities, ActionStatus, AgentMessage, Attention, Caption, ClientMessage, Speaker,
+};
 use dex_core::kill::Generation;
 use dex_core::media::MIC_SAMPLE_RATE;
 use dex_core::settings::{ModelChoice, Pace, Provider};
@@ -74,12 +79,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let model = Model::new(&choice, None)?;
     tokio::spawn(Agent { model, ears, mouth: None }.run(agent));
     let apps = APPS.map(str::to_owned).to_vec();
-    send(&desktop, ClientMessage::Abilities { apps, commands: false }).await?;
+    send(&desktop, ClientMessage::Abilities(Abilities { apps, ..Abilities::default() })).await?;
     print("recording\tnoticed ms\tunderstood ms\tacted ms\twhat Dex heard\twhat it does");
     let mut detector = Detector::new(Start::Possible)?;
     for path in args {
         let samples = read(Path::new(&path))?;
-        let outcome = play(&mut desktop, &mut detector, &silent, &samples, is_fast).await?;
+        let played = Path::new(&path).with_extension("played.wav");
+        let played = played.exists().then(|| read(&played)).transpose()?;
+        let played = played.as_deref();
+        let outcome = play(&mut desktop, &mut detector, &silent, &samples, played, is_fast).await?;
         let name = Path::new(&path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
         print(&format!("{name}\t{outcome}"));
     }
@@ -101,8 +109,10 @@ async fn play(
     detector: &mut Detector,
     model: &TcpListener,
     samples: &[i16],
+    played: Option<&[i16]>,
     is_fast: bool,
 ) -> Result<String, Box<dyn Error>> {
+    let mut played = played.map(|played| played.as_chunks::<{ Detector::BLOCK }>().0.iter());
     let quiet = |blocks: usize| std::iter::repeat_n(vec![0_i16; Detector::BLOCK], blocks);
     let speech = samples.as_chunks::<{ Detector::BLOCK }>().0.iter().map(|block| block.to_vec());
     let blocks: Vec<_> = quiet(BEFORE).chain(speech).chain(quiet(AFTER.1)).collect();
@@ -119,6 +129,12 @@ async fn play(
         }
         if index == first {
             began = Instant::now();
+        }
+        // The quiet before the recording is part of it.
+        if index >= BEFORE
+            && let Some(played) = &mut played
+        {
+            detector.all_played(played.next().unwrap_or(&[0; Detector::BLOCK]));
         }
         for event in detector.recorded(block) {
             let message = match event {
@@ -147,6 +163,7 @@ async fn play(
             break;
         }
     }
+    detector.others_ended();
     let patience = Duration::from_millis(if is_fast { 2_500 } else { 700 });
     while let Ok(Some(message)) = tokio::time::timeout(patience, desktop.messages.recv()).await {
         outcome.take(desktop, message, began).await?;

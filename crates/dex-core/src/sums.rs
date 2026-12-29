@@ -20,6 +20,9 @@ const NUMBERS: [&str; 13] = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
     "eleven", "twelve",
 ];
+/// Two numbers with a meaning of their own, for whoever asks what they are.
+const NAMES: [&str; 9] =
+    ["9/11", "9-11", "7/11", "7-11", "24/7", "50/50", "50-50", "20/20", "80/20"];
 /// Results beyond this are no longer exact.
 const LARGEST: f64 = 1e15;
 /// Digits after the point.
@@ -41,10 +44,15 @@ enum Part {
 pub fn answer(text: &str) -> Option<String> {
     let text = without_name(text).trim().trim_end_matches(['?', '.', '!', '=']).to_lowercase();
     let mut text = without_courtesy(text.trim());
-    while let Some(rest) = BEFORE.iter().find_map(|words| text.strip_prefix(words)) {
+    // "120/4" alone can be a date or part of a name. Whoever asks how much it is means the sum.
+    let mut is_asked = false;
+    while let Some((words, rest)) =
+        BEFORE.iter().find_map(|words| Some((words, text.strip_prefix(words)?)))
+    {
         text = without_courtesy(rest.strip_prefix(' ')?.trim());
+        is_asked |= words.starts_with("how much") || !NAMES.contains(&text);
     }
-    let result = sum(&parts(text)?)?;
+    let result = sum(&parts(text, is_asked)?)?;
     (result.is_finite() && result.abs() < LARGEST).then(|| {
         let shown = written(result);
         let is_exact = (shown.replace(',', "").parse::<f64>().unwrap_or(result) - result).abs()
@@ -53,11 +61,22 @@ pub fn answer(text: &str) -> Option<String> {
     })
 }
 
-/// Splits a sum into numbers and what is between them.
-fn parts(text: &str) -> Option<Vec<Part>> {
-    // "47*19" has no spaces, but a "/" or "-" without them can be a date or part of a name.
+/// Splits a sum into numbers and what is between them. "47*19" has no spaces, and `is_asked` means that
+/// this holds for "/" and "-" as well.
+fn parts(text: &str, is_asked: bool) -> Option<Vec<Part>> {
     let spaced = text.replace(['*', '\u{d7}'], " times ").replace('+', " plus ");
-    let spaced = spaced.replace('\u{f7}', " over ").replace('%', " percent ");
+    let mut spaced = spaced.replace('\u{f7}', " over ").replace('%', " percent ");
+    // "12/25/2026" and "737-800" are none, whoever asks.
+    let is_pair = match spaced.split_once('-') {
+        Some((from, less)) => {
+            let [from, less] = [from, less].map(|number| number.trim().parse::<u32>());
+            from.is_ok_and(|from| less.is_ok_and(|less| less <= from))
+        }
+        None => spaced.matches('/').count() == 1,
+    };
+    if is_asked && is_pair {
+        spaced = spaced.replace('/', " / ").replace('-', " - ");
+    }
     let mut words = spaced.split_whitespace().peekable();
     let mut parts = Vec::new();
     while let Some(word) = words.next() {
@@ -177,6 +196,9 @@ mod tests {
             ("100 divided by 8", "That is 12.5."),
             ("how much is 10 / 3", "That is about 3.333333."),
             ("1000 multiplied by 1000", "That is 1,000,000."),
+            ("how much is 120/4?", "That is 30."),
+            ("what is 100-20", "That is 80."),
+            ("how much is 50/50", "That is 1."),
         ] {
             assert_eq!(answer(text).as_deref(), Some(result), "{text}");
         }
@@ -191,6 +213,10 @@ mod tests {
             "what is 47",
             "what is 9/11?",
             "what is 24/7",
+            "what's 50/50?",
+            "what is 12/25/2026",
+            "what is 737-800",
+            "what's 80/20",
             "call 555-1234",
             "555-1234",
             "2024-12-25",

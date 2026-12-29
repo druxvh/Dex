@@ -16,6 +16,8 @@ use dex_core::event::Attention;
 use dex_core::instant;
 use dex_core::kill::Generation;
 use dex_core::media::{MIC_SAMPLE_RATE, SHORT_PAUSE, SPEECH_PAUSE};
+use dex_core::scroll::{self, Motion};
+use dex_core::sound;
 use futures_util::future::BoxFuture;
 use tokio::time::{Instant, sleep_until};
 
@@ -146,6 +148,25 @@ struct Utterance {
     changed: usize,
     /// What was seen can end in the middle of a call.
     is_opening: bool,
+    /// What Dex did when it began.
+    meanwhile: Meanwhile,
+}
+
+/// What Dex does meanwhile. A word that can only be about that needs no name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Meanwhile {
+    /// This scrolls by itself.
+    scrolls: Option<Motion>,
+    /// It listens to what the Mac plays.
+    listens: bool,
+}
+
+impl Meanwhile {
+    fn is_meant(self, text: &str) -> bool {
+        let is_stop = || matches!(attention::order(text), Some(Order::Stop { then: None }));
+        (self.scrolls.is_some() && (scroll::read(text, self.scrolls).is_some() || is_stop()))
+            || (self.listens && sound::says_enough(text))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +197,7 @@ impl Utterance {
             said: String::new(),
             changed: 0,
             is_opening: true,
+            meanwhile: Meanwhile::default(),
         }
     }
 
@@ -275,6 +297,7 @@ pub(crate) struct Listener<H> {
     thanked: Option<Instant>,
     /// When someone last spoke to someone else. That can be a singer.
     company: Option<Instant>,
+    meanwhile: Meanwhile,
     /// The user already knows that speech recognition does not work.
     complained: bool,
 }
@@ -297,6 +320,7 @@ impl<H> Listener<H> {
             last: None,
             thanked: None,
             company: None,
+            meanwhile: Meanwhile::default(),
             complained: false,
         }
     }
@@ -318,7 +342,21 @@ impl<H> Listener<H> {
             Call::No
         };
         let answers = is_answer && !is_awaited;
-        self.utterances.push_back(Utterance { answers, ..Utterance::new(generation, call) });
+        // A video that says "wait" must not end anything.
+        let is_strict = attention == Attention::OnlyName;
+        let meanwhile = if is_strict { Meanwhile::default() } else { self.meanwhile };
+        let utterance = Utterance { answers, meanwhile, ..Utterance::new(generation, call) };
+        self.utterances.push_back(utterance);
+    }
+
+    /// Something scrolls by itself from now on, or nothing does any more.
+    pub(crate) const fn follow(&mut self, scrolls: Option<Motion>) {
+        self.meanwhile.scrolls = scrolls;
+    }
+
+    /// Dex listens to what the Mac plays from now on, or it does not any more.
+    pub(crate) const fn listen_along(&mut self, listens: bool) {
+        self.meanwhile.listens = listens;
     }
 
     /// Dex has done something, so the next kind words are probably for it.
@@ -386,8 +424,12 @@ impl<H> Listener<H> {
     fn is_ready(&self, order: &Order) -> bool {
         match order {
             Order::Stop { then } => then.is_none(),
-            Order::Task(task) => instant::read(task, &self.apps)
-                .is_some_and(|actions| instant::is_harmless(&actions)),
+            Order::Task(task) => {
+                scroll::read(task, self.meanwhile.scrolls).is_some()
+                    || (self.meanwhile.listens && sound::says_enough(task))
+                    || instant::read(task, &self.apps)
+                        .is_some_and(|actions| instant::is_harmless(&actions))
+            }
             Order::Enjoy(_) => true,
         }
     }
@@ -472,7 +514,11 @@ impl<H: Hear> Listener<H> {
         let (ears, hint) = (self.ears.clone(), Arc::clone(&self.hint));
         let samples = first.samples.clone();
         let (upto, call, from_start) = (first.length(), first.call, first.dropped == 0);
-        let work = Box::pin(async move { look(&ears, &hint, &samples, call, from_start).await });
+        let meanwhile = first.meanwhile;
+        let work =
+            Box::pin(
+                async move { look(&ears, &hint, &samples, call, from_start, meanwhile).await },
+            );
         self.look = Some(Looking { upto, work });
         None
     }
@@ -543,7 +589,8 @@ impl<H: Hear> Listener<H> {
     /// and harmless that no harm is done if more follows.
     fn hurry(&mut self) -> Option<Noticed> {
         let first = self.utterances.front()?;
-        if !matches!(first.call, Call::Named | Call::Expected) || first.said.is_empty() {
+        let was_called = matches!(first.call, Call::Named | Call::Expected);
+        if first.said.is_empty() || !(was_called || first.meanwhile.is_meant(&first.said)) {
             return None;
         }
         let held = self.last.as_ref().filter(|last| last.is_held && first.call != Call::Named);
@@ -558,9 +605,15 @@ impl<H: Hear> Listener<H> {
         first.done = first.seen;
         first.drop_before(first.seen);
         first.said.clear();
-        (first.call, first.changed) = (Call::More, 0);
-        self.invited = None;
-        self.last = Some(Last { text, generation, at: Instant::now(), is_held: false });
+        first.changed = 0;
+        if was_called {
+            first.call = Call::More;
+            self.invited = None;
+            self.last = Some(Last { text, generation, at: Instant::now(), is_held: false });
+        } else {
+            // One word was for Dex. What follows can be for anybody.
+            first.call = Call::No;
+        }
         Some(Noticed::Asked(order, generation))
     }
 
@@ -617,6 +670,9 @@ impl<H: Hear> Listener<H> {
             (Call::No, Some(order @ Order::Enjoy(_))) if is_thanked => {
                 Noticed::Asked(order, first.generation)
             }
+            (Call::No | Call::More, Some(order)) if first.meanwhile.is_meant(&first.said) => {
+                Noticed::Asked(order, first.generation)
+            }
             (Call::Named | Call::Expected, Some(order)) => {
                 self.invited = None;
                 let is_held =
@@ -662,7 +718,10 @@ impl<H: Hear> Listener<H> {
                 return other.map_or(Noticed::Nothing, |order| Noticed::Asked(order, generation));
             }
         };
-        let is_clear = |text: &str| instant::read(text, &self.apps).is_some();
+        let scrolls = self.meanwhile.scrolls;
+        let is_clear = |text: &str| {
+            scroll::read(text, scrolls).is_some() || instant::read(text, &self.apps).is_some()
+        };
         // "Open Notes" and "Calendar and Music", or "stop" and "the music".
         let ways = [" ", ", "].map(|link| last.with(link, &rest));
         let whole = ways.into_iter().find(|whole| is_clear(whole)).or_else(|| {
@@ -676,7 +735,7 @@ impl<H: Hear> Listener<H> {
             return Noticed::Added(Addition { before, rest, whole, generation });
         }
         // What came before was complete. This is another request if it is said in the same breath.
-        if more.done > 0 || attention::continues(&rest) {
+        if more.done > 0 || attention::continues(&rest) || more.meanwhile.is_meant(&rest) {
             self.last = Some(Last { text: rest, generation, at, is_held: false });
             return Noticed::Asked(order, generation);
         }
@@ -713,6 +772,7 @@ async fn look<H: Hear>(
     samples: &[i16],
     call: Call,
     from_start: bool,
+    meanwhile: Meanwhile,
 ) -> Result<Look, ServiceError> {
     let heard = ears.transcribe(samples, Some(hint)).await?;
     let text = heard.text.as_str();
@@ -723,7 +783,9 @@ async fn look<H: Hear>(
     };
     let Some(rest) = attention::addressed(text, from_start) else {
         let is_meant = match call {
-            Call::No => attention::continues(text) || attention::is_kind(text),
+            Call::No => {
+                attention::continues(text) || attention::is_kind(text) || meanwhile.is_meant(text)
+            }
             // Before it was over, "Hey Dexter" sounded like a call.
             Call::Named => !attention::has_longer_name(text),
             Call::More | Call::Expected => true,
@@ -757,9 +819,10 @@ mod tests {
     use super::*;
 
     /// What the microphone can pick up in these tests. A word takes a third of a second.
-    const WORDS: [&str; 23] = [
+    const WORDS: [&str; 26] = [
         "", "hey", "dex", "open", "mail", "stop", "the", "music", "and", "then", "maps", "love",
         "me", "tender", "what", "is", "that", "no", "close", "it", "(music)", "cool", "dexter",
+        "faster", "next", "enough",
     ];
     const WORD: usize = SECOND / 3;
     const MUSIC: i16 = 20;
@@ -922,6 +985,85 @@ mod tests {
         tokio::time::sleep(COMPANY).await;
         room.say(Attention::FollowUp, "cool", false).await;
         assert_eq!(room.orders(), ["do cool"], "Dex asked, and this is a yes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_word_is_enough_while_something_scrolls() {
+        let mut room = Room::new(FakeEars::default());
+        room.say(Attention::Name, "faster", false).await;
+        assert_eq!(room.orders(), [""; 0], "nothing scrolls");
+        room.listener.follow(Some(Motion::Page { speed: 30 }));
+        for (words, order) in
+            [("faster", "do faster"), ("stop", "stop"), ("hey dex faster", "do faster")]
+        {
+            room.say(Attention::Name, words, false).await;
+            assert_eq!(room.orders(), [order]);
+        }
+        // Whoever says anything else speaks to somebody else.
+        for words in ["stop the music", "next", "open mail", "love me tender"] {
+            room.say(Attention::Name, words, false).await;
+            assert_eq!(room.orders(), [""; 0], "{words}");
+        }
+        room.listener.follow(Some(Motion::Feed));
+        room.say(Attention::Name, "next", false).await;
+        assert_eq!(room.orders(), ["do next"]);
+        // Something plays that Dex cannot tell apart from the user.
+        room.say(Attention::OnlyName, "next", false).await;
+        assert_eq!(room.orders(), [""; 0], "a video can say that as well");
+        room.say(Attention::OnlyName, "hey dex next", false).await;
+        assert_eq!(room.orders(), ["do next"]);
+        room.wait(AFTERTHOUGHT).await;
+        room.listener.follow(None);
+        room.say(Attention::Name, "stop", false).await;
+        assert_eq!(room.orders(), [""; 0], "it is over");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_word_without_the_name_lets_nothing_else_in() {
+        for (word, order) in [("stop", "stop"), ("faster", "do faster")] {
+            let mut room = Room::new(FakeEars::default());
+            room.listener.follow(Some(Motion::Page { speed: 30 }));
+            // "Stop. Close it", to somebody who has just walked in.
+            room.say(Attention::Name, &format!("{word} - close it"), false).await;
+            assert_eq!(room.orders(), [order]);
+            room.say(Attention::Name, word, false).await;
+            room.go_on(Duration::from_millis(400), "what is that").await;
+            assert_eq!(room.orders(), [order]);
+            // Whoever says the name may go on.
+            room.say(Attention::Name, &format!("hey dex {word} - close it"), false).await;
+            assert_eq!(room.orders().len(), 2, "{word}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn enough_needs_no_name_while_dex_listens_along() {
+        let mut room = Room::new(FakeEars::default());
+        room.say(Attention::Name, "enough", false).await;
+        assert_eq!(room.orders(), [""; 0], "of what?");
+        room.listener.listen_along(true);
+        room.say(Attention::Name, "enough", false).await;
+        assert_eq!(room.orders(), ["do enough"]);
+        // In a call, people say this to each other.
+        room.say(Attention::Name, "stop", false).await;
+        room.say(Attention::OnlyName, "enough", false).await;
+        assert_eq!(room.orders(), [""; 0]);
+        room.say(Attention::Name, "hey dex enough", false).await;
+        assert_eq!(room.orders(), ["do enough"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_reacts_before_it_is_certain_that_nothing_follows() {
+        let mut room = Room::new(FakeEars::default());
+        room.listener.follow(Some(Motion::Page { speed: 30 }));
+        room.say(Attention::Name, "faster", true).await;
+        room.sound(0, SHORT_PAUSE).await;
+        room.listener.pause();
+        room.wait(Duration::from_millis(5)).await;
+        assert_eq!(room.orders(), ["do faster"]);
+        room.sound(0, SPEECH_PAUSE - SHORT_PAUSE).await;
+        room.listener.end();
+        room.wait(CONTINUATION).await;
+        assert_eq!(room.orders(), [""; 0], "and only once");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1171,9 +1313,12 @@ mod tests {
             let words = words.map(|word| vec![i16::try_from(word).unwrap(); WORD]);
             [words[0].clone(), vec![0; 200], words[1].clone()].concat()
         };
-        let half = look(&ears, "", &samples([1, 2]), Call::No, true).await.unwrap();
+        let half =
+            look(&ears, "", &samples([1, 2]), Call::No, true, Meanwhile::default()).await.unwrap();
         assert!(half.named);
-        let whole = look(&ears, "", &samples([1, 22]), Call::Named, true).await.unwrap();
+        let whole = look(&ears, "", &samples([1, 22]), Call::Named, true, Meanwhile::default())
+            .await
+            .unwrap();
         assert_eq!((whole.said, whole.named), (None, false));
     }
 

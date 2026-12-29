@@ -4,22 +4,29 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use dex_account::{Profile, Way, Ways};
+use dex_core::action::ActionId;
 use dex_core::event::Event;
 use dex_core::geometry::Rect;
 use dex_core::settings::{Appearance, KeySlot, ModelChoice, Settings};
+use dex_runtime::permissions::Access;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::spawn_blocking;
 use tauri::{AppHandle, Manager as _, State, WebviewWindow};
 use tracing::warn;
 
+use crate::answer::{self, Area};
 use crate::glass::{self, Pane};
 use crate::history::Entry;
+use crate::rates::Row;
 use crate::suggest::Suggestion;
 use crate::{Dex, handle, windows};
 
 /// Longest typed request. Far more than anyone types, far less than what breaks a model.
 const MAX_REQUEST_CHARS: usize = 8_000;
+
+/// Longest answer that Dex says for the box.
+const MAX_ANSWER_CHARS: usize = 300;
 
 /// Entries of the history that settings shows.
 const HISTORY_SHOWN: u32 = 200;
@@ -108,6 +115,35 @@ pub(crate) async fn find_apps(dex: State<'_, Dex>, text: String) -> Result<Vec<S
     Ok(spawn_blocking(find).await?)
 }
 
+/// Returns what money is worth, or nothing if Dex has never heard.
+#[tauri::command]
+pub(crate) async fn load_rates(dex: State<'_, Dex>) -> Result<Option<Arc<[Row]>>> {
+    Ok(dex.rates.latest().await)
+}
+
+/// Answers a question of the agent with what Dex is to say, or with nothing. Whatever has an answer
+/// shows in the box.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri passes the handle and the state by value")]
+pub(crate) fn answered(
+    app: AppHandle,
+    dex: State<'_, Dex>,
+    id: ActionId,
+    say: Option<String>,
+) -> Result<()> {
+    let say = say.filter(|say| say.chars().count() <= MAX_ANSWER_CHARS);
+    let shown = say.as_ref().map_or(Ok(()), |_| answer::show(&app));
+    dex.engine.answer(id, say);
+    Ok(shown?)
+}
+
+/// Tells where the box is in its window, while it shows an answer.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri passes the handle by value")]
+pub(crate) fn fit_answer(app: AppHandle, area: Area) {
+    answer::fit(&app, area);
+}
+
 /// Blurs what is behind a part of the calling window. Runs on the main thread, because it is
 /// not `async`, and that is where `AppKit` has to be used.
 #[tauri::command]
@@ -166,6 +202,8 @@ pub(crate) struct SettingsView {
     settings: Settings,
     screen_allowed: bool,
     control_allowed: bool,
+    /// `None` where the system has no such thing.
+    sound_allowed: Option<bool>,
     active: bool,
 }
 
@@ -176,6 +214,10 @@ pub(crate) async fn load_settings(dex: State<'_, Dex>) -> Result<SettingsView> {
         settings: spawn_blocking(move || store.settings()).await?,
         screen_allowed: dex_runtime::permissions::can_see_screen(),
         control_allowed: dex_runtime::permissions::can_control(),
+        sound_allowed: match dex_runtime::permissions::sound() {
+            Access::Unsupported => None,
+            access => Some(access == Access::Allowed),
+        },
         active: dex.engine.is_active(),
     })
 }
@@ -315,6 +357,8 @@ pub(crate) async fn sign_out(dex: State<'_, Dex>) -> Result<()> {
 pub(crate) enum Permission {
     Screen,
     Control,
+    /// To hear what the Mac plays.
+    Sound,
 }
 
 impl Permission {
@@ -322,6 +366,7 @@ impl Permission {
         match self {
             Self::Screen => dex_runtime::permissions::can_see_screen(),
             Self::Control => dex_runtime::permissions::can_control(),
+            Self::Sound => dex_runtime::permissions::sound() == Access::Allowed,
         }
     }
 
@@ -350,6 +395,7 @@ impl Permission {
         let service = match self {
             Self::Screen => "ScreenCapture",
             Self::Control => "Accessibility",
+            Self::Sound => "AudioCapture",
         };
         let reset = tokio::process::Command::new("/usr/bin/tccutil")
             .args(["reset", service, identifier])
@@ -375,6 +421,17 @@ pub(crate) async fn open_permission(app: AppHandle, permission: Permission) -> R
         Permission::Control => {
             dex_runtime::permissions::request_control();
             "Privacy_Accessibility"
+        }
+        Permission::Sound => {
+            // During development the question would be about the terminal, which has no reason to
+            // give, and macOS ends whoever asks without one.
+            let is_granted = !tauri::is_dev()
+                && spawn_blocking(dex_runtime::permissions::request_sound).await?
+                    == Access::Allowed;
+            if is_granted {
+                return Ok(());
+            }
+            "Privacy_ScreenCapture"
         }
     };
     if cfg!(target_os = "macos") {

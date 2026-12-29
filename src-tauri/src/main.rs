@@ -3,10 +3,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod answer;
 mod commands;
 mod glass;
 mod handle;
 mod history;
+mod rates;
 mod speed;
 mod store;
 mod suggest;
@@ -17,9 +19,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dex_core::action::ActionId;
-use dex_core::event::{ActionRecord, ActionStatus, Event};
-use dex_core::settings::Appearance;
+use dex_core::action::{Action, ActionId};
+use dex_core::event::{ActionRecord, ActionStatus, AgentState, Caption, Event, Speaker};
+use dex_core::safety::ControlMode;
+use dex_core::settings::{Appearance, Connection, Settings};
+use dex_runtime::permissions::{self, Access};
 use dex_runtime::{Engine, StartError};
 use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -27,12 +31,14 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter as _, Manager as _, RunEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt as _, ShortcutState};
 use tokio::sync::broadcast::error::RecvError;
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::account::Account;
+use crate::answer::Answer;
 use crate::commands::Permission;
 use crate::history::{History, Recorder};
+use crate::rates::Rates;
 use crate::store::Store;
 use crate::suggest::Suggestions;
 
@@ -67,6 +73,10 @@ struct Dex {
     folding: AtomicBool,
     /// Finds applications while somebody types.
     suggestions: Arc<Mutex<Suggestions>>,
+    /// What money is worth.
+    rates: Rates,
+    /// What the box shows to something that was asked aloud.
+    answer: Answer,
 }
 
 fn main() {
@@ -79,6 +89,9 @@ fn main() {
             commands::overlay_ready,
             commands::composer_ready,
             commands::find_apps,
+            commands::load_rates,
+            commands::answered,
+            commands::fit_answer,
             commands::set_glass,
             commands::notch_bounds,
             commands::send_text,
@@ -130,6 +143,8 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
         previous_app: Mutex::default(),
         folding: AtomicBool::default(),
         suggestions: Arc::default(),
+        rates: Rates::new(app.path().app_cache_dir()?.join("rates.json")),
+        answer: Answer::default(),
     });
 
     let app = app.handle();
@@ -139,6 +154,7 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
     spawn(account::renew(app.clone()));
     windows::create_overlay(app)?;
     windows::create_composer(app)?;
+    app.state::<Dex>().engine.offer_answers();
     let toggle_item = create_tray(app)?;
     spawn(follow_session(app.clone(), toggle_item));
 
@@ -219,7 +235,8 @@ async fn start(app: &AppHandle) {
     });
     let problem = match saved.await {
         Ok((settings, keys)) => match dex.engine.start(&settings, &keys).await {
-            Ok(()) | Err(StartError::Stopped) => return,
+            Ok(()) => return ask_ahead(&settings),
+            Err(StartError::Stopped) => return,
             Err(error) => error.to_string(),
         },
         Err(error) => error.to_string(),
@@ -227,6 +244,31 @@ async fn start(app: &AppHandle) {
     warn!(problem, "could not start a session");
     dex.engine.bus().publish(Event::Problem { message: problem });
     log(windows::open_settings(app));
+}
+
+/// Has macOS ask now what it would otherwise ask in the middle of a task: whether Dex may hear what the
+/// Mac plays, if it has to understand somebody over a video, and whether it may open the user's
+/// folders, if commands run without a question. macOS only shows each of these once, whatever the
+/// answer is.
+fn ask_ahead(settings: &Settings) {
+    // During development they would be about the terminal.
+    if tauri::is_dev() {
+        return;
+    }
+    let hears = settings.transcriber.is_some() || settings.connection != Connection::Local;
+    let runs_commands = settings.commands && settings.control == ControlMode::FullControl;
+    spawn_blocking(move || {
+        if hears && permissions::sound() == Access::Unasked {
+            let access = permissions::request_sound();
+            info!(?access, "asked for the sound of other applications");
+        }
+        let folders = ["Desktop", "Documents", "Downloads"].into_iter().filter(|_| runs_commands);
+        for folder in folders {
+            // Whoever opens it is asked. Nothing looks at what is in it.
+            let opened = std::env::home_dir().map(|home| std::fs::read_dir(home.join(folder)));
+            info!(folder, may_open = matches!(opened, Some(Ok(_))), "tried a folder");
+        }
+    });
 }
 
 /// Passes everything on the bus to the windows, and offers the approval shortcuts exactly
@@ -253,6 +295,40 @@ async fn forward_events(app: AppHandle) {
             Event::Session { .. } => None,
             _ => asking,
         };
+        match &event {
+            Event::Lookup { id, text } => {
+                answer::look_up(&app, *id, text);
+                continue;
+            }
+            Event::Sheet { part } => {
+                log(answer::read_out(&app, part));
+                continue;
+            }
+            // The box lies on the notch, so it shows what somebody is saying instead.
+            Event::Hearing { text } => log(answer::hear(&app, Some(text))),
+            Event::State { state } if *state != AgentState::Listening => {
+                log(answer::hear(&app, None));
+                if *state == AgentState::Idle {
+                    log(answer::settle(&app));
+                }
+            }
+            // Something new begins, and Dex may click where the last answer is.
+            Event::Killed
+            | Event::Caption(Caption { speaker: Speaker::User, .. })
+            | Event::Session { .. } => log(answer::dismiss(&app).map(drop)),
+            // The overlay draws it now, below the answer.
+            Event::Action(ActionRecord {
+                action: Action::Annotate { area, .. },
+                status: ActionStatus::Done,
+                ..
+            }) => log(answer::make_room(&app, *area)),
+            Event::Action(ActionRecord { action, status, .. })
+                if answer::is_in_the_way(action, status) =>
+            {
+                log(answer::dismiss(&app).map(drop));
+            }
+            _ => {}
+        }
         // Before the window hears of it, and before anything is drawn there.
         if matches!(event, Event::Session { active: true } | Event::Display { .. }) {
             log(windows::fit_overlay(&app));

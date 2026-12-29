@@ -2,7 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { PLAIN_LOOK } from "../lib/look";
 import { type Change, initial, reduce } from "./model";
-import { isQuiet, Notch } from "./Notch";
+import { isFree, isQuiet, Notch } from "./Notch";
 import { covered } from "./Overlay";
 
 vi.stubGlobal(
@@ -68,6 +68,62 @@ it("shows the words without captions, but not what was said", () => {
   const appearance = { ...PLAIN_LOOK.appearance, show_captions: false };
   const look = { ...PLAIN_LOOK, appearance };
   expect(show([say("user", "secret"), state("thinking")], false, look).text).toBe("Thinking");
+});
+
+it("shows for as long as Dex listens to what is playing", () => {
+  const { form, overlay } = show([{ type: "sound", on: true }]);
+  screen.getByRole("img", { name: "Listening to what is playing" });
+  expect(form).toBe("rest");
+  expect(isQuiet(overlay)).toBe(false);
+  // Other things go on meanwhile.
+  show([{ type: "sound", on: true }, state("thinking"), state("idle")]);
+  screen.getByRole("img", { name: "Listening to what is playing" });
+  for (const end of [
+    { type: "sound", on: false },
+    { type: "session", active: false },
+  ] as const) {
+    show([{ type: "sound", on: true }, end]);
+    expect(screen.queryByRole("img", { name: "Listening to what is playing" })).toBeNull();
+  }
+});
+
+it("shows what scrolls, and what to say about it", () => {
+  const page: Change = { type: "scrolls", motion: { type: "page", speed: 30 } };
+  const first = show([page]);
+  expect(first.form).toBe("open");
+  expect(first.text).toBe("Say faster, slower, back or stop");
+  // What the user has just said would be in its place.
+  const said = show([say("user", "endless scroll"), state("thinking"), page, state("idle")]);
+  expect(said.text).toBe("Say faster, slower, back or stop");
+  // Everybody knows that after a while, or can ask with the pointer.
+  const later = show([page, { type: "quiet" }]);
+  expect(later).toMatchObject({ form: "rest", text: "dex" });
+  screen.getByRole("img", { name: "Scrolling" });
+  expect(isQuiet(later.overlay)).toBe(false);
+  // It goes on for a long time, and the notch can be clicked meanwhile.
+  expect(isFree(later.overlay)).toBe(true);
+  expect(show([page, { type: "quiet" }], true).text).toContain("faster");
+  const faster: Change = { type: "scrolls", motion: { type: "page", speed: 60 } };
+  expect(show([page, { type: "quiet" }, faster]).text).toBe("dex");
+
+  const feed: Change = { type: "scrolls", motion: { type: "feed" } };
+  expect(show([feed]).text).toBe("Say next, back or stop");
+  show([feed, { type: "quiet" }]);
+  screen.getByRole("img", { name: "Going on after each video" });
+  const end = show([page, { type: "scrolls", motion: null }]);
+  expect(isQuiet(end.overlay)).toBe(true);
+});
+
+it("points the arrows where the page goes", () => {
+  const arrows = (speed: number) => {
+    show([{ type: "scrolls", motion: { type: "page", speed } }]);
+    return screen.getByRole("img", { name: "Scrolling" });
+  };
+  expect(arrows(30).dataset.back).toBe("false");
+  expect(arrows(-30).dataset.back).toBe("true");
+  const lasts = (speed: number) =>
+    Number.parseFloat(arrows(speed).style.getPropertyValue("--lasts"));
+  expect(lasts(120)).toBeLessThan(lasts(30));
 });
 
 it("puts a question before everything else", () => {

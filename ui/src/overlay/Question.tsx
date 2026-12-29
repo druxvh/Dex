@@ -17,6 +17,9 @@ const WHY: Record<Reason, string> = {
   commands_off: "Commands are off",
   runs_command: "This command can change something",
   after_output: "Dex has read what a command printed, which may have misled it",
+  ruinous_command: "This command can ruin the computer",
+  unsaid_command: "This would run in a terminal",
+  system_question: "macOS asks you this",
 };
 
 /** Asks the user to approve one action, showing exactly what would happen. */
@@ -27,6 +30,7 @@ export function Question({ record }: { record: ActionRecord }) {
       <p className="question-what">{describe(record) ?? summary}?</p>
       {action.type === "type" && <pre className="typed">{visible(action.text)}</pre>}
       {action.type === "open_website" && <pre className="typed">{visible(action.address)}</pre>}
+      {action.type === "play_video" && <pre className="typed">{visible(action.search)}</pre>}
       {action.type === "run_command" && (
         <>
           <pre className="typed">{visible(action.command.line)}</pre>

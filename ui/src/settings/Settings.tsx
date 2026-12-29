@@ -74,7 +74,8 @@ export function Settings() {
     };
   }, [refresh]);
 
-  const isMissing = view !== null && !(view.screen_allowed && view.control_allowed);
+  const isMissing =
+    view !== null && !(view.screen_allowed && view.control_allowed && view.sound_allowed !== false);
   useEffect(() => {
     if (!isMissing) return;
     // System Settings usually stays in front, so do not wait for the focus.
@@ -289,7 +290,11 @@ function General({ view, draft, onChange }: GeneralProps) {
           />
           <Toggle
             title="Run commands"
-            hint="For files, disk space, the battery or git. A few that only look run at once. Dex shows you every other one first and asks, even with full control. The AI model gets to read what they print."
+            hint={`For files, disk space, the battery or git. ${
+              draft.control === "full_control"
+                ? "With full control they run at once, but can't get at passwords and keys."
+                : "A few that only look run at once. Dex shows you every other one first and asks."
+            } The AI model gets to read what they print.`}
             value={draft.commands}
             onChange={(commands) => onChange({ commands })}
           />
@@ -342,6 +347,14 @@ export function Permissions({ view }: { view: SettingsView }) {
         allowed={view.control_allowed}
         onOpen={() => ipc.openPermission("control")}
       />
+      {view.sound_allowed !== null && (
+        <Permission
+          title="System Audio Recording"
+          hint="Lets Dex hear you over a video or a song. It only listens to them itself when you ask."
+          allowed={view.sound_allowed}
+          onOpen={() => ipc.openPermission("sound")}
+        />
+      )}
     </Card>
   );
 }
@@ -363,7 +376,7 @@ export function ControlChoices(props: {
           {
             value: "full_control",
             title: "Full control",
-            hint: "Clicks, types and sends without asking.",
+            hint: "Does everything you say, and never asks.",
           },
         ]}
         onChange={props.onChange}
@@ -371,8 +384,8 @@ export function ControlChoices(props: {
       {props.value === "full_control" && (
         <p className="note">
           Dex can delete, send and buy things, and a web page or email could trick it into that.
-          Keep an eye on it. It still never types passwords, and asks before it changes its own
-          settings.
+          Keep an eye on it. A few things it refuses: it never types passwords, never changes its
+          own settings, and never erases a disk or all of a folder like Documents.
         </p>
       )}
     </>
@@ -423,7 +436,7 @@ function Permission(props: {
           className="button"
           onClick={() => props.onOpen().catch(console.error)}
         >
-          Open System Settings
+          Allow
         </button>
       )}
     </Row>

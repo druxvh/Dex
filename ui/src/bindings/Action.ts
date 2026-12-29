@@ -7,6 +7,7 @@ import type { MouseButton } from "./MouseButton";
 import type { Playback } from "./Playback";
 import type { Point } from "./Point";
 import type { Rect } from "./Rect";
+import type { Scrolling } from "./Scrolling";
 import type { WebAddress } from "./WebAddress";
 
 /**
@@ -54,7 +55,11 @@ name: string, } | { "type": "open_website",
 /**
  * Its address.
  */
-address: WebAddress, } | { "type": "type", 
+address: WebAddress, } | { "type": "play_video", 
+/**
+ * What to look for.
+ */
+search: string, } | { "type": "type", 
 /**
  * Literal text to type.
  */
@@ -75,7 +80,11 @@ at: Point | null,
 /**
  * Lines to scroll. Positive scrolls down.
  */
-lines: number, } | { "type": "volume", 
+lines: number, } | { "type": "auto_scroll", 
+/**
+ * What is to happen with it.
+ */
+to: Scrolling, } | { "type": "volume", 
 /**
  * How loud.
  */

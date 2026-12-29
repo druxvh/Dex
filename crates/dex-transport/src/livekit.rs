@@ -173,6 +173,7 @@ async fn send_uplink(
         match uplink {
             Uplink::Message(message) => send(participant, CONTEXT_TOPIC, &message).await,
             Uplink::Audio(chunk) => mic.play(&chunk).await,
+            Uplink::Sound(_) => {} // not for anybody else
         }
     }
 }
@@ -375,7 +376,9 @@ async fn receive_from_desktop(
             | ClientMessage::SpeechResumed
             | ClientMessage::Stopped { .. }
             | ClientMessage::Context(_)
-            | ClientMessage::Abilities { .. }
+            | ClientMessage::Abilities(_)
+            | ClientMessage::Found { .. }
+            | ClientMessage::Scrolls { .. }
             | ClientMessage::ActionResult { .. } => {}
         }
         if uplink.send(Uplink::Message(message)).await.is_err() {

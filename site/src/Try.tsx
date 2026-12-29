@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { RATES_URL } from "../../ui/src/composer/answers";
 import { Box } from "../../ui/src/composer/Box";
 import { type Host, useBox } from "../../ui/src/composer/useBox";
 import { copyText } from "../../ui/src/lib/copy";
@@ -14,6 +15,7 @@ import { useTheme } from "./theme";
 export const PAGE: Host = {
   findApps: async (text) => appsLike(text),
   copy: copyText,
+  rates: () => fetch(RATES_URL).then((answer) => answer.json()),
   ask: async (text) => {
     throw /^(open|quit) /.test(text)
       ? "Only the app can reach your Mac. This page can’t."
@@ -23,6 +25,7 @@ export const PAGE: Host = {
 
 export const EXAMPLES = [
   "15% of 240",
+  "$100 in rupees",
   "5'11 in cm",
   "3pm London in Tokyo",
   "days until new year",

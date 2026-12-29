@@ -9,6 +9,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::taboo::is_taboo;
+
 /// Longest command. All of it has to fit into a question to the user.
 const MAX_CHARS: usize = 300;
 /// Longest path of a folder to run it in, for the same reason.
@@ -126,6 +128,15 @@ impl Command {
         let (.., path, is_harmless) =
             READ_ONLY.iter().find(|(name, path, _)| [*name, *path].contains(&&*self.program))?;
         is_harmless(&arguments).then_some(path)
+    }
+
+    /// Returns whether it would ruin the computer or lift what protects it, as far as its words
+    /// tell. Where nobody is asked, such a command does not run at all.
+    #[must_use]
+    pub fn is_ruinous(&self) -> bool {
+        let arguments = self.arguments.iter().map(String::as_str);
+        let words: Vec<&str> = std::iter::once(&*self.program).chain(arguments).collect();
+        is_taboo(&words, &self.folder)
     }
 }
 
@@ -348,6 +359,9 @@ pub struct Output {
     pub text: String,
     /// Its exit code. `None` if it was stopped because it took too long.
     pub code: Option<i32>,
+    /// The system has refused it something, because nobody had looked at it.
+    #[serde(default)]
+    pub held_back: bool,
 }
 
 /// Most of what a command printed that is kept, in bytes. It becomes part of a request to the
@@ -367,7 +381,7 @@ impl Output {
         if !text.is_empty() && !complaints.is_empty() {
             text.push('\n');
         }
-        Self { text: text + &complaints, code }
+        Self { text: text + &complaints, code, held_back: false }
     }
 }
 
@@ -408,7 +422,11 @@ fn shorten(text: &str, most: usize) -> String {
 impl fmt::Debug for Output {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let length = self.text.len();
-        f.debug_struct("Output").field("length", &length).field("code", &self.code).finish()
+        f.debug_struct("Output")
+            .field("length", &length)
+            .field("code", &self.code)
+            .field("held_back", &self.held_back)
+            .finish()
     }
 }
 
@@ -583,7 +601,7 @@ mod tests {
 
     #[test]
     fn a_log_never_has_what_was_printed() {
-        let output = Output { text: "secret".into(), code: Some(0) };
+        let output = Output { text: "secret".into(), code: Some(0), held_back: false };
         assert!(!format!("{output:?}").contains("secret"));
     }
 

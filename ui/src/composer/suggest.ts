@@ -25,6 +25,7 @@ export type Result = {
 /** What people can try, for whoever does not know what to type. */
 const EXAMPLES: [text: string, hint: string, icon: IconName][] = [
   ["15% of 240", "Sums", "sum"],
+  ["$100 in euros", "Currencies", "money"],
   ["10 km in miles", "Units", "unit"],
   ["3pm London in Tokyo", "Times", "time"],
   ["days until new year", "Dates", "date"],

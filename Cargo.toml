@@ -81,3 +81,7 @@ strip = "debuginfo"
 # Media and tensor code is unusable at opt-level 0, even while developing.
 [profile.dev.package."*"]
 opt-level = 1
+
+# The echo canceller calculates all the time while something plays.
+[profile.dev.package.dex-perception]
+opt-level = 3

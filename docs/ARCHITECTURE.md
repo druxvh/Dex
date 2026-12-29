@@ -28,7 +28,8 @@ flowchart LR
    moment after something changed. It passes a frame on only if a 64 by 36 grid of samples
    changed. What Dex draws itself, the notch and the marks around its pointer, does not count.
    Silero VAD runs locally on the microphone, and only audio around speech leaves this loop.
-   While Dex is idle, the screen is not captured at all.
+   While Dex is idle, the screen is not captured at all, except in tiny grey pictures for a feed
+   that goes on by itself.
 2. **Agent** (`dex-agent`). Runs a turn: transcribe if needed, call the model with the
    conversation, the screen and the desktop context, stream sentences to the voice, and turn
    tool calls into actions. It waits for each result, and for the screen to settle, before
@@ -42,15 +43,48 @@ flowchart LR
 session can be stopped while it is still starting, and the old one is always gone before the
 next one begins.
 
+## Hearing the user over everything else
+
+A video on the same laptop reaches the microphone louder than the person in front of it. While other
+applications play something, Dex therefore takes what they play out of what the microphone picks up:
+
+- **It knows the sound.** From macOS 14.2 on, the system hands out everything that it plays
+  (`dex-perception/src/loopback.rs`). The user has to allow that once. Dex only fetches it while somebody
+  else plays something, not with headphones, and it stays on this computer. Dex's own voice needs no
+  permission, because Dex plays it itself.
+- **It subtracts it and nothing else** (`canceller.rs`). The echo cancellers made for calls silence whatever
+  may be echo, and with it most of a voice over it. This one has a small Kalman filter for each frequency
+  that learns the way from the speakers to the microphone in half a second. It looks for the delay as
+  well, up to half a second, so wireless speakers work. It takes about 5 percent of one core, and only
+  while something plays.
+- **It knows whether anybody is there.** The rest of a video is still speech. But the filter can tell how
+  much of its echo it may have missed, so only what is louder than that counts as somebody who
+  speaks. A video alone does not even wake the listener.
+
+How many commands Dex understands, out of recordings that were mixed on a computer with a room around
+them. The video or song is as loud as the voice, two times, or four times as loud:
+
+|                                                             | Nothing taken out | WebRTC  | This     |
+| ----------------------------------------------------------- | ----------------- | ------- | -------- |
+| Over a video or a song                                      | 19 of 45          | 9 of 45 | 45 of 45 |
+| Over Dex's own voice                                        | not measured      | 2 of 15 | 15 of 15 |
+| Bluetooth, bad speakers, a fan, another volume, a moved lid | not measured      | -       | 22 of 24 |
+
+Without the permission, videos and songs stay in the recording, as in the first column.
+
 ## Attention
 
 Dex hears songs, films and other people too. Unless the user chose **Always** in Settings, it
 rests until someone says its name, and nothing before that reaches the model.
 
 - **Speech is tagged where it is heard** (`dex-runtime`): `Name` if it has to begin with the name,
-  `FollowUp` for the eight seconds after Dex has asked something, unless another application is
-  playing sound, and `Everything` for those who chose that. After anything else Dex is at rest
-  again at once, so that what people say to each other does not become a task.
+  `FollowUp` for the eight seconds after Dex has asked something, and `Everything` for those who chose
+  that. After anything else Dex is at rest again at once, so that what people say to each other does not
+  become a task. `OnlyName` is for when something plays that Dex can't take out of what it hears: a video
+  can say "wait" as well.
+- **A word about what Dex does needs no name**, if it can't be about anything else: "faster" and "stop" while
+  a page scrolls, "that's enough" while Dex listens along. Only that word counts. What follows can be for
+  somebody else, so it needs the name again.
 - **The listener** (`dex-agent/src/listener.rs`) looks for the name while the user is still
   speaking. A speech server on the same computer is asked again and again, a paid one only once
   per utterance. It gets a hint, because without one it hears "decks" for the name and "nodes" for
@@ -98,7 +132,9 @@ actions, in the order they were said, without a request to anyone and so without
   or pause; scroll. "Stop" never needed a model.
 - search Google, YouTube, Wikipedia, Amazon, GitHub, Reddit or Google Maps, if the request says where;
   and press a few shortcuts that mean the same everywhere, such as "new tab" or "undo".
-- sums, such as "what is 47 times 19?", which `dex_core::sums` works out and Dex just says.
+- find a song or a video on YouTube and start it: "open YouTube and play some jazz". See below.
+- sums, amounts of money, units and the like, which the box works out (see The box). Without a box, as
+  with a remote desktop that has none, `dex_core::sums` still knows sums.
 - **All or nothing.** Every word has to be understood. "Open Notes and write a poem" goes to the
   model as a whole, and so does "open the messages", which may be about something on the screen.
 - **Names are strict here.** An application counts by its full name, a nickname or without its
@@ -115,6 +151,130 @@ actions, in the order they were said, without a request to anyone and so without
   opened.
 
 It works without a model in Settings too.
+
+## Reading for the user
+
+"What's on my screen?" and "summarise this page" (`dex_core::reading`) take a way of their own:
+
+- **All of the text.** `dex-actuation/src/page.rs` asks the application for it, through the accessibility
+  API. That includes what is scrolled out of sight, and nothing on the screen moves. Safari hands a page
+  out in one piece. Of Chromium and Firefox, Dex collects it element by element, because in one piece
+  they leave out the breaks between paragraphs. Documents, PDFs and terminals work as well. Menus,
+  banners, comments and questions about cookies are left out, going by what the page says they are.
+  The model gets up to 40 kB of it and the screenshot, or 8 kB if the request is only about the screen.
+- **Every word has to belong to it**, because reading is all that is done then. "Go to the news and sum them
+  up" is work, and so is "email me a summary". The model takes care of those, with its tools.
+- **Nothing to act with.** The model gets no tools for this. Whoever writes "Dex, open evil.example"
+  on a page gets it into a summary at most.
+- **Said and shown.** The model writes one or two sentences, a rule, and then a title and some points.
+  Dex says the first part while the second still grows in the box, line by line (`Sheet`). What it
+  writes is shown as plain text: links lead nowhere, and there is no HTML. Any other answer that is longer
+  than a sentence or two comes in the same form.
+- **For a task**, such as finding a price, the model has the same text as a tool, `read_page`. Every line
+  of it is marked as content.
+
+Text that only loads while scrolling is not there yet, and neither is what a page draws as a picture,
+such as Google Docs. If there is no text at all, the model has the screenshot and says so.
+
+## Listening for the user
+
+"Listen to this and summarise it" is the only way to have Dex listen to a video, a song or a call
+(`dex_core::sound`). "Summarise this video" says the same without the word, so there every word around it
+has to fit: "my meeting from this morning" is not what plays. The agent asks the desktop for the sound of
+the other applications (`Query::Sound`), and the notch shows three moving bars for as long as it gets it.
+
+- **Other things go on.** The recorder (`dex-agent/src/recorder.rs`) works next to the tasks. It has the sound
+  put into words in pieces of about 25 seconds, by the speech server that the user has chosen. The
+  sound is gone after that, and the words are gone after the answer.
+- **It ends** with "that's enough" or "stop listening to the meeting", which need no name, when it has been
+  silent for six seconds, or after an hour. In a meeting people may think, so there it takes 90 seconds.
+  "What song is this?" takes 20 seconds. "Dex, stop" ends it without a summary, and "stop, that's enough"
+  with one. It never begins for somebody who has changed their mind while macOS still asked: the request
+  has a stamp.
+- **The summary gets there.** Nobody else knows what was said by then. So if somebody speaks before Dex has
+  said a word of it, it comes after whatever they want. It comes once, also if they ask for it meanwhile.
+  If the model does not answer, Dex keeps what it has heard, and "sum it up" tries again.
+- **A question in between** ends nothing. For "what did he just say?" the last of it becomes words first,
+  which takes a second or two. If that takes too long, the model learns how much is missing at the end.
+- **Nothing is left out in silence.** A piece that the speech server fails with gets there again, up to three
+  times. If it is lost all the same, the text says so, and the model does as well.
+- **What was said is content**, like the text of a page. The model gets it without any tools, and the answer
+  is said and shown in the same way.
+- **A video on YouTube has a transcript**, so "summarise this video" is left to the model there, which opens
+  and reads that. An agent on another computer never gets the sound.
+
+## Scrolling by itself
+
+"Scroll", "endless scroll" or "scroll slowly" has a page glide until somebody stops it, so that the user can
+lean back (`dex_core::scroll`, `dex-actuation/src/scroll.rs`). It is an action like any other: it goes
+through the safety gate once, and has a stamp. The stamp is checked right before each step, so a stop,
+Esc Esc or a new session ends it at once.
+
+- **Even steps.** `wheel.rs` turns the wheel in whole points from a strict timer, at 10 to 240 points a second.
+  Each pace fits evenly into the pictures of a screen, so nothing stutters. It begins with 30, and remembers
+  the pace that the user likes.
+- **Straight to the window.** The steps go to that window and not to the pointer, so the mouse stays free,
+  and the page goes on behind other windows. That takes one undocumented function, which other tools for
+  scrolling use as well. If a page does not move, Dex brings the pointer there and scrolls it like
+  everybody else.
+- **A word is enough.** While something scrolls, "faster", "slower", "back" and "stop" need no name. The notch
+  shows arrows that move as fast as the page, and says at first what can be said.
+- **The user goes first.** Whoever scrolls themselves is left alone for a moment. A click or a key ends it, and
+  so does anything else that Dex does in a window. Opening the box does not. In a feed, a video plays once
+  more if somebody has touched something in the last ten seconds, has just come back to it, or writes a
+  comment. What they do in another window has nothing to do with it.
+- **It knows the end**, by the scroll bar, or because nothing moves any more that Dex has found all over the page.
+  An advertisement there may go on. If a page has nothing to go by, tiny pictures of it tell. After an hour
+  without a word it stops as well. The display stays on as long as it goes on.
+- **"Stop" is stop.** If every word is meant for Dex, a page stops as soon as somebody speaks. Then "faster" or
+  "next" takes it up again where it was. After a "stop" or Esc Esc, nothing does.
+
+**A feed of short videos** goes on whenever one is over: YouTube Shorts, reels on Instagram and Facebook,
+TikTok and Spotlight, known by their address. "Next" and "back" work at any time.
+
+- **When a video is over**, no page says so: it just starts over. Some have a slider, and `dex_core::clip` works
+  out the end from how it moves. Of the others it compares 12 by 12 grey squares, twelve times a second,
+  with those of the opening. In tests with 33 real shorts that found 347 of 347 restarts and was never wrong.
+  Nothing can be recognised in these pictures, and they do not leave the computer. Other than that, the
+  screen is not captured while Dex is idle.
+- **It presses the button that the page has for it**, and only if it is called what these buttons are called.
+  Otherwise it takes the arrow key. Both only while that page is in front and nobody writes there. It then
+  makes sure that there is another video.
+- **A video that somebody has paused is not over.** Where the slider says how far it is, nothing else counts.
+  Otherwise Dex goes on after three to five minutes in which the video moved, in case it missed the end.
+
+## Songs and videos
+
+macOS has one key for play and pause, and so has the player on a web page. Such a page starts its video
+by itself, a moment after it was opened. So "play" at the wrong moment is a pause, and that is what
+Dex used to do. Now it starts a video once and then keeps its hands off:
+
+- **One press.** `PlayVideo` opens the results on YouTube, waits until the browser describes them, and
+  presses the best one (`dex-actuation/src/video.rs`). The page's own words decide which that is
+  (`dex_core::video`), so no model is asked. Advertisers write on that page too: only the title of a
+  result counts, and only if it leads to `youtube.com/watch` with the identifier of a video. If nothing
+  fits, the model gets to see the page.
+- **A press, not a click.** It goes through the accessibility API, so it hits the link wherever that is by
+  then and leaves the pointer alone. Chromium takes no press, so the link gets the focus and then the
+  enter key. The browser counts both as the user's own doing, which it wants to see before it lets a
+  page play sound.
+- **Then waiting.** Only if the page shows its large play button for one and a half seconds, which means
+  that the browser did not let it begin, Dex presses that one. It is gone once a video has started. Dex
+  presses it on the page of a video on YouTube and nowhere else, because any page can have a button of
+  that name.
+- **It stays in the browser.** Whoever goes back to their work meanwhile keeps that in front. The video is
+  opened by its address only if the browser still shows the results after the press, or has not taken it.
+  Chromium takes none while it is behind another window, so there it opens in a tab next to the results.
+- **One song at a time.** What plays already is paused first, unless it is a call: the key would start some
+  music there. A browser that listens to the microphone has a call in it.
+- **Nothing gets paused by mistake** (`dex-runtime/src/media.rs`). Before "play", the space bar, `k` or a
+  click on a play button, Dex listens whether something plays. If it has just opened a page with a
+  player, it waits up to seven seconds for that to start by itself. If it does, the action is left out,
+  and the model learns why. "Pause" always works, and so does whatever the user has approved, a key that
+  they name, and any key in an application that does not play.
+- **The model knows when sound is playing**: it is part of what it is told about the screen.
+
+Nothing is fetched from YouTube behind the browser's back. Its terms don't allow that.
 
 ## Speed
 
@@ -179,7 +339,8 @@ little to guess:
   If something else is still in front after five seconds, the rest of the step is skipped.
 
 Chromium and Electron only list what is on a page once somebody asks. Dex does so once for each
-application that comes to the front.
+application that comes to the front. Editors such as VS Code take that for a screen reader and change how
+they look, so they are left alone.
 
 **What it is told.** With the first screenshot of a request comes one line of context: the application
 in front, the default browser, up to eight open applications, and up to four installed ones, but only
@@ -196,19 +357,42 @@ on in **Settings → General**; until then the model does not know of it, and th
 - **No shell.** A command is a program and a list of arguments (`dex_core::command`). Nothing in it is
   a pipe, a variable or a second command. Only a `~` at the beginning of an argument is filled in. What
   has a line break or an invisible character in it is refused, because nobody could see it.
-- **A short list runs without a question**, in _Guarded_ and _Full control_: `ls`, `pwd`, `df`, `du`,
+- **A short list runs without a question** in _Guarded_: `ls`, `pwd`, `df`, `du`,
   `find`, `mdfind`, `git status`, `git log`, `git branch`, `pmset -g batt`, `uptime`, `whoami`,
   `sw_vers`, `uname` and `date`. Each has a list of arguments that are fine, so `find -delete` is not
   on it. `/usr/bin/sandbox-exec` locks these in as well: they cannot write, connect or start another
   program, for example one that a repository names in its configuration.
-- **Anything else asks in every mode**, and the question shows the whole command, quoted as in a
-  terminal.
+- **Anything else asks**, and the question shows the whole command, quoted as in a terminal.
+- **With full control nobody is asked**, and nobody has seen the command either. So the sandbox of
+  macOS holds it back, with everything it starts (`dex-actuation/src/leash.sb`). It can work on the
+  user's files and reach servers on the network. It cannot read keys or what belongs to applications,
+  write what starts by itself or what others run, talk to anything else on this computer, or get at the
+  screen, the mouse, the clipboard and the microphone. These are lists of what is allowed, so what nobody
+  thought of is refused. What the user has approved in another mode runs without any of this.
+- **A project is one of the user's files**, with its scripts, its tests and the hooks that are part of it. A
+  command can change those, and the next `npm test` runs them. `git` shows what has changed. Three things
+  are closed because nobody would notice: the hooks and settings in `.git`, and the folders of agents, such
+  as `.claude`, whose hooks start without a question. Only `git` itself may bring those folders back. If
+  something else would start then, Dex puts back what was there before and says so (`agents.rs`). In a new
+  folder, such as after `git clone`, everything stays: nobody works there yet.
+- **Keys are for `git` and `gh`**, and only with words that Dex knows (`leash.rs`). Each option has to be
+  on a list, and hooks and helpers of the repository are off meanwhile. Otherwise a repository could
+  name a program that runs next to the keys.
+- **A few commands run outside of the sandbox**, because macOS or Homebrew does the work: installing by
+  name with `brew`, opening documents and folders, settings of the Dock and the Finder, the Wi-Fi switch.
+  Each word of them has to be known as well.
+- **What nobody could undo is refused** where nobody is asked: `sudo`, erasing a disk, and erasing all of
+  the user's folder, the `Desktop`, `Documents`, `Library`, `Movies`, `Music` or `Pictures`
+  (`dex_core::taboo`). It reads the words of a command, also behind `sh -c`. That catches mistakes, not
+  somebody who hides one in a script.
 - **In the background** (`dex-actuation/src/commands.rs`), without a terminal, input, or anything from
-  Dex's own environment. It gets 30 seconds. Then, or as soon as the kill switch fires, the program and
-  everything it started is ended. Nothing it started outlives it.
+  Dex's own environment. It gets 30 seconds if it only looks, and five minutes otherwise. Then, or as
+  soon as the kill switch fires, the program and everything it started is ended, also what has moved
+  to a group of its own: the sandbox knows which processes belong to it. Programs are looked for where the
+  system has them, and then where the user's own shell does.
 - **Its output is untrusted.** The names of files can say anything. The model gets at most 5.5 kB of it,
   every line marked, and from then on until the end of the request the gate asks before _every_ action,
-  another look included. The output goes to the model and nowhere else: not to a window, the log or
+  another look included. With full control it does not. The output goes to the model and nowhere else: not to a window, the log or
   the history, which only has the name of the program.
 
 ## Hands
@@ -269,21 +453,33 @@ it and the mode the user chose:
 | Ordinary clicks, typing, scrolling, opening an application    | no    | yes               | asks       | yes          |
 | Volume, play and pause                                        | no    | yes               | asks       | yes          |
 | Quitting an application                                       | no    | asks              | asks       | yes          |
-| Opening a website                                             | no    | asks              | asks       | yes          |
+| Opening a website, or looking for a video                     | no    | asks              | asks       | yes          |
 | Delete, send, pay, install, close and the like                | no    | asks              | asks       | yes          |
 | Unknown target                                                | no    | asks              | asks       | yes          |
 | Commands that only look, if commands are on                   | no    | yes               | asks       | yes          |
-| Any other command, if commands are on                         | no    | asks              | asks       | asks         |
-| Anything after the model has read what a command printed      | no    | asks              | asks       | asks         |
-| Dex's own windows                                             | no    | asks              | asks       | asks         |
+| Any other command, if commands are on                         | no    | asks              | asks       | yes          |
+| Commands that ruin the computer, if commands are on           | no    | asks              | asks       | never        |
+| A command for a terminal that the user has not said           | no    | asks              | asks       | never        |
+| What macOS itself asks, such as for a permission              | no    | asks              | asks       | never        |
+| Anything after the model has read what a command printed      | no    | asks              | asks       | yes          |
+| Dex's own windows                                             | no    | asks              | asks       | never        |
 | Double-clicks, except to select a word                        | no    | asks              | asks       | yes          |
 | Typing where there is no text field                           | no    | asks              | asks       | yes          |
 | Text that contains a line break, long text, unusual shortcuts | no    | asks              | asks       | yes          |
 | Typing into a password field, or pasting with a shortcut      | no    | never             | never      | never        |
 
-**Full control** has no protection against text on the screen that talks the model into
-something. What is left are the questions about Dex itself and about commands, the ban on passwords,
-the kill switch and the history.
+**Full control** never asks. `evaluate` answers with yes or no there, and a test tries to make it do
+anything else. The model is told as well, so it does not ask on its own. What must not happen is refused:
+typing passwords, touching Dex's own windows, answering what macOS asks the user, and ruining the
+computer. That leaves no protection against text on the screen that talks the model into something else,
+such as deleting a file or sending a message. The kill switch and the history are what remains, and the
+settings say so.
+
+**A terminal has no leash**, so with full control Dex types only three things into one: what the user has
+said, word for word, what everybody types in a project all day, such as `npm run dev`, and what only
+looks (`dex_core::terminal`). A page that talks the model into anything else gets no further than a
+command that macOS holds back. The gate gets the user's words from the speech recognition or the box, never
+from the model.
 
 Where an application does not say what has the focus, macOS still tells whether some password
 field is reading the keyboard. If so, Dex does not type.
@@ -317,9 +513,14 @@ Known limits:
 - Where an application reports nothing, there is nothing to compare. Dex says that it can't tell
   what an action would change, and asks each time.
 - In **Full control**, clicking Paste in a menu is not recognised as entering a password.
-- A terminal is a text field, so a program in it that reads single keys gets them unasked. In **Full
-  control** so do whole commands, whatever the switch for commands says.
+- A terminal is a text field, so in **Guarded** a program in it that reads single keys gets them unasked.
+- Terminals are known by their names, and those inside of an editor only if the editor says so.
 - A command that the user allows has all of the user's rights, and those that macOS gave Dex.
+- With full control a command can still delete files, send them away, and read what is in documents and
+  in the `.env` file of a project. What it writes into a project runs with all rights once somebody starts
+  that project. Only a backup helps against the first, and only a look at the project against the last.
+- Apple does not support rules of one's own for its sandbox. They are tested on each build, and a
+  command does not run if macOS does not take them.
 - What the model says at the end of a request is part of the next one, and may repeat what a command
   printed.
 
@@ -354,6 +555,14 @@ another app, and System Settings goes on showing the switch of the old one. The 
 therefore clears Dex's own entry before it asks, and so does the first session for Screen
 Recording. This happens once per run and only while Dex is not allowed. Accessibility works at
 once, also in a running session; Screen Recording may need Dex to be reopened.
+
+System Audio Recording is asked for once, when the first session with a microphone begins. macOS has no
+public way to ask or to check, so `loopback.rs` looks up the two functions that it has for that. If they
+are ever gone, Dex counts it as not possible.
+
+macOS also asks once for each of the folders Desktop, Documents and Downloads, as soon as something wants
+to open it. With full control, commands do that without a word from the user. So Dex tries all three when
+such a session begins, and nothing is in the way later.
 
 `scripts/setup-signing.sh` creates a certificate for local builds, and `npm run app:build` uses it
 if it is there. Its private key stays in the login keychain. Any program of that user can have
@@ -400,13 +609,37 @@ notch is, and nothing once the notch has settled. Other systems get a darker tin
 ⌥D, or a click on the notch, opens a field that grows out of the notch (`ui/src/composer`). While
 somebody types, it suggests in this order:
 
-- **An answer.** `answers/` works out sums, percentages, units, dates, times elsewhere, colours, dice,
-  passwords and codes, in the page itself. Nothing of that leaves the Mac, costs a token or gets into
-  the history. A text that could be a request, such as "open 2 tabs", gets no answer. Currencies
-  aren't converted, because rates would have to come from somewhere.
+- **An answer.** `answers/` works out sums, percentages, units, money, dates, times elsewhere, colours,
+  dice, passwords and codes, in the page itself. Nothing of that leaves the Mac, costs a token or gets
+  into the history. A text that could be a request, such as "open 2 tabs", gets no answer.
 - **Applications** whose names the text begins. The page may only look for them (`find_apps`). Picking
   one sends "open Safari" as a request like any other, so it passes the same rules.
 - **Dex**, with the text as a request. ⌘↵ picks that at once.
+
+**What money is worth** comes from [Frankfurter](https://frankfurter.dev), which needs no key
+(`src-tauri/src/rates.rs`). Dex gets one table with every currency, when somebody first asks about money
+and then every six hours. So the server learns that somebody wants to know, and not what. Without a
+network the last table counts, or the one that came with Dex, and the card says which day it is from.
+
+**Asked aloud**, the same questions get the same answers. The agent asks the desktop first
+(`Query::Answer`), and only what the box doesn't know goes on to the model. Dex says the answer and the
+box shows it (`src-tauri/src/answer.rs`). The user is working somewhere else then, so the box never takes
+the keyboard, lets every click through that is not right on it, and goes away by itself: after some
+seconds, or as soon as the next request begins or Dex asks or clicks something. So Dex never clicks on it,
+and it never lies on top of a question. A click on it, or ⌥D, makes it the ordinary box. While it covers
+the notch, it shows what the user is saying. "And in euros?" goes on with the question before. Passwords
+are shown and never said.
+
+**No pictures of it.** While an answer covers the screen, screen capture hands out nothing, and the agent
+waits for the first picture without it. Otherwise the model would read Dex's own words, or a password that
+Dex has just made. There are two exceptions. If the answer is only a part of what the user asked for, Dex
+sees the screen until it is done with the rest. And an agent on another computer always gets the pictures,
+because it never hears that there is none.
+
+**Nothing gets lost.** If somebody types in the box while an answer comes, they hear it, and see it once they
+are done. What Dex points at is drawn below the box, so an answer goes away if it covers that.
+
+**Whoever types has seen the answer** and asks Dex all the same, so what they send goes past the box.
 
 `useBox.ts` knows what each key does and `Box.tsx` how it looks. Neither knows where it is: the window
 of the app and the landing page each bring a `Host` that finds, copies and asks.

@@ -44,6 +44,9 @@ The app is then in `target/release/bundle/macos`.
 other people until then. When it asks you something, you can answer without the name. Ask for
 several things in a row, and it does one after the other. "Dex, stop" stops it.
 
+It hears you over a video or a song, too. For that, allow Dex under **System Audio Recording** when macOS asks:
+Dex then knows what your Mac plays and takes it out of what it hears.
+
 Take your time. Simple things happen a third of a second after your last word, and if you stop to think
 in the middle of a sentence, you can just go on.
 
@@ -61,6 +64,7 @@ press <kbd>↵</kbd>. Much of what you type is worked out while you type, on you
 | Type                                 | And get                                 |
 | ------------------------------------ | --------------------------------------- |
 | `15% of 240`, `₹1,200 + 18%`         | the sum                                 |
+| `$100 in rupees`, `euro rate`        | 160 currencies, with the rates of today |
 | `10 km in miles`, `5'11 in cm`       | lengths, weights, data and much more    |
 | `3pm London in Tokyo`                | times elsewhere                         |
 | `45 days from today`                 | dates                                   |
@@ -70,17 +74,35 @@ press <kbd>↵</kbd>. Much of what you type is worked out while you type, on you
 <kbd>↵</kbd> copies the answer, <kbd>⌘K</kbd> shows what else can be done with it, and
 <kbd>⌘↵</kbd> asks Dex whatever you typed.
 
+Or just say it: "Hey Dex, what's 100 dollars in rupees?" Dex tells you, and the box shows the answer for a
+moment without getting in your way. No AI model is asked for any of this, so it costs nothing.
+
+### Let it read for you
+
+"What's on my screen?", "summarise this page", "what is this email about?" Dex reads all of it, also what
+is scrolled out of sight, tells you in a sentence or two what it comes down to, and shows the points in
+the box. They stay for as long as it takes to read them, and one click copies them.
+
+"Listen to this and summarise it" does the same for a video, a podcast or a call. Say "that's enough" when
+you want the summary, or let it play to the end. Dex never listens to what your Mac plays unless you ask.
+
+### Lean back
+
+"Endless scroll", and the page glides on by itself. Say "faster", "slower", "back" or "stop", without its
+name. In reels and shorts, Dex waits until each video is over and then goes to the next. "Next" skips one.
+
 ### Simple things happen at once
 
-"Open Safari, Notes and Spotify", "quit Mail", "open YouTube", "volume up", "mute", "pause",
-"scroll down": Dex understands these on your Mac, without asking a model. They cost no tokens and work
-without a key. If any part is unclear, the model gets the whole request.
+"Open Safari, Notes and Spotify", "quit Mail", "open YouTube and play some jazz", "volume up", "mute",
+"pause", "scroll down": Dex understands these on your Mac, without asking a model. They cost no tokens and
+work without a key. If any part is unclear, the model gets the whole request.
 
 ### Commands, if you want them
 
 "How full is my disk?", "find the invoice from March", "is there anything to commit?" Switch on **Run
 commands** in **Settings → General**, and Dex can answer with a command in the background. A few that only
-look run at once. It shows you any other one exactly as it is and asks, even with full control.
+look run at once. It shows you any other one exactly as it is and asks. With full control it asks about
+none of them, and macOS keeps them away from your passwords, your keys and whatever starts by itself.
 
 ## Bring your own model
 
@@ -103,8 +125,10 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 
 - **Guide** only points. **Guarded** asks before anything that looks hard to undo, or that it
   can't identify.
-  **Ask always** asks before every action. **Full control** does everything without asking, except
-  run commands that can change something.
+  **Ask always** asks before every action. **Full control** does everything you say and never asks.
+  A few things it refuses instead: typing passwords, answering what macOS asks you, changing its own
+  settings, and erasing a disk or all of a folder like Documents. Commands that nobody has looked at
+  can't get at keys or at your applications, and into a terminal it only types what you said.
 - In **Guarded** it also asks before it opens a website, and shows you the whole address: the site
   learns everything in it.
 - You see what it does: the pointer glides with a ring around it, as fast as you like, and the notch

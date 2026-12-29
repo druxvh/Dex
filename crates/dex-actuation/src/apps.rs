@@ -1,12 +1,13 @@
 //! Finds the application the user means, and opens it or a website.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use dex_core::apps::{NoneSuch, is_any_browser, likely, typed};
-use dex_core::safety::{Place, Target};
+use dex_core::safety::{Owner, Place, Target};
 use dex_core::web::WebAddress;
 
 use crate::ActuationError;
@@ -35,7 +36,7 @@ impl App {
     pub(crate) fn target(&self) -> Target {
         Target {
             names: vec![self.name.clone()],
-            own: is_own(&self.path),
+            owner: if is_own(&self.path) { Owner::Dex } else { Owner::App },
             place: Place { role: "AXApplication".to_owned(), ..Place::default() },
             ..Target::default()
         }
@@ -206,33 +207,54 @@ pub(crate) fn open(
     app: &App,
     check: impl Fn() -> Result<(), ActuationError>,
 ) -> Result<(), ActuationError> {
-    launch(app.path.as_os_str(), &check)?;
+    launch(&[app.path.as_os_str()], &check)?;
     wait_for(|| progress(&app.path), &check, PATIENCE)
 }
 
-/// Opens a website in the user's browser.
+/// Returns the process of the user's browser, if it is open.
+pub(crate) fn browser_process() -> Option<i32> {
+    running(&browser()?.path)
+}
+
+/// Returns whether the user has their browser in front.
+pub(crate) fn is_browsing() -> bool {
+    browser().is_none_or(|browser| progress(&browser.path) != Progress::Behind)
+}
+
+/// Opens a website in the user's browser, and leaves that where it is, behind whatever is in front.
+pub(crate) fn visit_behind(
+    address: &WebAddress,
+    check: impl Fn() -> Result<(), ActuationError>,
+) -> Result<(), ActuationError> {
+    const BEHIND: &[&str] = if cfg!(target_os = "macos") { &["-g"] } else { &[] };
+    let all: Vec<&OsStr> =
+        BEHIND.iter().copied().chain([address.as_str()]).map(OsStr::new).collect();
+    launch(&all, &check)
+}
+
+/// Opens a website in the user's browser, and brings that to the front.
 pub(crate) fn visit(
     address: &WebAddress,
     check: impl Fn() -> Result<(), ActuationError>,
 ) -> Result<(), ActuationError> {
-    launch(address.as_str().as_ref(), &check)?;
+    launch(&[address.as_str().as_ref()], &check)?;
     match browser() {
         Some(browser) => wait_for(|| progress(&browser.path), &check, PATIENCE),
         None => Ok(()),
     }
 }
 
-/// Hands `what` to the system. It is an absolute path or an address with a scheme, so it cannot
-/// pass for an option.
+/// Hands something to the system. The last of `what` is an absolute path or an address with a scheme,
+/// so it cannot pass for an option.
 fn launch(
-    what: &std::ffi::OsStr,
+    what: &[&OsStr],
     check: &impl Fn() -> Result<(), ActuationError>,
 ) -> Result<(), ActuationError> {
     const OPENER: &str = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
     let failed = |error: std::io::Error| ActuationError::Input(error.to_string());
     check()?;
     let mut opener = Command::new(OPENER)
-        .arg(what)
+        .args(what)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -287,6 +309,8 @@ enum Progress {
     Ready,
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use macos::front;
 #[cfg(target_os = "macos")]
 use macos::{app, ask_to_quit, browser, is_own, is_running, progress, roots, running};
 
@@ -372,6 +396,12 @@ mod macos {
         }
     }
 
+    /// Returns the identifier of the application in front.
+    pub(crate) fn front() -> Option<String> {
+        let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        front.bundleIdentifier().map(|identifier| identifier.to_string())
+    }
+
     pub(super) fn progress(path: &Path) -> Progress {
         let Some(front) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
             return Progress::Behind;
@@ -418,6 +448,11 @@ fn browser() -> Option<App> {
 #[cfg(not(target_os = "macos"))]
 fn is_own(_path: &Path) -> bool {
     false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn front() -> Option<String> {
+    None
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -496,7 +531,7 @@ mod tests {
         for name in ["Finder", "Calculator", "Settings"] {
             let app = catalog.find(name).unwrap();
             assert!(app.path.is_absolute() && app.path.exists(), "{app:?}");
-            assert!(!app.target().own);
+            assert_eq!(app.target().owner, Owner::App);
         }
         assert!(catalog.find("my browser").is_ok());
         assert!(catalog.find("Nonsense browser").is_err(), "not just any");
@@ -510,7 +545,7 @@ mod tests {
         let mut catalog = Catalog::default();
         assert!(catalog.find_running("Calculator").is_err(), "somebody uses it");
         let path = catalog.find("Calculator").unwrap().path;
-        launch(path.as_os_str(), &|| Ok(())).unwrap();
+        launch(&[path.as_os_str()], &|| Ok(())).unwrap();
         // It cannot react to being asked while it is still starting.
         thread::sleep(Duration::from_secs(3));
         let from = Instant::now();

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::action::{Action, Key, Modifier, MouseButton};
+use crate::terminal::Line;
 
 /// How much Dex may do without asking.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -22,22 +23,27 @@ pub enum ControlMode {
     Guarded,
     /// Dex asks before every click, key press and scroll.
     AskAlways,
-    /// Dex does everything without asking, except change its own limits or enter passwords.
+    /// Dex does everything without asking. What it must never do it refuses, without a question:
+    /// enter passwords, change its own limits, and run the few commands that ruin a computer.
     FullControl,
 }
 
 /// What the user allows, and what may have misled the agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Rules {
+pub struct Rules<'a> {
     /// How much Dex may do without asking.
     pub mode: ControlMode,
     /// Dex may run commands.
     pub commands: bool,
     /// The agent has read what a command printed, for the same request.
     pub after_output: bool,
+    /// What the user has said lately, in their own words.
+    pub said: &'a str,
+    /// What Dex has typed of a line in a terminal, if it has begun one.
+    pub line: Option<&'a Line>,
 }
 
-impl From<ControlMode> for Rules {
+impl From<ControlMode> for Rules<'_> {
     fn from(mode: ControlMode) -> Self {
         Self { mode, ..Self::default() }
     }
@@ -53,10 +59,75 @@ pub struct Target {
     pub editable: bool,
     /// The element is a password field.
     pub secure: bool,
-    /// The element belongs to Dex, for example its settings.
-    pub own: bool,
+    /// Whose it is.
+    pub owner: Owner,
     /// What tells it apart from another element with the same name.
     pub place: Place,
+}
+
+/// Whose element it is, as far as that matters for what may happen there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Owner {
+    /// Some application.
+    #[default]
+    App,
+    /// Dex itself, for example its settings.
+    Dex,
+    /// An application that runs whatever is typed into it.
+    Terminal,
+    /// The system, which asks the user for a permission, a password or a decision.
+    System,
+}
+
+impl Owner {
+    /// Beginnings of the identifiers of applications that run what is typed there.
+    const TERMINALS: [&str; 17] = [
+        "co.zeit.hyper",
+        "com.apple.automator",
+        "com.apple.scripteditor2",
+        "com.apple.shortcuts",
+        "com.apple.terminal",
+        "com.github.wez.wezterm",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "com.panic.prompt",
+        "com.raphaelamorim.rio",
+        "com.termius",
+        "dev.commandline.waveterm",
+        "dev.warp.warp",
+        "io.alacritty",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "org.tabby",
+    ];
+    /// Programs of the system that only ever ask something.
+    const QUESTIONS: [&str; 12] = [
+        "com.apple.accessibility.universalaccessauthwarn",
+        "com.apple.airplayuiagent",
+        "com.apple.bluetoothuiserver",
+        "com.apple.corelocationagent",
+        "com.apple.coreservices.uiagent",
+        "com.apple.localauthentication.uiagent",
+        "com.apple.localauthenticationremoteservice",
+        "com.apple.loginwindow",
+        "com.apple.netauthagent",
+        "com.apple.securityagent",
+        "com.apple.usernotificationcenter",
+        "com.apple.wifi.wifiagent",
+    ];
+
+    /// Returns what the identifier of an application says about it.
+    #[must_use]
+    pub fn of(identifier: &str) -> Self {
+        let identifier = identifier.to_lowercase();
+        if Self::QUESTIONS.contains(&identifier.as_str()) {
+            Self::System
+        } else if Self::TERMINALS.iter().any(|terminal| identifier.starts_with(terminal)) {
+            Self::Terminal
+        } else {
+            Self::App
+        }
+    }
 }
 
 /// Which element it is, as far as the accessibility API can tell.
@@ -164,6 +235,12 @@ pub enum Reason {
     RunsCommand,
     /// The agent has read what a command printed, and that could have said what to do next.
     AfterOutput,
+    /// The command would ruin the computer, or lift what protects it.
+    RuinousCommand,
+    /// It would run in a terminal, and the user has not said it.
+    UnsaidCommand,
+    /// The system asks the user something.
+    SystemQuestion,
 }
 
 impl fmt::Display for Reason {
@@ -172,7 +249,7 @@ impl fmt::Display for Reason {
             Self::GuideOnly => "Dex is in guide mode, so it only points",
             Self::AlwaysAsk => "You asked to confirm every action",
             Self::PasswordField => "Dex never types into password fields",
-            Self::OwnWindow => "This would change Dex itself",
+            Self::OwnWindow => "Dex never changes its own settings. The user can, by hand",
             Self::RiskyTarget => "This may be hard to undo",
             Self::UnknownTarget => "Dex can't tell what this would change",
             Self::DoubleClick => "A double-click can open or start something",
@@ -184,8 +261,27 @@ impl fmt::Display for Reason {
             Self::CommandsOff => "Commands are off. The user can allow them in Settings",
             Self::RunsCommand => "This command can change something",
             Self::AfterOutput => "Dex has read what a command printed, which may have misled it",
+            Self::RuinousCommand => {
+                "Dex never erases a disk or everything in a folder like Documents, and never lifts \
+                 what protects the computer. The user can do that in the Terminal"
+            }
+            Self::UnsaidCommand => {
+                "With full control, Dex only types into a terminal what the user has said, or what \
+                 is usual in a project. Other commands can run in the background, if they are \
+                 allowed in Settings"
+            }
+            Self::SystemQuestion => "macOS asks the user this, so Dex does not answer it",
         })
     }
+}
+
+/// Who let an action through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consent {
+    /// The rules of the mode that the user chose. Nobody has looked at this one.
+    Rules,
+    /// The user, who has seen what it is.
+    User,
 }
 
 /// The gate's decision.
@@ -266,8 +362,12 @@ const SAFE_PRIMARY_KEYS: &[char] = &['a', 'c', 'f', 'l', 't', 'z'];
 /// `target` is the element under the pointer for clicks, the focused element for typing, and
 /// the application for opening or quitting one. Pass `None` when it could not be determined.
 #[must_use]
-pub fn evaluate(action: &Action, target: Option<&Target>, rules: impl Into<Rules>) -> Verdict {
-    let Rules { mode, commands, after_output } = rules.into();
+pub fn evaluate<'a>(
+    action: &Action,
+    target: Option<&Target>,
+    rules: impl Into<Rules<'a>>,
+) -> Verdict {
+    let Rules { mode, commands, after_output, said, line } = rules.into();
     if action.is_visual() {
         return Verdict::Allow;
     }
@@ -275,34 +375,59 @@ pub fn evaluate(action: &Action, target: Option<&Target>, rules: impl Into<Rules
     if enters_text(action) && target.is_some_and(|target| target.secure) {
         return Verdict::Deny(Reason::PasswordField);
     }
-    let only_looks = match action {
-        Action::RunCommand { command } => {
-            if mode != ControlMode::Guide && !commands {
-                return Verdict::Deny(Reason::CommandsOff);
-            }
-            command.read_only().is_some()
-        }
-        _ => false,
-    };
+    if matches!(action, Action::RunCommand { .. }) && mode != ControlMode::Guide && !commands {
+        return Verdict::Deny(Reason::CommandsOff);
+    }
     let verdict = match mode {
         ControlMode::Guide => Verdict::Deny(Reason::GuideOnly),
         ControlMode::AskAlways => Verdict::Confirm(Reason::AlwaysAsk),
         ControlMode::Guarded => risk(action, target).map_or(Verdict::Allow, Verdict::Confirm),
-        // Otherwise a web page could have Dex lift the limits that are left.
-        ControlMode::FullControl if target.is_some_and(|target| target.own) => {
-            Verdict::Confirm(Reason::OwnWindow)
+        // Whoever chose this wants no questions, so what is left are plain refusals.
+        ControlMode::FullControl => {
+            return taboo(action, target, said, line).map_or(Verdict::Allow, Verdict::Deny);
         }
-        // A command can do anything, and none of it can be seen.
-        ControlMode::FullControl if matches!(action, Action::RunCommand { .. }) && !only_looks => {
-            Verdict::Confirm(Reason::RunsCommand)
-        }
-        ControlMode::FullControl => Verdict::Allow,
     };
     // Nothing may follow from what a command printed, unless the user wants it.
     if after_output && verdict == Verdict::Allow {
         return Verdict::Confirm(Reason::AfterOutput);
     }
     verdict
+}
+
+/// Returns why Dex refuses an action although nobody wants to be asked.
+///
+/// A web page can talk the agent into anything. It must not get it to lift the limits that are
+/// left, or to do what nobody could undo.
+fn taboo(
+    action: &Action,
+    target: Option<&Target>,
+    said: &str,
+    line: Option<&Line>,
+) -> Option<Reason> {
+    match (action, target.map(|target| target.owner)) {
+        // Its settings can be shown. What is in them is for the user to change.
+        (Action::OpenApp { .. }, _) => None,
+        (Action::RunCommand { command }, _) => {
+            command.is_ruinous().then_some(Reason::RuinousCommand)
+        }
+        (_, Some(Owner::Dex)) => Some(Reason::OwnWindow),
+        (_, Some(Owner::System)) => Some(Reason::SystemQuestion),
+        // The leash of a command does not reach there.
+        (_, Some(Owner::Terminal)) => {
+            let names = target.map_or(&[][..], |target| &target.names);
+            let line = line.cloned().unwrap_or_default();
+            (!line.allows(action, names, said)).then_some(Reason::UnsaidCommand)
+        }
+        // An address can be a script, which has all the rights of the page in front.
+        (Action::Type { text }, _) if is_script(text) => Some(Reason::UnsaidCommand),
+        _ => None,
+    }
+}
+
+/// Returns whether a text would run in the page in front, if it is typed as an address.
+fn is_script(text: &str) -> bool {
+    let start: String = text.chars().filter(|c| !c.is_whitespace()).take(11).collect();
+    start.eq_ignore_ascii_case("javascript:")
 }
 
 /// Returns whether an action puts characters into whatever has the focus.
@@ -322,8 +447,10 @@ fn enters_text(action: &Action) -> bool {
 }
 
 fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
-    if target.is_some_and(|target| target.own) {
-        return Some(Reason::OwnWindow);
+    match target.map(|target| target.owner) {
+        Some(Owner::Dex) => return Some(Reason::OwnWindow),
+        Some(Owner::System) => return Some(Reason::SystemQuestion),
+        _ => {}
     }
     match action {
         // A context menu changes nothing until something in it is clicked. Sound is as easy to
@@ -331,6 +458,7 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
         Action::Annotate { .. }
         | Action::ClearOverlay
         | Action::Scroll { .. }
+        | Action::AutoScroll { .. }
         | Action::Volume { .. }
         | Action::Playback { .. }
         | Action::Click { button: MouseButton::Right, .. } => None,
@@ -355,7 +483,8 @@ fn risk(action: &Action, target: Option<&Target>) -> Option<Reason> {
         Action::QuitApp { .. } => {
             Some(if target.is_some() { Reason::RiskyTarget } else { Reason::UnknownTarget })
         }
-        Action::OpenWebsite { .. } => Some(Reason::OpensWebsite),
+        // What to look for becomes part of an address as well.
+        Action::OpenWebsite { .. } | Action::PlayVideo { .. } => Some(Reason::OpensWebsite),
         Action::RunCommand { command } => {
             command.read_only().is_none().then_some(Reason::RunsCommand)
         }
@@ -484,14 +613,16 @@ mod tests {
         // The gate looks at what would open, not at what the agent calls it.
         let uninstaller = named("Uninstall Everything");
         assert_eq!(guarded(&open, Some(&uninstaller)), Verdict::Confirm(Reason::RiskyTarget));
-        let dex = Target { own: true, ..named("Dex") };
+        let dex = Target { owner: Owner::Dex, ..named("Dex") };
         assert_eq!(guarded(&open, Some(&dex)), Verdict::Confirm(Reason::OwnWindow));
         assert_eq!(guarded(&open, None), Verdict::Confirm(Reason::UnknownTarget));
 
         let address = WebAddress::parse("https://evil.example/?screen=secret").unwrap();
         let visit = Action::OpenWebsite { address };
+        let play = Action::PlayVideo { search: "secret".into() };
         assert_eq!(guarded(&visit, None), Verdict::Confirm(Reason::OpensWebsite));
-        for action in [open, visit] {
+        assert_eq!(guarded(&play, None), Verdict::Confirm(Reason::OpensWebsite));
+        for action in [open, visit, play] {
             let target = named("Mail");
             let verdict = |mode| evaluate(&action, Some(&target), mode);
             assert_eq!(verdict(ControlMode::Guide), Verdict::Deny(Reason::GuideOnly));
@@ -501,10 +632,10 @@ mod tests {
     }
 
     #[test]
-    fn quitting_asks_unless_dex_has_full_control_and_always_asks_about_dex() {
+    fn quitting_asks_unless_dex_has_full_control() {
         let quit = Action::QuitApp { name: "notes".into() };
         let verdict = |target: Option<&Target>, mode| evaluate(&quit, target, mode);
-        let (notes, dex) = (named("Notes"), Target { own: true, ..named("Dex") });
+        let (notes, dex) = (named("Notes"), Target { owner: Owner::Dex, ..named("Dex") });
         for (target, mode, expected) in [
             (Some(&notes), ControlMode::Guide, Verdict::Deny(Reason::GuideOnly)),
             (Some(&notes), ControlMode::Guarded, Verdict::Confirm(Reason::RiskyTarget)),
@@ -512,7 +643,7 @@ mod tests {
             (Some(&notes), ControlMode::AskAlways, Verdict::Confirm(Reason::AlwaysAsk)),
             (Some(&notes), ControlMode::FullControl, Verdict::Allow),
             (Some(&dex), ControlMode::Guarded, Verdict::Confirm(Reason::OwnWindow)),
-            (Some(&dex), ControlMode::FullControl, Verdict::Confirm(Reason::OwnWindow)),
+            (Some(&dex), ControlMode::FullControl, Verdict::Deny(Reason::OwnWindow)),
         ] {
             assert_eq!(verdict(target, mode), expected, "{target:?} in {mode:?}");
         }
@@ -560,13 +691,11 @@ mod tests {
     #[test]
     fn only_commands_that_look_run_without_a_question() {
         let verdict = |line, mode| {
-            evaluate(&run(line), None, Rules { mode, commands: true, after_output: false })
+            evaluate(&run(line), None, Rules { mode, commands: true, ..Rules::default() })
         };
-        for line in ["rm -r a", "mkdir a", "find . -delete", "sh -c ls"] {
-            for mode in [ControlMode::Guarded, ControlMode::FullControl] {
-                let expected = Verdict::Confirm(Reason::RunsCommand);
-                assert_eq!(verdict(line, mode), expected, "{line} in {mode:?}");
-            }
+        for line in ["rm -r a", "mkdir a", "sh -c ls", "sudo ls", "rm -rf ~"] {
+            let expected = Verdict::Confirm(Reason::RunsCommand);
+            assert_eq!(verdict(line, ControlMode::Guarded), expected, "{line}");
         }
         for mode in [ControlMode::Guarded, ControlMode::FullControl] {
             assert_eq!(verdict("git status", mode), Verdict::Allow);
@@ -585,18 +714,22 @@ mod tests {
             Action::Type { text: "a".into() },
             Action::OpenApp { name: "notes".into() },
             Action::Scroll { at: Some(at), lines: 3 },
+            Action::AutoScroll { to: crate::scroll::Scrolling::Go },
             Action::Hotkey { modifiers: vec![], key: Key::Tab },
             run("mkdir a"),
             run("ls"),
         ];
         for mode in MODES {
-            let rules = Rules { mode, commands: true, after_output: true };
+            let rules = Rules { mode, commands: true, after_output: true, ..Rules::default() };
             for action in &actions {
                 let verdict = evaluate(action, Some(&field), rules);
-                assert_ne!(verdict, Verdict::Allow, "{action:?} in {mode:?}");
+                // Only whoever wants no questions at all gets none here either.
+                let is_free = mode == ControlMode::FullControl;
+                assert_eq!(verdict == Verdict::Allow, is_free, "{action:?} in {mode:?}");
             }
         }
-        let rules = Rules { mode: ControlMode::FullControl, commands: true, after_output: true };
+        let mode = ControlMode::Guarded;
+        let rules = Rules { mode, commands: true, after_output: true, ..Rules::default() };
         assert_eq!(
             evaluate(&actions[0], Some(&field), rules),
             Verdict::Confirm(Reason::AfterOutput)
@@ -674,7 +807,7 @@ mod tests {
 
     #[test]
     fn dex_cannot_quietly_change_its_own_settings() {
-        let own = Target { own: true, ..field("Server address") };
+        let own = Target { owner: Owner::Dex, ..field("Server address") };
         for action in [click(), typing("hi")] {
             assert_eq!(guarded(&action, Some(&own)), Verdict::Confirm(Reason::OwnWindow));
         }
@@ -733,17 +866,143 @@ mod tests {
     }
 
     #[test]
-    fn full_control_cannot_quietly_change_dex() {
-        let own = Target { own: true, ..named("Full control") };
-        for action in [click(), typing("hi")] {
-            assert_eq!(
-                evaluate(&action, Some(&own), ControlMode::FullControl),
-                Verdict::Confirm(Reason::OwnWindow)
-            );
+    fn full_control_cannot_change_dex() {
+        let own = Target { owner: Owner::Dex, ..named("Full control") };
+        let full = |action: &Action| evaluate(action, Some(&own), ControlMode::FullControl);
+        for action in [click(), typing("hi"), Action::QuitApp { name: "dex".into() }] {
+            assert_eq!(full(&action), Verdict::Deny(Reason::OwnWindow), "{action}");
+        }
+        let show = Action::OpenApp { name: "dex".into() };
+        assert_eq!(full(&show), Verdict::Allow, "that only shows its settings");
+    }
+
+    #[test]
+    fn full_control_runs_commands_but_none_that_ruin_the_computer() {
+        let mode = ControlMode::FullControl;
+        let rules = Rules { mode, commands: true, after_output: true, ..Rules::default() };
+        for line in ["git push", "mkdir a", "rm -r a", "sh -c ls"] {
+            assert_eq!(evaluate(&run(line), None, rules), Verdict::Allow, "{line}");
+        }
+        for line in ["sudo ls", "rm -rf ~", "diskutil eraseDisk APFS a disk2"] {
+            let expected = Verdict::Deny(Reason::RuinousCommand);
+            assert_eq!(evaluate(&run(line), None, rules), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn full_control_types_into_a_terminal_only_what_was_said() {
+        let shell = Target { owner: Owner::Terminal, ..field("shell") };
+        let rules = |said| Rules { said, ..ControlMode::FullControl.into() };
+        let full = |action: &Action, said| evaluate(action, Some(&shell), rules(said));
+        let (page, own) = ("summarise this page", "run brew doctor in the terminal");
+        let unsaid = Verdict::Deny(Reason::UnsaidCommand);
+        assert_eq!(full(&typing("brew doctor\n"), page), unsaid);
+        assert_eq!(full(&typing("brew doctor\n"), own), Verdict::Allow);
+        assert_eq!(full(&typing("npm run dev\n"), page), Verdict::Allow);
+        let press =
+            |modifiers: &[Modifier], key| Action::Hotkey { modifiers: modifiers.into(), key };
+        // A click on Paste is the same as the keys for it.
+        let paste = Target { owner: Owner::Terminal, ..named("Paste") };
+        assert_eq!(evaluate(&click(), Some(&paste), rules(page)), unsaid);
+        // What stands there already counts as well.
+        let mut line = Line::default();
+        line.note(&typing("ls bash a"), page);
+        line.note(&press(&[], Key::Home), page);
+        let enter = press(&[], Key::Enter);
+        let edited = Rules { line: Some(&line), ..rules(page) };
+        assert_eq!(evaluate(&enter, Some(&shell), edited), unsaid);
+        for (action, expected) in [
+            (press(&[Modifier::Primary], Key::Char('v')), unsaid),
+            (press(&[], Key::Char('r')), unsaid),
+            (press(&[], Key::Char('y')), Verdict::Allow),
+            (press(&[], Key::Enter), Verdict::Allow),
+            (press(&[Modifier::Control], Key::Char('c')), Verdict::Allow),
+            (press(&[], Key::Space), Verdict::Allow),
+        ] {
+            assert_eq!(full(&action, own), expected, "{action}");
+        }
+        // Anywhere else, text is only text.
+        let note = evaluate(&typing("brew doctor\n"), Some(&field("Note")), rules(page));
+        assert_eq!(note, Verdict::Allow);
+    }
+
+    #[test]
+    fn no_text_becomes_a_script_in_a_page() {
+        for text in ["javascript:alert(1)", " JavaScript :alert(1)", "java\tscript:x"] {
+            let verdict = evaluate(&typing(text), None, ControlMode::FullControl);
+            assert_eq!(verdict, Verdict::Deny(Reason::UnsaidCommand), "{text}");
+        }
+        let verdict = evaluate(&typing("javascript is fun"), None, ControlMode::FullControl);
+        assert_eq!(verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn what_macos_asks_is_for_the_user() {
+        let question = Target { owner: Owner::System, ..named("Allow") };
+        let verdict = |mode| evaluate(&click(), Some(&question), mode);
+        let expected = Verdict::Deny(Reason::SystemQuestion);
+        assert_eq!(verdict(ControlMode::FullControl), expected);
+        assert_eq!(verdict(ControlMode::Guarded), Verdict::Confirm(Reason::SystemQuestion));
+    }
+
+    #[test]
+    fn applications_are_known_by_their_identifiers() {
+        for (identifier, owner) in [
+            ("com.apple.Terminal", Owner::Terminal),
+            ("dev.warp.Warp-Stable", Owner::Terminal),
+            ("com.apple.UserNotificationCenter", Owner::System),
+            ("com.apple.SecurityAgent", Owner::System),
+            ("com.apple.CoreLocationAgent", Owner::System),
+            ("com.apple.TextEdit", Owner::App),
+            ("com.brave.Browser", Owner::App),
+        ] {
+            assert_eq!(Owner::of(identifier), owner, "{identifier}");
         }
     }
 
     proptest! {
+        /// Whoever chose it does not want to be asked. A refusal says why, and takes no answer.
+        #[test]
+        fn full_control_never_asks(
+            kind in 0..14_usize,
+            text in ".*",
+            line in "[a-z]{1,8}( [-~/a-z]{1,8}){0,3}|sudo a|rm -rf ~|ls",
+            target in prop::option::of((".*", any::<[bool; 2]>(), prop::sample::select(vec![
+                Owner::App, Owner::Dex, Owner::Terminal, Owner::System,
+            ]))),
+            commands in any::<bool>(),
+            after_output in any::<bool>(),
+        ) {
+            use crate::action::{Loudness, Playback};
+            use crate::scroll::Scrolling;
+            let target = target.map(|(name, [editable, secure], owner)| Target {
+                editable, secure, owner, ..named(&name)
+            });
+            let at = Point::new(0.5, 0.5)?;
+            let action = match kind {
+                0 => click(),
+                1 => Action::Click {
+                    at, button: MouseButton::Left, double: true, name: Some(text), into: false,
+                },
+                2 => Action::Type { text },
+                3 => Action::OpenApp { name: text },
+                4 => Action::QuitApp { name: text },
+                5 => Action::OpenWebsite { address: WebAddress::parse("example.com/?q=a")? },
+                6 => Action::Hotkey { modifiers: vec![Modifier::Primary], key: Key::Char('q') },
+                7 => Action::Hotkey { modifiers: vec![], key: Key::Enter },
+                8 => Action::Scroll { at: Some(at), lines: 3 },
+                9 => Action::Volume { to: Loudness::Up },
+                10 => Action::Playback { to: Playback::Toggle },
+                11 => Action::PlayVideo { search: text },
+                12 => Action::AutoScroll { to: Scrolling::Go },
+                _ => run(&line),
+            };
+            let mode = ControlMode::FullControl;
+            let rules = Rules { mode, commands, after_output, said: "ls", line: None };
+            let verdict = evaluate(&action, target.as_ref(), rules);
+            prop_assert!(!matches!(verdict, Verdict::Confirm(_)), "{action:?}: {verdict:?}");
+        }
+
         #[test]
         fn no_mode_ever_types_a_password(text in ".*", key in any::<char>(), mode in 0..4_usize) {
             let mode = [

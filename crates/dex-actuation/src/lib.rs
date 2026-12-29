@@ -5,16 +5,26 @@
 //! that question through the accessibility API.
 
 mod accessibility;
+#[cfg(target_os = "macos")]
+mod agents;
 mod apps;
 mod commands;
 mod displays;
+mod followed;
 mod glide;
 mod input;
 #[cfg(target_os = "macos")]
 mod keymap;
+#[cfg(target_os = "macos")]
+mod leash;
 mod overrides;
+mod page;
+mod scroll;
 mod sound;
+mod video;
+mod wheel;
 
+use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
@@ -23,13 +33,15 @@ use dex_core::command::Output;
 use dex_core::event::{Cue, DesktopContext};
 use dex_core::geometry::DisplayId;
 use dex_core::kill::{Generation, KillSwitch};
-use dex_core::safety::Target;
+use dex_core::reading::Text;
+use dex_core::safety::{Consent, Target};
 use dex_core::settings::PointerSpeed;
 use tokio::sync::oneshot;
 
 pub use accessibility::{has_permission, request_permission};
 pub use apps::{AppSearch, FoundApp};
 pub use overrides::watch_overrides;
+pub use scroll::Lookout;
 
 /// An action could not be carried out.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -70,6 +82,21 @@ pub enum ActuationError {
     /// An application was asked to quit and has not done so.
     #[error("it has not quit yet. Something in it may not be saved, so have a look at it")]
     StillOpen,
+    /// There is nothing in front that could scroll.
+    #[error("there is nothing in front that Dex could scroll")]
+    NothingToScroll,
+    /// Somebody wants the next video where there is no feed.
+    #[error("this is no feed of short videos, so there is no next one. Look at the page")]
+    NoFeed,
+    /// The next video of a feed has not come.
+    #[error("the page does not go on to another video")]
+    NoNext,
+    /// Somebody wants a feed to go faster.
+    #[error("here each video plays to its end. Say \u{201c}next\u{201d} to skip one")]
+    NoPace,
+    /// A search has found no video.
+    #[error("the search is open, but Dex can't tell which video to start. Look at the page")]
+    NoVideo,
     /// There is no such program.
     // It does not say which, because this ends up in the history.
     #[error("there is no such program. Name it without its arguments, or give its full path")]
@@ -103,11 +130,12 @@ type Job = Box<dyn FnOnce(&mut input::Hands) + Send>;
 pub struct Desktop {
     jobs: Sender<Job>,
     kill: KillSwitch,
+    scroller: Arc<scroll::Scroller>,
 }
 
 impl Desktop {
     /// Starts the worker. It calls `on_cue` right before its hands do something else, and must
-    /// not be kept waiting by it.
+    /// not be kept waiting by it. The `lookout` hears of whatever scrolls by itself.
     ///
     /// # Errors
     ///
@@ -116,6 +144,7 @@ impl Desktop {
         kill: KillSwitch,
         manner: Manner,
         on_cue: impl Fn(Cue) + Send + 'static,
+        lookout: Lookout,
     ) -> Result<Self, ActuationError> {
         if !has_permission() {
             return Err(ActuationError::Denied);
@@ -131,7 +160,15 @@ impl Desktop {
                 }
             })
             .map_err(|error| ActuationError::Input(error.to_string()))?;
-        Ok(Self { jobs, kill })
+        Ok(Self { jobs, kill, scroller: Arc::new(scroll::Scroller::new(lookout)) })
+    }
+
+    /// Returns one whose worker is gone, for tests without a permission.
+    #[cfg(test)]
+    fn without_hands(lookout: Lookout) -> Self {
+        let (jobs, _) = channel();
+        let scroller = Arc::new(scroll::Scroller::new(lookout));
+        Self { jobs, kill: KillSwitch::default(), scroller }
     }
 
     /// Turns to a display: the positions of what comes next are on that one. `None` stands for the
@@ -152,7 +189,8 @@ impl Desktop {
 
     /// Carries out an action on `target`, which is what [`Self::target_of`] returned when the
     /// action was approved, unless `generation` has been cancelled. A command returns what it
-    /// printed; it runs beside everything else, and never touches the mouse or the keyboard.
+    /// printed; it runs beside everything else, never touches the mouse or the keyboard, and is
+    /// locked in unless the user has seen it.
     ///
     /// # Errors
     ///
@@ -164,13 +202,40 @@ impl Desktop {
         &self,
         action: Action,
         target: Option<Target>,
+        consent: Consent,
         generation: Generation,
     ) -> Result<Option<Output>, ActuationError> {
+        if scroll::disturbs(&action) {
+            self.scroller.stop();
+        }
+        if let Action::AutoScroll { to } = action {
+            return scroll::change(self, to, generation).await.map(|()| None);
+        }
         if let Action::RunCommand { command } = action {
-            return commands::run(command, &self.kill, generation).await.map(Some);
+            return commands::run(command, consent, &self.kill, generation).await.map(Some);
+        }
+        if let Action::PlayVideo { search } = action {
+            return video::play(self, &search, generation).await.map(|()| None);
         }
         self.run(move |hands| hands.perform(&action, target.as_ref(), generation)).await??;
         Ok(None)
+    }
+
+    /// Returns all of the text of the page or document in front, also what is scrolled out of sight,
+    /// or `None` if the application does not hand it out. Nothing on the screen changes.
+    pub async fn read(&self) -> Option<Text> {
+        // Not where the hands work, because a long page takes a while.
+        tokio::task::spawn_blocking(page::read).await.ok().flatten()
+    }
+
+    /// Returns the address of the web page in front, if there is one.
+    pub async fn address(&self) -> Option<String> {
+        self.run(|_| page::address()).await.ok().flatten()
+    }
+
+    /// Returns the identifier of the application in front, if it has one.
+    pub async fn front(&self) -> Option<String> {
+        self.run(|_| apps::front()).await.ok().flatten()
     }
 
     /// Returns the UI element or application `action` would affect, or `None` if that is unclear.
@@ -209,6 +274,17 @@ impl Desktop {
         })
         .await
         .unwrap_or_default()
+    }
+
+    /// Tells the hands that somebody has begun to speak, and that this ends whatever scrolls. If they
+    /// only want it in another way, it goes on from there.
+    pub fn interrupt(&self) {
+        self.scroller.interrupt();
+    }
+
+    /// Tells the hands that the user wants what was interrupted to be over.
+    pub fn forget(&self) {
+        self.scroller.forget();
     }
 
     async fn run<T: Send + 'static>(

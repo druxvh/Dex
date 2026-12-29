@@ -8,6 +8,7 @@ use ts_rs::TS;
 
 use crate::command::Command;
 use crate::geometry::{Point, Rect};
+use crate::scroll::Scrolling;
 use crate::web::WebAddress;
 
 /// Identifies one action for confirmation, cancellation and logging.
@@ -149,6 +150,11 @@ pub enum Action {
         #[schemars(with = "String")]
         address: WebAddress,
     },
+    /// Find a song or a video on YouTube, and start it.
+    PlayVideo {
+        /// What to look for.
+        search: String,
+    },
     /// Type text into the focused field.
     Type {
         /// Literal text to type.
@@ -170,6 +176,12 @@ pub enum Action {
         at: Option<Point>,
         /// Lines to scroll. Positive scrolls down.
         lines: i32,
+    },
+    /// Scroll by itself from now on, until somebody stops it: a page glides, and a feed of short
+    /// videos goes on after each of them.
+    AutoScroll {
+        /// What is to happen with it.
+        to: Scrolling,
     },
     /// Change how loud the computer is.
     Volume {
@@ -214,6 +226,8 @@ impl fmt::Display for Action {
             Self::QuitApp { .. } => f.write_str("Quit an application"),
             // The rest of the address can hold what the user searches for.
             Self::OpenWebsite { address } => write!(f, "Open {}", address.site()),
+            // Nor does the history learn what they like to hear.
+            Self::PlayVideo { .. } => f.write_str("Play a video from youtube.com"),
             Self::Type { text } => write!(f, "Type {} characters", text.chars().count()),
             Self::Hotkey { modifiers, key } => {
                 f.write_str("Press ")?;
@@ -227,6 +241,7 @@ impl fmt::Display for Action {
             }
             Self::Scroll { lines, .. } if *lines < 0 => f.write_str("Scroll up"),
             Self::Scroll { .. } => f.write_str("Scroll down"),
+            Self::AutoScroll { to } => to.fmt(f),
             Self::Volume { to } => match to {
                 Loudness::Up => f.write_str("Turn the volume up"),
                 Loudness::Down => f.write_str("Turn the volume down"),
@@ -279,5 +294,7 @@ mod tests {
         assert_eq!(shown, "Type 7 characters");
         let address = WebAddress::parse("www.google.com/search?q=hunter2").unwrap();
         assert_eq!(Action::OpenWebsite { address }.to_string(), "Open google.com");
+        let play = Action::PlayVideo { search: "hunter2".into() };
+        assert_eq!(play.to_string(), "Play a video from youtube.com");
     }
 }

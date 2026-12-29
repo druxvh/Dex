@@ -133,6 +133,12 @@ const NOT_SEARCHED: [&str; 20] = [
 ];
 /// Longest search, in words.
 const MAX_SEARCHED: usize = 12;
+/// Verbs that begin something else to do, after "and".
+const SPOKEN_VERBS: [&str; 26] = [
+    "turn", "set", "write", "type", "send", "click", "press", "search", "google", "find", "look",
+    "show", "tell", "make", "create", "add", "move", "scroll", "read", "pause", "stop", "mute",
+    "play", "start", "skip", "put",
+];
 
 /// Shortcuts that people say. They mean the same in every application that knows them.
 const SHORTCUTS: &[(&[&str], &[Modifier], Key)] = &[
@@ -215,6 +221,109 @@ const PLAY: &[&str] = &[
 ];
 const TOGGLE: &[&str] = &["play pause", "play or pause"];
 
+/// What is in front, or was a moment ago, if somebody wants it to play. "Play music" is for any.
+const PAUSED: [&str; 9] =
+    ["song", "track", "video", "movie", "film", "podcast", "episode", "audio", "clip"];
+/// Words that begin the rest of a request, and no title: "play the video from the beginning".
+const NO_TITLE: [&str; 9] = ["from", "at", "on", "in", "with", "until", "for", "to", "of"];
+
+/// Words that say nothing about which one is meant.
+const VAGUE: [&str; 11] = [
+    "the",
+    "a",
+    "an",
+    "trailer",
+    "playlist",
+    "recording",
+    "show",
+    "series",
+    "album",
+    "mix",
+    "radio",
+];
+
+/// What people say if any song will do, and what Dex looks for then.
+const ANYTHING: [&str; 16] = [
+    "music",
+    "some music",
+    "a song",
+    "some song",
+    "some songs",
+    "any song",
+    "any songs",
+    "any music",
+    "songs",
+    "something",
+    "anything",
+    "something nice",
+    "a video",
+    "some video",
+    "some videos",
+    "a random song",
+];
+const POPULAR: &str = "popular songs";
+/// Words before a title that say nothing about it.
+const TITLED: [&str; 12] = [
+    "me",
+    "us",
+    "some",
+    "the song",
+    "a song called",
+    "a song named",
+    "a song by",
+    "songs by",
+    "song",
+    "the video",
+    "a video of",
+    "music by",
+];
+/// Words that a title has only if they mean something on the screen, or a game.
+const NOT_PLAYED: [&str; 31] = [
+    "this",
+    "that",
+    "these",
+    "those",
+    "it",
+    "them",
+    "here",
+    "there",
+    "my",
+    "first",
+    "second",
+    "third",
+    "last",
+    "next",
+    "previous",
+    "another",
+    "again",
+    "selected",
+    "current",
+    "result",
+    "results",
+    "game",
+    "games",
+    "chess",
+    "sudoku",
+    "wordle",
+    "solitaire",
+    "click",
+    "tell",
+    "screen",
+    "tab",
+];
+/// Where a song is. Dex can start one on the first two by itself.
+const PLAYERS: [(&str, bool); 9] = [
+    ("youtube", true),
+    ("youtube music", true),
+    ("spotify", false),
+    ("apple music", false),
+    ("music app", false),
+    ("soundcloud", false),
+    ("netflix", false),
+    ("prime video", false),
+    ("vlc", false),
+];
+
 /// What can stand before the number of a volume, and after it.
 const VOLUME_TO: [&str; 6] = [
     "volume",
@@ -240,7 +349,10 @@ pub fn read(text: &str, installed: &[String]) -> Option<Vec<Action>> {
         return None;
     }
     let words = words(without_name(text));
-    if words.is_empty() || words.len() > MAX_WORDS {
+    // "And then open Notes" goes on with something that has been said before.
+    let links = ["also", "and", "then"];
+    let start = words.iter().position(|word| !links.contains(&word.text.as_str()))?;
+    if words.len() > MAX_WORDS {
         return None;
     }
     let mut names: Vec<&str> = installed.iter().map(String::as_str).collect();
@@ -248,7 +360,7 @@ pub fn read(text: &str, installed: &[String]) -> Option<Vec<Action>> {
     names.sort_unstable();
     names.dedup();
     let mut reader = Reader { names, dead_ends: HashSet::new() };
-    let actions = reader.commands(&words, 0, None)?;
+    let actions = reader.commands(&words, start, None)?;
     (!actions.is_empty()).then_some(actions)
 }
 
@@ -338,6 +450,13 @@ impl Reader<'_> {
                 continue;
             }
             if let Some(rest) = self.commands(words, next, verb) {
+                let is_youtube = |address: &WebAddress| address.site() == "youtube.com";
+                // Looking for a song opens the page by itself, and one is enough.
+                let action = action.filter(|action| {
+                    !matches!((action, rest.first()),
+                        (Action::OpenWebsite { address }, Some(Action::PlayVideo { .. }))
+                            if is_youtube(address))
+                });
                 return Some(action.into_iter().chain(rest).collect());
             }
         }
@@ -355,6 +474,9 @@ impl Reader<'_> {
         if action.is_some() {
             return Some((action, None));
         }
+        if let Some(wanted) = after(text, "play") {
+            return Some((Some(self.play(wanted)?), None));
+        }
         let begun = VERBS.iter().filter_map(|(words, verb)| Some((after(text, words)?, *verb)));
         begun
             .chain(before.map(|verb| (text, verb)))
@@ -364,6 +486,46 @@ impl Reader<'_> {
                 let is_name = self.on(Verb::Open, text).is_some();
                 Some((Some(search(text).filter(|_| !is_name)?), None))
             })
+    }
+
+    /// Reads what comes after "play": "Shape of You on YouTube", "some jazz".
+    fn play(&self, wanted: &str) -> Option<Action> {
+        // "Play the music" goes on with it. "Play music" is for some other.
+        let own = after(wanted, "the").or_else(|| after(wanted, "my"));
+        if own == Some("music") || PAUSED.contains(&own.unwrap_or(wanted)) {
+            return Some(Action::Playback { to: Playback::Play });
+        }
+        let place = ["on ", "in ", "from "].iter().find_map(|link| {
+            let (words, place) = wanted.rsplit_once(link)?;
+            let place = after(place, "the").unwrap_or(place);
+            PLAYERS.iter().find(|(name, _)| *name == place).map(|(_, can)| (words, *can))
+        });
+        let (words, can_start) = place.unwrap_or((wanted, true));
+        let mut words = words.trim_end();
+        if !can_start || wanted.is_empty() {
+            return None;
+        }
+        if words.is_empty() || ANYTHING.contains(&words) {
+            return Some(Action::PlayVideo { search: POPULAR.to_owned() });
+        }
+        while let Some(rest) = TITLED.iter().find_map(|before| after(words, before)) {
+            words = rest;
+        }
+        let all: Vec<&str> = words.split(' ').collect();
+        let is_title = !words.is_empty()
+            && all.len() <= MAX_SEARCHED
+            && !NO_TITLE.contains(&all[0])
+            && !all.iter().any(|word| NOT_PLAYED.contains(word))
+            && !all.iter().all(|word| VAGUE.contains(word))
+            // "Rock and roll" is one, and "jazz and open Notes" is a song and something to do.
+            && (1..all.len()).filter(|at| LINKS.contains(&all[at - 1])).all(|at| {
+                let rest = all[at..].join(" ");
+                let begins = VERBS.iter().any(|(verb, _)| after(&rest, verb).is_some());
+                let is_short = all.len() - at <= 2;
+                is_short && !begins && !SPOKEN_VERBS.contains(&all[at])
+                    && self.command(&rest, None).is_none()
+            });
+        is_title.then(|| Action::PlayVideo { search: words.to_owned() })
     }
 
     /// Returns what a verb does to what `name` names.
@@ -610,6 +772,7 @@ mod tests {
             ("open Safari, Notes and Spotify", three()),
             ("Open Safari, Notes, and Spotify.", three()),
             ("open Safari and Notes and then Spotify", three()),
+            ("And then open Notes.", vec![open("Notes")]),
             ("Please open Safari. Then open Notes, and Spotify too.", three()),
             ("Open Safari & Notes, open Spotify", three()),
             ("open Rock and Roll and Notes", vec![open("Rock and Roll"), open("Notes")]),
@@ -735,6 +898,65 @@ mod tests {
     }
 
     #[test]
+    fn songs_and_videos_are_looked_for_and_started() {
+        let play = |search: &str| Action::PlayVideo { search: search.into() };
+        understood([
+            ("Play Shape of You", vec![play("shape of you")]),
+            (
+                "Hey Dex, play Shape of You by Ed Sheeran on YouTube.",
+                vec![play("shape of you by ed sheeran")],
+            ),
+            ("open YouTube and play Shape of You", vec![play("shape of you")]),
+            ("Open YouTube and play some song.", vec![play(POPULAR)]),
+            ("play some music", vec![play(POPULAR)]),
+            ("play on YouTube", vec![play(POPULAR)]),
+            ("play me some jazz", vec![play("jazz")]),
+            ("play a song called Halo please", vec![play("halo")]),
+            ("play songs by Arijit Singh on YouTube Music", vec![play("arijit singh")]),
+            ("play rock and roll", vec![play("rock and roll")]),
+            ("play One Dance", vec![play("one dance")]),
+            ("play the Oppenheimer trailer", vec![play("the oppenheimer trailer")]),
+            ("play Beauty and the Beast", vec![play("beauty and the beast")]),
+            ("play lofi and open Notes", vec![play("lofi"), open("Notes")]),
+            (
+                "open Notes and play lofi beats and volume 40",
+                vec![open("Notes"), play("lofi beats"), volume(Loudness::Percent(40))],
+            ),
+            ("play the music", vec![playback(Playback::Play)]),
+            ("play the video", vec![playback(Playback::Play)]),
+            ("play video", vec![playback(Playback::Play)]),
+            ("play the movie", vec![playback(Playback::Play)]),
+            ("play my podcast", vec![playback(Playback::Play)]),
+        ]);
+        for text in [
+            "play this",
+            "play it again",
+            "play the first one",
+            "play the next song",
+            "play my playlist",
+            "play the playlist",
+            "play the trailer",
+            "play the song from the beginning",
+            "play the video at double speed",
+            "play the top result",
+            "play the selected video",
+            "play it cool",
+            "play a game",
+            "play chess with me",
+            "play halo on Spotify",
+            "play halo in the living room and dim the lights",
+            "play lofi and write a poem",
+            "play lofi and turn off the lights",
+            "search YouTube for lofi and play the first one",
+        ] {
+            let found = read(text, &installed());
+            let plays = |action: &Action| matches!(action, Action::PlayVideo { .. });
+            assert!(!found.iter().flatten().any(plays), "{text}: {found:?}");
+        }
+        assert!(!is_harmless(&[play("shape")]), "the rest of the title may still come");
+    }
+
+    #[test]
     fn one_unclear_word_leaves_all_of_it_to_the_model() {
         for text in [
             "",
@@ -777,8 +999,6 @@ mod tests {
             "open .mail",
             "set the volume to something nice",
             "turn it up",
-            "play some jazz",
-            "play music",
             "pause for a moment",
             "scroll",
             "scroll down to the comments",
@@ -814,7 +1034,7 @@ mod tests {
                  "please", "now", "just", "ok", "then", "also", "plus", "too", "undo", "paste",
                  "copy", "reload", "refresh", ","].contains(&word)
             };
-            if read(&text, &installed()).is_some() {
+            if read(&text, &installed()).is_some() && !words.iter().any(|word| word == "play") {
                 for word in words {
                     // A word that means nothing here is never skipped in silence.
                     prop_assert!(known(&word) || installed().iter().any(|name| {

@@ -7,16 +7,19 @@ mod actuate;
 mod approvals;
 pub mod apps;
 mod downlink;
+mod lookups;
+mod media;
 pub mod permissions;
 mod say;
+mod sound;
 mod voice;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use dex_actuation::{Desktop, Manner, watch_overrides};
+use dex_actuation::{Desktop, Lookout, Manner, watch_overrides};
 use dex_agent::ServiceError;
 use dex_agent::agent::Agent;
 use dex_agent::model::Model;
@@ -24,19 +27,21 @@ use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
 use dex_core::event::{
-    AgentState, Attention, Caption, ClientMessage, Cue, DesktopContext, Event, Speaker as Who,
+    Abilities, AgentState, Attention, Caption, ClientMessage, Cue, DesktopContext, Event, Finding,
+    Query, Speaker as Who,
 };
 use dex_core::geometry::{DisplayId, Rect};
 use dex_core::kill::{Generation, KillSwitch};
 use dex_core::media::Frame;
 use dex_core::safety::{ControlMode, Rules};
+use dex_core::scroll::Motion;
 use dex_core::settings::{
     Connection, InvalidSettings, KeySlot, Listening, Settings, Transcriber, Voice as VoiceSetting,
 };
 use dex_perception::audio::{self, Audio, Heard, Speaker};
 use dex_perception::gate::Start;
 use dex_perception::playback;
-use dex_perception::screen::{Drawings, ScreenCapture};
+use dex_perception::screen::{Drawings, Glance, ScreenCapture};
 use dex_transport::livekit::{JoinError, RoomConfig, join_as_desktop};
 use dex_transport::{DesktopEnd, Uplink};
 use secrecy::{ExposeSecret, SecretString};
@@ -49,6 +54,7 @@ use tracing::{info, warn};
 use crate::actuate::actuate;
 use crate::approvals::Approvals;
 use crate::downlink::{Downlink, Voice};
+use crate::lookups::Lookups;
 use crate::voice::Narrator;
 
 /// Time between two looks at the frontmost application: at least the pause, and then until the
@@ -62,9 +68,18 @@ const APPS_PAUSE: Duration = Duration::from_secs(5);
 /// Longest list of applications, so that it fits into one message to a remote agent.
 const MAX_APPS_BYTES: usize = 8_000;
 
+/// Longest text of a page for a remote agent, for the same reason. Its letters can take twice as
+/// much on the way.
+const MAX_REMOTE_TEXT: usize = 6_000;
+
 /// Longest time to find out where the user is. Somebody waits for a window.
 const COMING: Duration = Duration::from_millis(250);
 
+/// Longest time that an answer covers the screen.
+const CARD: Duration = Duration::from_mins(3);
+
+/// How many of the last things that the user said can be meant by what Dex does now.
+const SAID: usize = 3;
 /// How long the user can go on without Dex's name after it has done something.
 const FOLLOW_UP: Duration = Duration::from_secs(8);
 /// How long Dex keeps looking at the screen once it is idle.
@@ -111,7 +126,12 @@ struct Shared {
     hushes: AtomicU64,
     /// Dex has asked something since the user last spoke to it.
     asks: AtomicBool,
+    /// The last few things that the user has said or written to Dex.
+    said: Mutex<VecDeque<String>>,
     approvals: Approvals,
+    lookups: Lookups,
+    /// What the Mac plays, on its way to the agent.
+    listening: sound::Listening,
     session: Mutex<Option<Session>>,
     /// The display that Dex looks at and draws on. `None` is the main one.
     display: watch::Sender<Option<DisplayId>>,
@@ -135,6 +155,8 @@ struct Session {
     uplink: mpsc::Sender<Uplink>,
     speaker: Option<Speaker>,
     desktop: Option<Desktop>,
+    /// The agent is somewhere else.
+    is_remote: bool,
     ended: CancellationToken,
 }
 
@@ -172,13 +194,72 @@ impl Shared {
         Stay(&self.stays)
     }
 
-    /// Notes whether Dex asks the user something. More can follow: "Should I? Just say yes."
-    fn note_question(&self, caption: &Caption) {
+    /// Finds out something for the agent, and sends it back. The session goes on meanwhile.
+    fn find(self: &Arc<Self>, id: ActionId, query: Query) {
+        let Some(session) = self.session() else { return };
+        let shared = Arc::clone(self);
+        session.runtime.clone().spawn(async move {
+            let finding = shared.found(&session, id, query).await.unwrap_or_default();
+            let _ =
+                session.uplink.send(Uplink::Message(ClientMessage::Found { id, finding })).await;
+        });
+    }
+
+    async fn found(
+        self: &Arc<Self>,
+        session: &Session,
+        id: ActionId,
+        query: Query,
+    ) -> Option<Finding> {
+        match query {
+            Query::Answer { text } => {
+                let answer = self.lookups.ask(id);
+                self.bus.publish(Event::Lookup { id, text });
+                answer.await.map(|say| Finding::Answer { say })
+            }
+            Query::Page => {
+                let mut text = session.desktop.as_ref()?.read().await?;
+                if session.is_remote {
+                    text.cut(MAX_REMOTE_TEXT);
+                }
+                Some(Finding::Page { text })
+            }
+            Query::Sound { generation } => Some(sound::share(self, session, id, generation).await),
+        }
+    }
+
+    /// Notes what the user says, and whether Dex asks them something. More can follow: "Should I?
+    /// Just say yes."
+    fn note(&self, caption: &Caption) {
         if caption.speaker == Who::User {
             self.asks.store(false, Ordering::Relaxed);
+            let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+            said.push_back(caption.delta.clone());
+            let too_many = said.len().saturating_sub(SAID);
+            said.drain(..too_many);
         } else if caption.delta.contains('?') {
             self.asks.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Returns the user's own words, as far as they still matter.
+    fn said(&self) -> String {
+        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        said.iter().map(String::as_str).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Returns whether the user has just asked for one of these keys to be pressed. "Play some K-pop"
+    /// has a "k" in it as well.
+    fn wants_pressed(&self, keys: &[&str]) -> bool {
+        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = said.back().map_or_default(|said| said.to_lowercase());
+        let words: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).collect();
+        words.iter().enumerate().any(|(at, word)| {
+            let rest = &words[at + 1..];
+            let rest = rest.strip_prefix(&["the"]).unwrap_or(rest);
+            ["press", "hit", "push", "tap"].contains(word)
+                && rest.first().is_some_and(|key| keys.contains(key))
+        })
     }
 
     fn hushes(&self) -> u64 {
@@ -197,13 +278,15 @@ impl Shared {
     fn stop_now(&self) {
         // Even if the message never arrives, the agent's actions are already stale.
         self.kill.trigger();
+        self.listening.end_any();
         self.fall_silent(ClientMessage::Cancel);
     }
 
     /// Stops because the user said so. The agent knows, and gets back what to do instead.
     ///
     /// Does nothing if everything since `asked` was stopped already, because then nothing may
-    /// start again either.
+    /// start again either. If Dex listens to the Mac, the agent has ended that before, or goes on with it
+    /// for a question about it.
     fn stop_for(&self, then: Option<String>, asked: Generation) {
         if let Some(generation) = self.kill.renew(asked) {
             self.fall_silent(ClientMessage::Stopped { generation, then });
@@ -213,6 +296,9 @@ impl Shared {
     fn fall_silent(&self, message: ClientMessage) {
         self.hush();
         let Some(session) = self.session() else { return };
+        if let Some(desktop) = &session.desktop {
+            desktop.forget();
+        }
         self.bus.publish(Event::Killed);
         session.runtime.spawn(async move {
             let _ = session.uplink.send(Uplink::Message(message)).await;
@@ -371,11 +457,34 @@ impl Engine {
         session.uplink.send(Uplink::Message(message)).await.is_ok()
     }
 
+    /// Tells the agent that there is somebody who answers [`Event::Lookup`] with
+    /// [`Self::answer`]. Holds from the next session on.
+    pub fn offer_answers(&self) {
+        self.shared.lookups.offer();
+    }
+
+    /// Answers a [`Event::Lookup`] with what Dex is to say, or with `None` if it is nothing that
+    /// can be worked out.
+    pub fn answer(&self, id: ActionId, say: Option<String>) {
+        self.shared.lookups.answer(id, say);
+    }
+
     /// Approves or rejects the action the user is being asked about.
     ///
     /// Returns `false` if that question is no longer open.
     pub fn resolve(&self, id: ActionId, approve: bool) -> bool {
         self.shared.approvals.resolve(id, approve)
+    }
+
+    /// Tells screen capture that an answer covers the screen, or that it is gone. Until then there
+    /// are no pictures, and whoever needs one waits for the first without it. An agent somewhere else
+    /// can't do that: it never hears that there is none, so it gets them as they are.
+    pub fn set_card(&self, shows: bool) {
+        let shows = shows && !self.shared.session().is_some_and(|session| session.is_remote);
+        self.drawings.send_modify(|drawings| {
+            // If nobody says that it is gone, Dex is not blind forever.
+            drawings.card = shows.then(|| std::time::Instant::now() + CARD);
+        });
     }
 
     /// Tells screen capture which part of the screen the notch covers.
@@ -430,8 +539,12 @@ impl Engine {
         if !remote {
             loops.spawn(doze(shown, rest));
         }
-        let capture =
-            if sees { self.watch_screen(&screen, awake.clone(), &problems) } else { None };
+        let glance = Glance::default();
+        let capture = if sees {
+            self.watch_screen(&screen, awake.clone(), glance.clone(), &problems)
+        } else {
+            None
+        };
         // Simple requests need no model, so they work without one. But only somebody who has one
         // has to know what does not work.
         let manner = Manner {
@@ -439,14 +552,16 @@ impl Engine {
             // It could not tell which display a picture shows.
             only_main: remote,
         };
-        let desktop = self.open_desktop(settings.control, manner, sees.then_some(&problems));
+        let lookout = self.lookout(glance, uplink.clone(), &mut loops);
+        let desktop =
+            self.open_desktop(settings.control, manner, lookout, sees.then_some(&problems));
         if let Some(desktop) = &desktop {
             // The notch begins where the user works.
             if let Ok(display) = desktop.face(None).await {
                 shared.work_on(display);
             }
-            let commands = settings.commands && settings.control != ControlMode::Guide;
-            loops.spawn(announce(desktop.clone(), commands, uplink.clone()));
+            let abilities = abilities(settings, shared.lookups.are_offered());
+            loops.spawn(announce(desktop.clone(), abilities, uplink.clone()));
             if sees {
                 let screen = screen.subscribe();
                 loops.spawn(describe(
@@ -460,19 +575,10 @@ impl Engine {
         }
         let (acts, acts_rx) = mpsc::channel(16);
         let rules =
-            Rules { mode: settings.control, commands: settings.commands, after_output: false };
+            Rules { mode: settings.control, commands: settings.commands, ..Rules::default() };
         loops.spawn(actuate(Arc::clone(shared), rules, desktop.clone(), acts_rx, uplink.clone()));
 
-        let voice = match (&settings.voice, &speaker) {
-            (VoiceSetting::System, Some(speaker)) => {
-                let (narrator, work) = Narrator::new(Arc::clone(shared), speaker.clone());
-                loops.spawn(work);
-                Voice::Narrated(narrator)
-            }
-            (VoiceSetting::Server { .. }, _) => Voice::Received,
-            _ => Voice::None,
-        };
-
+        let voice = voice_for(&settings.voice, speaker.as_ref(), shared, &mut loops);
         let killer = Arc::clone(shared);
         let overrides = watch_overrides(move || killer.stop_now());
 
@@ -481,6 +587,7 @@ impl Engine {
             uplink,
             speaker: speaker.clone(),
             desktop,
+            is_remote: remote,
             ended: ended.clone(),
         };
         *shared.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
@@ -511,20 +618,46 @@ impl Engine {
         &self,
         sink: &watch::Sender<Option<Frame>>,
         awake: watch::Receiver<bool>,
+        glance: Glance,
         problems: &Problems,
     ) -> Option<ScreenCapture> {
         let later = problems.clone();
         let on_failure = move |error| later.report(&error);
         let (drawings, display) = (self.drawings.subscribe(), self.shared.display.subscribe());
-        ScreenCapture::start(sink.clone(), drawings, awake, display, on_failure)
+        ScreenCapture::start(sink.clone(), drawings, awake, display, glance, on_failure)
             .inspect_err(|error| problems.report(error))
             .ok()
+    }
+
+    /// Returns what the hands need if something scrolls by itself.
+    fn lookout(
+        &self,
+        glance: Glance,
+        uplink: mpsc::Sender<Uplink>,
+        loops: &mut JoinSet<()>,
+    ) -> Lookout {
+        let bus = self.shared.bus.clone();
+        let (motions, moved) = mpsc::unbounded_channel();
+        loops.spawn(report(moved, uplink));
+        Lookout {
+            on_motion: Box::new(move |motion, note| {
+                bus.publish(Event::Scrolls { motion });
+                if let Some(note) = note {
+                    let (speaker, delta) = (Who::Agent, note.to_owned());
+                    bus.publish(Event::Caption(Caption { speaker, delta, done: true }));
+                }
+                // Fails only once the session is over.
+                let _ = motions.send(motion);
+            }),
+            glance: Box::new(move |display, area| glance.at(display, area)),
+        }
     }
 
     fn open_desktop(
         &self,
         mode: ControlMode,
         manner: Manner,
+        lookout: Lookout,
         problems: Option<&Problems>,
     ) -> Option<Desktop> {
         let (bus, drawings) = (self.shared.bus.clone(), Arc::clone(&self.drawings));
@@ -536,7 +669,7 @@ impl Engine {
             let hands = mark.map(|Mark { area, until, .. }| (area, until));
             drawings.send_modify(|drawn| drawn.hands = hands);
         };
-        match Desktop::open(self.shared.kill.clone(), manner, on_cue) {
+        match Desktop::open(self.shared.kill.clone(), manner, on_cue, lookout) {
             Ok(desktop) => Some(desktop),
             // Pointing works without the permission, so there is nothing to complain about.
             Err(_) if mode == ControlMode::Guide => None,
@@ -547,6 +680,24 @@ impl Engine {
                 None
             }
         }
+    }
+}
+
+/// Prepares the voice that the user chose.
+fn voice_for(
+    setting: &VoiceSetting,
+    speaker: Option<&Speaker>,
+    shared: &Arc<Shared>,
+    loops: &mut JoinSet<()>,
+) -> Voice {
+    match (setting, speaker) {
+        (VoiceSetting::System, Some(speaker)) => {
+            let (narrator, work) = Narrator::new(Arc::clone(shared), speaker.clone());
+            loops.spawn(work);
+            Voice::Narrated(narrator)
+        }
+        (VoiceSetting::Server { .. }, _) => Voice::Received,
+        _ => Voice::None,
     }
 }
 
@@ -663,7 +814,7 @@ async fn hear(
                 let asks = shared.asks.load(Ordering::Relaxed);
                 follow_up.follow(now, shared.kill.generation(), asks);
                 // Showing that no name is needed would be wrong while a song plays.
-                if follow_up.is_open() && others_play().await {
+                if follow_up.is_open() && others_are_heard().await {
                     follow_up.close();
                 }
                 if follow_up.is_open() != was_open {
@@ -680,6 +831,9 @@ async fn hear(
         let message = match event {
             None => return,
             Some(Heard::Started) if listening == Listening::Always => {
+                if let Some(desktop) = shared.session().and_then(|session| session.desktop) {
+                    desktop.interrupt();
+                }
                 let generation = shared.kill.trigger();
                 shared.hush();
                 if *state.borrow() != AgentState::Idle {
@@ -689,11 +843,14 @@ async fn hear(
                 Uplink::Message(ClientMessage::SpeechStarted { generation, attention })
             }
             Some(Heard::Started) => {
-                let mut attention = Attention::Name;
-                // It stays open, because this may be no more than a noise.
-                if follow_up.is_open() && !others_play().await {
-                    attention = Attention::FollowUp;
-                }
+                let attention = if others_are_heard().await {
+                    Attention::OnlyName
+                } else if follow_up.is_open() {
+                    // It stays open, because this may be no more than a noise.
+                    Attention::FollowUp
+                } else {
+                    Attention::Name
+                };
                 let generation = shared.kill.generation();
                 Uplink::Message(ClientMessage::SpeechStarted { generation, attention })
             }
@@ -708,9 +865,28 @@ async fn hear(
     }
 }
 
+/// Returns whether what other applications play can be taken for somebody who speaks: they play, and
+/// Dex can't take it out of what it hears.
+async fn others_are_heard() -> bool {
+    others_play().await
+        && tokio::task::spawn_blocking(|| permissions::sound() != permissions::Access::Allowed)
+            .await
+            .unwrap_or(true)
+}
+
 async fn others_play() -> bool {
     // If the task fails, a name too many is better than a song that gives orders.
     tokio::task::spawn_blocking(|| playback::others_play().unwrap_or(false)).await.unwrap_or(true)
+}
+
+/// Tells the agent what scrolls by itself.
+async fn report(mut moved: mpsc::UnboundedReceiver<Option<Motion>>, uplink: mpsc::Sender<Uplink>) {
+    while let Some(motion) = moved.recv().await {
+        let message = ClientMessage::Scrolls { motion };
+        if uplink.send(Uplink::Message(message)).await.is_err() {
+            return;
+        }
+    }
 }
 
 /// Shows the user what does not work.
@@ -720,14 +896,25 @@ async fn pass_on(mut reported: mpsc::UnboundedReceiver<String>, bus: EventBus) {
     }
 }
 
+/// Returns what the agent may count on, apart from the applications.
+fn abilities(settings: &Settings, answers: bool) -> Abilities {
+    Abilities {
+        apps: Vec::new(),
+        answers,
+        commands: settings.commands && settings.control != ControlMode::Guide,
+        free: settings.control == ControlMode::FullControl,
+    }
+}
+
 /// Tells the agent what is installed, and what comes and goes.
-async fn announce(desktop: Desktop, commands: bool, uplink: mpsc::Sender<Uplink>) {
-    let mut known = None;
+async fn announce(desktop: Desktop, mut abilities: Abilities, uplink: mpsc::Sender<Uplink>) {
+    let mut is_known = false;
     loop {
         let apps = within(MAX_APPS_BYTES, desktop.apps().await);
-        if known.as_ref() != Some(&apps) {
-            known = Some(apps.clone());
-            let message = ClientMessage::Abilities { apps, commands };
+        if !is_known || abilities.apps != apps {
+            is_known = true;
+            abilities.apps = apps;
+            let message = ClientMessage::Abilities(abilities.clone());
             if uplink.send(Uplink::Message(message)).await.is_err() {
                 return;
             }
@@ -838,7 +1025,8 @@ async fn describe(
                 return;
             }
         }
-        let now = desktop.context().await;
+        let (now, is_playing) = tokio::join!(desktop.context(), others_play());
+        let now = DesktopContext { is_playing, ..now };
         // Before the agent hears of it, so that the pictures of the last display are gone.
         if let Some(display) = now.display {
             shared.follow(display);
@@ -860,6 +1048,7 @@ async fn describe(
 
 #[cfg(test)]
 mod tests {
+    use dex_core::event::AgentMessage;
     use dex_core::settings::{ModelChoice, Pace, Provider};
 
     use super::*;
@@ -1001,7 +1190,7 @@ mod tests {
     fn a_question_stays_open_until_the_user_speaks() {
         let shared = Shared::default();
         let asks = |speaker, delta: &str| {
-            shared.note_question(&Caption { speaker, delta: delta.into(), done: false });
+            shared.note(&Caption { speaker, delta: delta.into(), done: false });
             shared.asks.load(Ordering::Relaxed)
         };
         assert!(!asks(Who::Agent, "I found two."));
@@ -1009,6 +1198,45 @@ mod tests {
         assert!(asks(Who::Agent, " Just say the colour."), "that is still to be answered");
         assert!(!asks(Who::User, "What time is it?"), "that is up to Dex");
         assert!(!asks(Who::Agent, "It is noon."));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_box_answers_instead_of_the_agent() {
+        let engine = Engine::default();
+        let mut events = engine.bus().subscribe();
+        let (desktop, mut agent) = dex_transport::local();
+        let ended = CancellationToken::new();
+        engine.connect(&silent(), desktop, JoinSet::new(), ended).await;
+        let query = Query::Answer { text: "2 + 2".into() };
+        for say in [Some("That is 4."), None] {
+            let id = ActionId(7);
+            let query = AgentMessage::Query { id, query: query.clone() };
+            agent.messages.send(query).await.unwrap();
+            let asked = Event::Lookup { id, text: "2 + 2".into() };
+            while events.recv().await.unwrap() != asked {}
+            engine.answer(id, say.map(str::to_owned));
+            let finding = say.map_or(Finding::Nothing, |say| Finding::Answer { say: say.into() });
+            let found = ClientMessage::Found { id, finding };
+            loop {
+                if let Uplink::Message(message @ ClientMessage::Found { .. }) =
+                    agent.uplink.recv().await.unwrap()
+                {
+                    assert_eq!(message, found);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_agent_learns_what_it_may_count_on() {
+        for control in [ControlMode::Guide, ControlMode::Guarded, ControlMode::FullControl] {
+            let settings = Settings { control, commands: true, ..Settings::default() };
+            let told = abilities(&settings, true);
+            assert_eq!(told.commands, control != ControlMode::Guide);
+            assert_eq!(told.free, control == ControlMode::FullControl);
+            assert!(told.answers && told.apps.is_empty());
+        }
     }
 
     #[tokio::test(start_paused = true)]

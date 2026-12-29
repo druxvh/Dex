@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-load-rates"
+description = "Enables the load_rates command without any pre-configured scope."
+commands.allow = ["load_rates"]
+
+[[permission]]
+identifier = "deny-load-rates"
+description = "Denies the load_rates command without any pre-configured scope."
+commands.deny = ["load_rates"]

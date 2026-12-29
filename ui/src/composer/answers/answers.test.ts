@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { type AnswerKind, answer, type Moment } from ".";
 import { evaluate } from "./calc";
+import { money, ownCurrency, readRates } from "./money";
 import { read } from "./numbers";
+import { withDigits } from "./numerals";
 
 /** Tuesday, 17 November 2026, noon in Greenwich and half past five in India. */
 const moment: Moment = {
@@ -101,6 +103,191 @@ describe("units", () => {
       expect(ask(text), text).toBeNull();
     }
   });
+});
+
+describe("money", () => {
+  /** A dollar is 80 rupees and half a euro, and two of them are a pound. */
+  const rates = new Map(
+    Object.entries({
+      USD: 1,
+      INR: 80,
+      EUR: 0.5,
+      GBP: 0.5,
+      JPY: 160,
+      CAD: 1.25,
+      KES: 100,
+      BTC: 1e-5,
+    }).map(([code, rate]) => [code, { rate, day: code === "EUR" ? "2026-11-15" : "2026-11-17" }]),
+  );
+  const home = { ...moment, rates, currency: "INR" };
+  const convert = (text: string, more = {}) => answer(text, { ...home, ...more })?.value;
+
+  it("is converted the way people write and say it", () => {
+    for (const [text, value] of Object.entries({
+      "100 dollars in rupees": "₹8,000",
+      "100 usd to inr": "₹8,000",
+      "$100 in INR": "₹8,000",
+      "what is $100 in Indian rupees?": "₹8,000",
+      "How much is 100 US dollars in rupees?": "₹8,000",
+      "Hey Dex, convert 100 bucks to rupees please": "₹8,000",
+      "a hundred dollars in rupees": "₹8,000",
+      "twenty five dollars into rupees": "₹2,000",
+      "USD 100 to INR": "₹8,000",
+      "100$ in ₹": "₹8,000",
+      "$100 Canadian in rupees": "₹6,400",
+      "100 canadian dollars in rupees": "₹6,400",
+      "how many rupees is 100 dollars": "₹8,000",
+      "how many rupees are in a dollar?": "₹80",
+      "how much is a dollar in rupees": "₹80",
+      "10k usd in eur": "€5,000",
+      "1.5 million dollars in euros": "€750,000",
+      "5 lakh rupees in dollars": "$6,250",
+      "2 crore rupees to usd": "$250,000",
+      "rs. 800 in dollars": "$10",
+      "₹1 in $": "$0.0125",
+      "1 rupee in yen": "¥2",
+      "10 quid in euros": "€10",
+      "10 pounds in rupees": "₹1,600",
+      "20% off $80 in rupees": "₹5,120",
+      "500 kenyan shillings in rupees": "₹400",
+      "usd to inr": "₹80",
+      "usd/inr": "₹80",
+      "dollar to rupee": "₹80",
+      "dollar to rupee rate": "₹80",
+      "exchange rate of the euro": "₹160",
+      "euro rate today": "₹160",
+      "100 dollars": "₹8,000",
+      "0.5 btc in usd": "$50,000",
+      "$1000 in bitcoin": "0.01 BTC",
+    })) {
+      expect(convert(text), text).toBe(value);
+    }
+  });
+
+  it("says what it took for what, and how old that is", () => {
+    expect(answer("100 dollars in euros", home)).toMatchObject({
+      kind: "money",
+      asked: "100 US dollars",
+      copy: "50",
+      note: "1 USD = 0.5 EUR, Nov 15",
+      details: [{ label: "1 EUR", value: "$2" }],
+      say: "100 US dollars is about 50 euros.",
+    });
+  });
+
+  it("is that of the user if it can be several", () => {
+    expect(convert("80 rupees in dollars", { currency: "CAD" })).toBe("$1.25");
+    expect(convert("80 rupees in dollars")).toBe("$1");
+    expect([ownCurrency("en-IN"), ownCurrency("de"), ownCurrency("en-US")]).toEqual([
+      "INR",
+      "EUR",
+      "USD",
+    ]);
+  });
+
+  it("does not see money in everything", () => {
+    for (const text of [
+      "10 pounds in kg",
+      "3 cups in ml",
+      "5 pounds",
+      "100 rupees",
+      "try to all",
+      "pay 100 dollars to Anna",
+      "transfer 5 euros in cash",
+      "100 dollars in flurbs",
+      "open 5 euros",
+      "how much is the fish",
+    ]) {
+      expect(answer(text, home)?.kind, text).not.toBe("money");
+    }
+    expect(money("100 usd to usd", home)).toBeNull();
+  });
+
+  it("only trusts rates that make sense", () => {
+    const row = (quote: unknown, rate: unknown = 2, date: unknown = "2026-11-17") => ({
+      quote,
+      rate,
+      date,
+    });
+    const codes =
+      "USD EUR JPY GBP CNY CHF AUD CAD HKD SGD INR KRW SEK MXN NZD NOK TWD BRL ZAR PLN DKK IDR TRY THB " +
+      "ILS HUF CZK CLP PHP COP MYR AED SAR RON PEN RUB VND PKR BDT NGN BTC ETH";
+    const all = codes.split(" ").map((code) => row(code));
+    expect(readRates(all)?.get("INR")).toEqual({ rate: 2, day: "2026-11-17" });
+    const odd = [row("evil<b>"), row("AAA", -1), row("AAB", "2"), row("AAC", 1, "today"), null, 5];
+    expect(readRates([...all, ...odd])?.size).toBe(all.length);
+    for (const bad of [null, {}, "rates", [], all.slice(1), [...all.slice(1), row("USD", 0)]]) {
+      expect(readRates(bad)).toBeNull();
+    }
+  });
+});
+
+it("reads numbers in words", () => {
+  for (const [text, digits] of Object.entries({
+    "two plus two": "2 plus 2",
+    "twenty five percent of eighty": "25 percent of 80",
+    "twenty-five": "25",
+    "a hundred and ten": "110",
+    "one hundred and twenty three thousand four hundred and fifty six": "123456",
+    "3 million": "3000000",
+    "1.5 lakh": "150000",
+    "three point one four": "3.14",
+    zero: "0",
+    "two three": "2 3",
+    "nineteen eighty": "19 80",
+    "a mile": "a mile",
+    "and and": "and and",
+    "5 and 6": "5 and 6",
+    "one and two": "1 and 2",
+    "2026-12-25": "2026-12-25",
+    "": "",
+  })) {
+    expect(withDigits(text), text).toBe(digits);
+  }
+  values({
+    "What is forty seven times nineteen?": "893",
+    "five feet eleven inches in cm": "180.34 cm",
+    "ten kilometers in miles": "6.2137 mi",
+  });
+});
+
+it("knows the words around a question that is spoken", () => {
+  values({
+    "What's 18% GST on 1200?": "216",
+    "20% tip on $80": "$16",
+    "split 120 between 4 people": "30",
+    "tell me the time": "5:30 PM",
+    "when is christmas": "Friday, December 25, 2026",
+  });
+  expect(ask("20% tip on $80")?.note).toBe("$96 in total");
+  expect(ask("toss a coin please")?.value).toMatch(/^(?:Heads|Tails)$/);
+  expect(Number(ask("Roll two dice.")?.value)).toBeGreaterThan(1);
+  expect(Number(ask("pick a number between 1 and 10")?.value)).toBeGreaterThan(0);
+  expect(ask("Generate a strong password with 24 characters")?.value).toHaveLength(24);
+});
+
+it("can be said aloud", () => {
+  for (const [text, say] of Object.entries({
+    "47 x 19": "That is 893.",
+    "5 - 12": "That is minus 7.",
+    "10 / 3": "That is about 3.33.",
+    "$80 / 3": "That is $26.67.",
+    "18% gst on 1200": "That is 216, and 1,416 in total.",
+    "10 km in miles": "10 kilometres is about 6.21 miles.",
+    "1 mile in km": "1 mile is about 1.61 kilometres.",
+    "72 f in c": "72 degrees Fahrenheit is about 22.22 degrees Celsius.",
+    "5'11 in cm": "That is 180.34 centimetres.",
+    "days until dec 25": "That is 38 days.",
+    today: "Today is Tuesday, November 17, 2026.",
+    "time in tokyo": "It is 9:00 PM in Tokyo.",
+    "3pm in tokyo": "That is 6:30 PM in Tokyo.",
+  })) {
+    expect(ask(text)?.say, text).toBe(say);
+  }
+  // Nobody should have to listen to a password, least of all somebody else.
+  for (const text of ["password 20", "uuid", "#ff8800", "base64 hello"]) {
+    expect(ask(text)?.say, text).toBeUndefined();
+  }
 });
 
 describe("dates", () => {
@@ -253,9 +440,41 @@ it("leaves requests to Dex", () => {
     "convert this file to pdf",
     "today is the day",
     "what is in the second window",
+    "one",
+    "two of them",
+    "send twenty dollars to Anna",
+    "play one of these songs",
+    "what is on my screen",
+    "summarise this page",
+    "scroll",
+    "faster",
+    "what is 9/11?",
+    "what's 24/7",
+    "what is 50/50?",
+    "what is 737-800",
+    "what's 80/20",
+    "pick one of these songs and play it",
+    "choose from the menu and click save",
+    "can you pick one of these two shirts and add it to the cart",
+    "choose one of the top results or the last one",
   ]) {
     expect(ask(text), text).toBeNull();
   }
+});
+
+it("still works out what only looks like that", () => {
+  expect(ask("9/11")?.value).toBe("0.8181818182");
+  expect(ask("what is 9 / 12?")?.value).toBe("0.75");
+  for (const [text, value] of [
+    ["how much is 120/4?", "30"],
+    ["what is 100-20", "80"],
+    ["what's 1200/12", "100"],
+    ["how much is 50/50", "1"],
+  ]) {
+    expect(ask(text as string)?.value, text).toBe(value);
+  }
+  expect(["pizza", "pasta"]).toContain(ask("choose between pizza and pasta")?.value);
+  expect(["a", "b", "the c"]).toContain(ask("pick one of a, b or the c")?.value);
 });
 
 it("is quick, whatever is typed", () => {
@@ -275,6 +494,7 @@ it("says what kind of answer it is", () => {
   const kinds: Record<string, AnswerKind> = {
     "2+2": "sum",
     "1 km in m": "unit",
+    "1 euro in dollars": "money",
     today: "date",
     now: "time",
     "#fff": "colour",

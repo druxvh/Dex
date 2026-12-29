@@ -36,6 +36,7 @@ const settings: SettingsView = {
   },
   screen_allowed: true,
   control_allowed: false,
+  sound_allowed: false,
   active: false,
 };
 
@@ -57,6 +58,9 @@ mockIPC(
       const found = names.filter((name) => name.toLowerCase().startsWith(text.toLowerCase()));
       return found.map((name) => ({ name, icon: null }));
     }
+    // `dispatchEvent(new CustomEvent("lookup", { detail: { id: 1, text: "2 + 2" } }))` is what
+    // happens in the box when somebody asks that aloud.
+    if (command === "load_rates") return null;
     if (command === "load_history") return history;
     if (command === "load_settings") return settings;
     if (command === "has_key") return true;
@@ -125,6 +129,18 @@ const scenes: Record<string, () => void | Promise<void>> = {
     send({ type: "state", state: "idle" });
     send({ type: "follow_up", open: true });
   },
+  scrolling: () => {
+    send({ type: "state", state: "idle" });
+    send({ type: "scrolls", motion: { type: "page", speed: 30 } });
+  },
+  "scrolling back, fast": () => send({ type: "scrolls", motion: { type: "page", speed: -120 } }),
+  reels: () => {
+    send({ type: "scrolls", motion: null });
+    send({ type: "scrolls", motion: { type: "feed" } });
+  },
+  "no scrolling": () => send({ type: "scrolls", motion: null }),
+  "hears a video": () => send({ type: "sound", on: true }),
+  "hears nothing": () => send({ type: "sound", on: false }),
   "hey dex": async () => {
     send({ type: "state", state: "idle" });
     send({ type: "hearing", text: "" });

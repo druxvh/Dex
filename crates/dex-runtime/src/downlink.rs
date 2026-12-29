@@ -79,7 +79,7 @@ impl Downlink {
                             }
                         }
                         Some(AgentMessage::Caption(caption)) => {
-                            self.shared.note_question(&caption);
+                            self.shared.note(&caption);
                             if caption.speaker == Who::Agent && !hushed {
                                 self.narrate(&caption, &mut sentences);
                             }
@@ -90,6 +90,13 @@ impl Downlink {
                             if self.acts.send(act).await.is_err() {
                                 return;
                             }
+                        }
+                        Some(AgentMessage::Query { id, query }) => {
+                            self.shared.find(id, query);
+                        }
+                        Some(AgentMessage::HeardEnough { id }) => self.shared.listening.end(id),
+                        Some(AgentMessage::Sheet { part }) => {
+                            self.shared.bus.publish(Event::Sheet { part });
                         }
                         Some(AgentMessage::Hearing { text }) => {
                             self.shared.bus.publish(Event::Hearing { text });

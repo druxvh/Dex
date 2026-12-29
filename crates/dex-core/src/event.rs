@@ -7,7 +7,9 @@ use crate::action::{Action, ActionId};
 use crate::command::Output;
 use crate::geometry::{DisplayId, Point, Rect};
 use crate::kill::Generation;
+use crate::reading::{Sheet, Text};
 use crate::safety::Reason;
+use crate::scroll::Motion;
 use crate::settings::Appearance;
 
 /// What the agent is doing, shown by the notch.
@@ -213,6 +215,28 @@ pub enum Event {
         /// What it does to Dex.
         feeling: Feeling,
     },
+    /// Something began to scroll by itself, or does it in another way.
+    Scrolls {
+        /// What goes on. `None` if nothing does any more.
+        motion: Option<Motion>,
+    },
+    /// Whether Dex listens to what the Mac plays, which it only does when the user asks for it.
+    Sound {
+        /// It does.
+        on: bool,
+    },
+    /// Something for the user to read in the box.
+    Sheet {
+        /// What is new of it.
+        part: Sheet,
+    },
+    /// The agent asks whether the box has an answer to this, which would save the model.
+    Lookup {
+        /// Which question it is.
+        id: ActionId,
+        /// What the user said.
+        text: String,
+    },
     /// The user started speaking over the agent.
     BargeIn,
     /// The kill switch fired.
@@ -247,6 +271,9 @@ pub struct DesktopContext {
     /// The display with the focused window. All positions are on it.
     #[serde(default)]
     pub display: Option<DisplayId>,
+    /// Another application is sending sound to the speakers.
+    #[serde(default)]
+    pub is_playing: bool,
 }
 
 /// One on-screen control from the accessibility tree.
@@ -260,6 +287,70 @@ pub struct Control {
     pub center: crate::geometry::Point,
 }
 
+/// Something the agent wants to know from the desktop. Nothing changes there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Query {
+    /// What the box makes of a text, such as a sum or an amount of money. If it has an answer, the
+    /// box also shows it.
+    Answer {
+        /// What the user said.
+        text: String,
+    },
+    /// Everything there is to read in the page or document in front, also what is out of sight.
+    Page,
+    /// Whether the agent can hear what the Mac plays. If it can, that begins right away and goes on
+    /// until [`AgentMessage::HeardEnough`]. Only for a user who has asked for it.
+    Sound {
+        /// The stamp of the request. If it is stale by the time the user has allowed it, nobody
+        /// wants it any more.
+        generation: Generation,
+    },
+}
+
+/// What the desktop has found out about a [`Query`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Finding {
+    /// Nothing, or not in time.
+    #[default]
+    Nothing,
+    /// The box shows an answer.
+    Answer {
+        /// What Dex says to it.
+        say: String,
+    },
+    /// All of the text.
+    Page {
+        /// The text, which anybody can have written.
+        text: Text,
+    },
+    /// The agent hears what the Mac plays from now on.
+    Sound,
+    /// It can't be done.
+    Refused {
+        /// Why, and what the user can do about it.
+        message: String,
+    },
+}
+
+/// What Dex can do on a desktop, and what the user lets it do.
+///
+/// All of this only helps the agent. What is allowed is up to the desktop.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Abilities {
+    /// The names of the installed applications. The agent needs them to understand simple requests
+    /// without its model, which never gets this list.
+    pub apps: Vec<String>,
+    /// The user lets Dex run commands. This keeps the model from trying in vain.
+    pub commands: bool,
+    /// The user wants no questions: Dex has full control. The model must not ask any either.
+    pub free: bool,
+    /// There is a box that can work something out: see [`Query::Answer`].
+    pub answers: bool,
+}
+
 /// Which words are meant for Dex.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -267,8 +358,11 @@ pub enum Attention {
     /// All of them.
     #[default]
     Everything,
-    /// Those that follow its name. Until it falls, nothing stops and nothing shows.
+    /// Those that follow its name. Until it falls, nothing stops and nothing shows. A few need no
+    /// name, if they can only be about what Dex does meanwhile.
     Name,
+    /// The same, but without exceptions: something else plays that can say those words as well.
+    OnlyName,
     /// All of them, because Dex just did something and the user may have more to say. Falls back
     /// to [`Self::Name`] while others are talking as well.
     FollowUp,
@@ -302,15 +396,7 @@ pub enum ClientMessage {
     /// The desktop changed.
     Context(DesktopContext),
     /// What can be done on this desktop. Sent at the start and whenever it changes.
-    Abilities {
-        /// The names of the installed applications. The agent needs them to understand simple
-        /// requests without its model, which never gets this list.
-        apps: Vec<String>,
-        /// Whether the user lets Dex run commands. The desktop refuses them otherwise, so this
-        /// only keeps the model from trying.
-        #[serde(default)]
-        commands: bool,
-    },
+    Abilities(Abilities),
     /// An action reached a final status.
     ActionResult {
         /// Which action.
@@ -320,6 +406,19 @@ pub enum ClientMessage {
         /// What a command printed. Nobody but the model gets it.
         #[serde(default)]
         output: Option<Output>,
+    },
+    /// Something began to scroll by itself, or does it in another way. While it does, a word is
+    /// enough to change it.
+    Scrolls {
+        /// What goes on. `None` if nothing does any more.
+        motion: Option<Motion>,
+    },
+    /// What came of a [`AgentMessage::Query`].
+    Found {
+        /// Which one.
+        id: ActionId,
+        /// What it is.
+        finding: Finding,
     },
     /// The desktop has stopped, as [`AgentMessage::Stop`] asked. What the user said after that may
     /// have the old stamp, and needs this one.
@@ -361,6 +460,23 @@ pub enum AgentMessage {
         /// `None` if it looked at none, and then it is the one with the focused window.
         #[serde(default)]
         display: Option<DisplayId>,
+    },
+    /// A question to the desktop.
+    Query {
+        /// Identifier to use in [`ClientMessage::Found`].
+        id: ActionId,
+        /// What the agent wants to know.
+        query: Query,
+    },
+    /// The agent need not hear any more of what the Mac plays.
+    HeardEnough {
+        /// The [`Query::Sound`] that this was for. Another one can have begun meanwhile.
+        id: ActionId,
+    },
+    /// Something for the user to read, apart from what Dex says.
+    Sheet {
+        /// What is new of it.
+        part: Sheet,
     },
     /// What the user has said so far.
     Hearing {

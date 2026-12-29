@@ -3,6 +3,7 @@ import type { AgentState } from "../bindings/AgentState";
 import type { Cue } from "../bindings/Cue";
 import type { Event } from "../bindings/Event";
 import type { Feeling } from "../bindings/Feeling";
+import type { Motion } from "../bindings/Motion";
 import type { Point } from "../bindings/Point";
 import type { Rect } from "../bindings/Rect";
 import type { Speaker } from "../bindings/Speaker";
@@ -54,6 +55,12 @@ export type Overlay = {
   flash: Flash | null;
   /** The current request was cut off, so its end is nothing to be happy about. */
   interrupted: boolean;
+  /** Dex listens to what the Mac plays, which can take as long as a film. */
+  hears: boolean;
+  /** What scrolls by itself. */
+  motion: Motion | null;
+  /** Something has just begun to scroll, so the user should know what to say. */
+  isNew: boolean;
 };
 
 /** Also what happens to Dex in the window itself. */
@@ -74,6 +81,9 @@ export const initial: Overlay = {
   pause: null,
   flash: null,
   interrupted: false,
+  hears: false,
+  motion: null,
+  isNew: false,
 };
 
 /** What there is to read: while the user speaks, that, and otherwise the conversation. */
@@ -127,6 +137,15 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
       return flashed(overlay, "dizzy");
     case "queue":
       return { ...overlay, tasks: change.tasks };
+    case "sound":
+      return { ...overlay, hears: change.on };
+    case "scrolls": {
+      const { motion } = change;
+      const begins = motion !== null && !overlay.motion;
+      // What to say from now on is worth more than what was said.
+      const lines = begins ? [] : overlay.lines;
+      return { ...overlay, motion, lines, isNew: begins || (motion !== null && overlay.isNew) };
+    }
     case "follow_up":
       return { ...overlay, followUp: change.open };
     case "caption":
@@ -145,12 +164,14 @@ function apply(overlay: Overlay, change: Exclude<Change, { type: "waiting" }>): 
       // They are fractions of the display that Dex has left.
       return { ...overlay, highlights: [], work: null };
     case "appearance":
+    case "lookup":
+    case "sheet":
     case "used":
       return overlay; // not something that happened to Dex
     case "problem":
       return { ...overlay, problem: change.message, doing: null };
     case "quiet":
-      return { ...overlay, lines: [], highlights: [], problem: null };
+      return { ...overlay, lines: [], highlights: [], problem: null, isNew: false };
   }
 }
 

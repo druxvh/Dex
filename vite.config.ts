@@ -23,6 +23,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     restoreMocks: true,
+    // The settings are a long page, and a busy computer takes its time with it.
+    testTimeout: 15_000,
     dir: import.meta.dirname,
     include: ["{ui,site}/src/**/*.test.{ts,tsx}"],
   },

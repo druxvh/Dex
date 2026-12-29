@@ -8,7 +8,7 @@ import { movePointer, useStrokes } from "../lib/pointer";
 import { Hands } from "./Hands";
 import { Highlights } from "./Highlights";
 import { initial, reduce } from "./model";
-import { isQuiet, Notch, type Size } from "./Notch";
+import { isFree, Notch, type Size } from "./Notch";
 
 /** How long finished words stay readable. */
 const LINGER_MS = 7000;
@@ -29,7 +29,7 @@ export function Overlay() {
   const [near, setNear] = useState(false);
   /** Counts the times that Dex went to another display, which can be just as large. */
   const [moves, setMoves] = useState(0);
-  const { active, state, lines, highlights, asking, problem } = overlay;
+  const { active, state, lines, highlights, asking, problem, isNew } = overlay;
   // The camera is in the middle. Beside it there is only the menu bar.
   const housing = position === "center" ? inset : 0;
 
@@ -62,19 +62,19 @@ export function Overlay() {
 
   // Fold up after a quiet moment.
   const busy = state !== "idle" || asking !== null;
-  const empty = lines.length === 0 && highlights.length === 0 && problem === null;
+  const empty = lines.length === 0 && highlights.length === 0 && problem === null && !isNew;
   // biome-ignore lint/correctness/useExhaustiveDependencies: every new word restarts the wait
   useEffect(() => {
     if (busy || empty) return;
     const wait = problem ? PROBLEM_LINGER_MS : LINGER_MS;
     const timer = setTimeout(() => change({ type: "quiet" }), wait);
     return () => clearTimeout(timer);
-  }, [busy, empty, problem, lines, highlights]);
+  }, [busy, empty, problem, lines, highlights, isNew]);
 
   const visible = active || problem !== null;
   // While Dex works, clicks have to go through: some of them are its own. And on the left and the
   // right, they belong to the menus and icons of the system under the notch.
-  const hasTime = active && isQuiet(overlay);
+  const hasTime = active && isFree(overlay);
   const rests = hasTime && position === "center";
   const watches = hasTime && look.appearance.expressive;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the bounds are those on this display
