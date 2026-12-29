@@ -178,7 +178,10 @@ It works without a model in Settings too.
   writes is shown as plain text: links lead nowhere, and there is no HTML. Any other answer that is longer
   than a sentence or two comes in the same form.
 - **For a task**, such as finding a price, the model has the same text as a tool, `read_page`. Every line
-  of it is marked as content.
+  of it is marked as content. If the request points at the page itself, as in "summarise this and email it
+  to me", the model gets the text right away (`reading::helps`). A small model scrolls otherwise.
+- **Dex is never what is read.** It has the focus for a moment after somebody has typed in its box, so
+  reading waits for macOS to hand over. If Dex's settings stay in front, it reads the window behind them.
 
 Text that only loads while scrolling is not there yet, and neither is what a page draws as a picture,
 such as Google Docs. If there is no text at all, the model has the screenshot and says so.
@@ -320,7 +323,7 @@ What a request costs in tokens is mostly what is sent again with each step, and 
 - **The Mac's voice is started ahead** and waits for a text, and Dex plays what it says while the
   rest is still being rendered. So the first word comes about half a second after its sentence
   instead of two. When Dex hears its name, it also makes macOS load the voice again.
-- `open -a Dex --args --speed-test` gives Dex twelve everyday tasks and opens a table with the times
+- `open -a Dex --args --speed-test` gives Dex thirteen everyday tasks and opens a table with the times
   and the tokens. With `--speed-test=3` it stops after the third. A request that Dex does itself says
   0 tokens, and `?` means that the model's server does not count them.
 - When a provider makes Dex wait, for example on a free plan, the notch says so.
