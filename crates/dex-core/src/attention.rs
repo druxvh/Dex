@@ -416,7 +416,9 @@ pub fn confirms(rest: &str, plain: &str) -> bool {
     let is_name = |at: usize| {
         let is_greeted = at > 0 && GREETINGS.contains(&plain[at - 1].text.as_str());
         let word = plain[at].text.as_str();
-        sounds_like_name(word) || (is_greeted && MISHEARD.contains(&word))
+        // "Index the table" has that word in both, so the name before it was made up.
+        let is_said = rest.iter().any(|other| other.text == word);
+        !is_said && (sounds_like_name(word) || (is_greeted && MISHEARD.contains(&word)))
     };
     (0..plain.len()).filter(|at| is_name(*at)).any(|at| {
         let after = &plain[at + 1..];
@@ -779,7 +781,7 @@ mod tests {
 
     #[test]
     fn talk_does_not_confirm_a_name_that_nobody_said() {
-        // All of these happened. The first transcript began with "Dex," each time.
+        // Most of these happened. The first transcript began with "Dex," each time.
         for (rest, plain) in [
             ("it is hot in here.", "It is hot in here."),
             ("a man, a pizza, a concert and dish.", "a man, a pizza, a concert and dish."),
@@ -792,6 +794,8 @@ mod tests {
             ("mute.", "[BLANK_AUDIO]"),
             ("mute.", "on the first page."),
             ("open.", "of the meeting."),
+            ("index the table first.", "Index the table first."),
+            ("the tags are all wrong.", "The tags are all wrong."),
             // "Main dekh leta hoon."
             ("mute.", "The main deck letter."),
         ] {

@@ -781,11 +781,13 @@ async fn look<H: Hear>(
         let is_opening = attention::may_become_call(text, has_just_begun);
         Ok(Look { said: said.map(str::to_owned), named, is_opening })
     };
+    // A few words need no name, such as "faster" while a page scrolls.
+    let needs_no_name = |text: &str| {
+        attention::continues(text) || attention::is_kind(text) || meanwhile.is_meant(text)
+    };
     let Some(rest) = attention::addressed(text, from_start) else {
         let is_meant = match call {
-            Call::No => {
-                attention::continues(text) || attention::is_kind(text) || meanwhile.is_meant(text)
-            }
+            Call::No => needs_no_name(text),
             // Before it was over, "Hey Dexter" sounded like a call.
             Call::Named => !attention::has_longer_name(text),
             Call::More | Call::Expected => true,
@@ -803,7 +805,8 @@ async fn look<H: Hear>(
         return found(Some(rest), true);
     }
     match call {
-        Call::No => found(None, false),
+        // Only the name was made up. What was said can still be for Dex.
+        Call::No => found(Some(plain.as_str()).filter(|plain| needs_no_name(plain)), false),
         // It said something, but not what the hint suggests.
         Call::More | Call::Expected | Call::Named => {
             found(Some(attention::addressed(&plain, from_start).unwrap_or(&plain)), false)
@@ -1308,6 +1311,19 @@ mod tests {
             room.say(Attention::Name, "hey dex open mail", false).await;
             assert_eq!(room.orders(), ["stop", "do open mail"]);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_word_that_needs_no_name_survives_an_imagined_one() {
+        let ears = FakeEars { tells: true, imagines: "Dex, ", ..FakeEars::default() };
+        let mut room = Room::with_apps(ears);
+        room.listener.follow(Some(Motion::Page { speed: 30 }));
+        for (word, order) in [("faster", "do faster"), ("stop", "stop")] {
+            room.say(Attention::Name, word, false).await;
+            assert_eq!(room.orders(), [order]);
+        }
+        room.say(Attention::Name, "open the mail", false).await;
+        assert_eq!(room.orders(), [""; 0], "that needs one");
     }
 
     #[tokio::test(start_paused = true)]
