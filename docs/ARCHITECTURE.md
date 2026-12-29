@@ -96,6 +96,11 @@ rests until someone says its name, and nothing before that reaches the model.
   that don't tell how sure they are, there is a second look without the hint. In that one, something has
   to sound like the name ("Dax", "Dicks", "Vex"), with the request behind it. That the request is
   the same proves nothing.
+- **Once the name was heard, only the request has to be right.** Speech is looked at several times while
+  somebody speaks. If one look has found the name for certain, the next ones need not find it again.
+- **The voice model gets sound without gaps** (`dex-perception/src/silero.rs`). Silero wants the last 4 ms
+  of each chunk in front of the next one. Without them it missed "Dex" or "stop" in 9 of 420 short calls,
+  and none with them. The usual crate leaves them out, so Dex runs the model itself.
 - **A pause and the end are two things.** The voice detector (`dex-perception/src/gate.rs`) reports a
   pause after 130 ms and the end after 600. It also goes by how loud the user is, because its model
   takes up to half a second to forget a voice. In the pause, the listener looks at everything that was
@@ -173,7 +178,10 @@ It works without a model in Settings too.
   writes is shown as plain text: links lead nowhere, and there is no HTML. Any other answer that is longer
   than a sentence or two comes in the same form.
 - **For a task**, such as finding a price, the model has the same text as a tool, `read_page`. Every line
-  of it is marked as content.
+  of it is marked as content. If the request points at the page itself, as in "summarise this and email it
+  to me", the model gets the text right away (`reading::helps`). A small model scrolls otherwise.
+- **Dex is never what is read.** It has the focus for a moment after somebody has typed in its box, so
+  reading waits for macOS to hand over. If Dex's settings stay in front, it reads the window behind them.
 
 Text that only loads while scrolling is not there yet, and neither is what a page draws as a picture,
 such as Google Docs. If there is no text at all, the model has the screenshot and says so.
@@ -315,7 +323,7 @@ What a request costs in tokens is mostly what is sent again with each step, and 
 - **The Mac's voice is started ahead** and waits for a text, and Dex plays what it says while the
   rest is still being rendered. So the first word comes about half a second after its sentence
   instead of two. When Dex hears its name, it also makes macOS load the voice again.
-- `open -a Dex --args --speed-test` gives Dex twelve everyday tasks and opens a table with the times
+- `open -a Dex --args --speed-test` gives Dex thirteen everyday tasks and opens a table with the times
   and the tokens. With `--speed-test=3` it stops after the third. A request that Dex does itself says
   0 tokens, and `?` means that the model's server does not count them.
 - When a provider makes Dex wait, for example on a free plan, the notch says so.

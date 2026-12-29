@@ -34,13 +34,17 @@ mod macos {
     use dex_core::reading::Text;
     use dex_core::video::{self, Link, Video};
     use dex_core::web::WebAddress;
-    use objc2_app_kit::NSWorkspace;
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
     use objc2_application_services::{
         AXError, AXTextMarkerRange, AXUIElement, AXValue, AXValueType,
     };
     use objc2_core_foundation::{
         CFArray, CFBoolean, CFDictionary, CFIndex, CFNumber, CFRange, CFRetained, CFString, CFType,
         CFURL, CGPoint, CGSize, ConcreteType,
+    };
+    use objc2_core_graphics::{
+        CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer,
+        kCGWindowOwnerPID,
     };
 
     use crate::ActuationError;
@@ -253,7 +257,41 @@ mod macos {
     }
 
     pub(crate) fn front() -> Option<Front> {
-        let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        front_window_of(&*NSWorkspace::sharedWorkspace().frontmostApplication()?)
+    }
+
+    fn is_own_in_front() -> bool {
+        let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+        front.is_some_and(|front| front.processIdentifier() == own_process())
+    }
+
+    /// The same for the first window that is not Dex's own, whatever has the focus.
+    fn behind() -> Option<Front> {
+        let process = owners().into_iter().find(|process| *process != own_process())?;
+        front_window_of(&*NSRunningApplication::runningApplicationWithProcessIdentifier(process)?)
+    }
+
+    /// Returns to whom the windows on the screen belong, those in front first. Nobody has to allow that.
+    fn owners() -> Vec<i32> {
+        let options =
+            CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+        let Some(windows) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else {
+            return Vec::new();
+        };
+        // SAFETY: the system documents this as an array of dictionaries with strings as keys.
+        let windows: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
+            unsafe { CFRetained::cast_unchecked(windows) };
+        let owner = |window: CFRetained<CFDictionary<CFString, CFType>>| {
+            // SAFETY: these are constants of the system.
+            let (owner, layer) = unsafe { (kCGWindowOwnerPID, kCGWindowLayer) };
+            let number = |key| window.get(key)?.downcast::<CFNumber>().ok()?.as_i64();
+            // Menus, the Dock and the notch are on other layers.
+            (number(layer)? == 0).then(|| i32::try_from(number(owner)?).ok()).flatten()
+        };
+        windows.iter().filter_map(owner).collect()
+    }
+
+    fn front_window_of(front: &NSRunningApplication) -> Option<Front> {
         let process = front.processIdentifier();
         if process == own_process() {
             return None;
@@ -356,6 +394,9 @@ mod macos {
     /// Longest time to go through a page, and most elements.
     const MAX_WALK: Duration = Duration::from_millis(1_500);
     const MAX_ELEMENTS: usize = 20_000;
+    /// How long the system may take to hand over to another application, after the user has typed
+    /// something into Dex's box. Dex itself is in front until then.
+    const HANDOVER: Duration = Duration::from_millis(900);
 
     /// What is around the text of a page.
     const AROUND: [&str; 5] = [
@@ -390,7 +431,17 @@ mod macos {
     pub(crate) fn read() -> Option<Text> {
         let (start, mut before) = (Instant::now(), None);
         loop {
-            let front = front()?;
+            let front = match front() {
+                Some(front) => front,
+                None if start.elapsed() < HANDOVER => {
+                    sleep(Duration::from_millis(80));
+                    continue;
+                }
+                // Dex's settings are open, and nobody wants to have those read to them. Another
+                // application without a window shows nothing to read, whatever is behind it.
+                None if is_own_in_front() => behind()?,
+                None => return None,
+            };
             let (text, address) = window_text(&front.window);
             // Two answers of the same length mean that a page is complete.
             let is_done = !text.trim().is_empty() && before == Some(text.len());

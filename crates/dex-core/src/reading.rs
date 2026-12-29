@@ -220,6 +220,79 @@ pub fn wanted(text: &str) -> Option<Reading> {
     explains.into_iter().any(asks_about).then_some(Reading::Page)
 }
 
+/// Returns whether a request that asks for more than [`wanted`] needs what is written on the page or in
+/// the document in front: "summarise this page and tell me who wrote it", "put a summary of this into
+/// Notes". The model then gets the text along with the request, and need not scroll through it.
+#[must_use]
+pub fn helps(text: &str) -> bool {
+    /// What asks for something in it. Words that ask for a summary do as well.
+    const ASKS: [&str; 24] = [
+        "answer",
+        "check",
+        "compare",
+        "count",
+        "does",
+        "explain",
+        "extract",
+        "find",
+        "gist",
+        "how",
+        "list",
+        "mentions",
+        "points",
+        "read",
+        "says",
+        "tell",
+        "translate",
+        "what",
+        "whats",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+    ];
+    /// Whoever says one of these first wants to be somewhere else by then.
+    const LEAVES: [&str; 14] = [
+        "another", "click", "close", "go", "google", "launch", "new", "next", "open", "play",
+        "previous", "search", "switch", "visit",
+    ];
+    /// Nobody can read those.
+    const HEARD: [&str; 8] =
+        ["call", "clip", "music", "podcast", "reel", "song", "video", "videos"];
+    /// Parts of the screen, and not of what is written there.
+    const PLACES: [&str; 3] = ["screen", "tab", "window"];
+    /// "The" points at these alone. "The story of Cinderella" is no page.
+    const PAGES: [&str; 6] = ["page", "webpage", "article", "document", "doc", "pdf"];
+
+    let said = joined(&words(without_name(text)));
+    let all: Vec<&str> = without_courtesy(&said).split(' ').collect();
+    let is_summary = |word: &str| SUMMARIES.iter().any(|start| word.starts_with(start));
+    let points = |at: usize| {
+        let mut next = all[at + 1..].iter().take(2);
+        match all[at] {
+            // Not "my": "check my email" is about the application, whatever is in front.
+            "this" | "that" if next.any(|word| is_thing(word, &PLACES)) => true,
+            "the" => {
+                all.get(at + 1).is_some_and(|word| PAGES.contains(word))
+                    && !all.get(at + 2).is_some_and(|word| ["about", "of", "from"].contains(word))
+            }
+            // "Summarise it", "a summary of this".
+            "this" | "that" | "it" => all[..at].iter().rev().take(2).any(|word| is_summary(word)),
+            _ => false,
+        }
+    };
+    let Some(at) = (0..all.len()).find(|at| points(*at)) else { return false };
+    let has = |list: &[&str]| all.iter().any(|word| list.contains(word));
+    (has(&ASKS) || all.iter().any(|word| is_summary(word)))
+        && !has(&HEARD)
+        && !all[..at].iter().any(|word| LEAVES.contains(word))
+}
+
+fn is_thing(word: &str, except: &[&str]) -> bool {
+    THINGS.contains(&word) && !except.contains(&word)
+}
+
 /// Returns whether words point at something to read: "this page", "summarise that long email".
 fn points_at_something(words: &str, pointers: &[&str]) -> bool {
     let words: Vec<&str> = words.split(' ').collect();
@@ -474,6 +547,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn more_than_reading_can_need_the_text_as_well() {
+        for text in [
+            "Hey Dex, summarise this page and tell me the secret code word",
+            "summarise this document and tell me who was here",
+            "write a summary of this page into Notes",
+            "send Anna a summary of this email",
+            "summarise it and post it on my blog",
+            "tell me when this contract ends",
+            "what does this page say about refunds and shipping",
+            "find the phone number on this page",
+            "who wrote this article?",
+            "translate this document to Hindi",
+            "summarise the document and email it to me",
+            "read this email and reply that I agree",
+        ] {
+            assert!(helps(text), "{text}");
+        }
+        for text in [
+            "",
+            "Dex",
+            "close this tab",
+            "what's the title of this window",
+            "scroll down this page",
+            "reply to this email",
+            "summarise the history of Rome",
+            "What's the story of Cinderella?",
+            "read the page about Mount Everest",
+            "open the document and read it to me",
+            "go to cnn.com and summarise it",
+            "click the first link and summarise it",
+            "summarise this video and tell me who made it",
+            "what is the capital of France",
+            "tell me a joke about this",
+            "check my email",
+            "what does my mail say",
+            "write it down",
+        ] {
+            assert!(!helps(text), "{text}");
+        }
+    }
+
     fn parts(pieces: &[&str]) -> (String, Vec<String>) {
         let mut parts = Parts::default();
         let mut all: Vec<Part> = pieces.iter().flat_map(|piece| parts.push(piece)).collect();
@@ -523,7 +638,7 @@ mod tests {
 
         #[test]
         fn any_request_can_be_read(text in "\\PC{0,60}") {
-            let _ = wanted(&text);
+            let _ = (wanted(&text), helps(&text));
         }
     }
 }

@@ -22,12 +22,12 @@ use libwebrtc::native::apm::AudioProcessingModule;
 use libwebrtc::native::audio_resampler::AudioResampler;
 use tokio::sync::mpsc;
 use tracing::{error, warn};
-use voice_activity_detector::VoiceActivityDetector;
 
 use crate::canceller::{Canceller, Clean};
 use crate::gate::{Edge, START_AFTER, SpeechGate, Start, VAD_CHUNK};
 use crate::loopback::{self, Access, Loopback, LoopbackError};
 use crate::playback;
+use crate::silero::Silero;
 
 /// Samples per 10 ms block, the unit WebRTC's audio code works in.
 const BLOCK: usize = MIC_SAMPLE_RATE as usize / 100;
@@ -64,7 +64,7 @@ pub enum AudioError {
     Format(SampleFormat),
     /// The voice detection model could not be loaded.
     #[error("voice detection could not start: {0}")]
-    Vad(#[from] voice_activity_detector::Error),
+    Vad(#[from] ort::Error),
     /// The worker thread could not be started.
     #[error("the audio thread could not start: {0}")]
     Thread(#[from] std::io::Error),
@@ -442,7 +442,7 @@ pub struct Detector {
     /// Takes out everything that the Mac plays, while other applications play something.
     all: Option<Canceller>,
     way: Way,
-    vad: VoiceActivityDetector,
+    vad: Silero,
     segmenter: Segmenter,
     pending: Vec<i16>,
     /// How likely it is that there is more in that than an echo.
@@ -479,16 +479,12 @@ impl Detector {
     ///
     /// Fails if it cannot be loaded.
     pub fn new(start: Start) -> Result<Self, AudioError> {
-        let vad = VoiceActivityDetector::builder()
-            .sample_rate(MIC_SAMPLE_RATE)
-            .chunk_size(VAD_CHUNK)
-            .build()?;
         Ok(Self {
             processing: AudioProcessingModule::new(false, true, true, true),
             own: Canceller::new(LATE.0),
             all: None,
             way: Way::Direct,
-            vad,
+            vad: Silero::new()?,
             segmenter: Segmenter { gate: SpeechGate::new(start), ..Segmenter::default() },
             pending: Vec::with_capacity(VAD_CHUNK * 4),
             presence: 1.0,
@@ -570,7 +566,10 @@ impl Detector {
             let rest = self.pending.split_off(VAD_CHUNK);
             let chunk = std::mem::replace(&mut self.pending, rest);
             // The rest of a video is still speech, but nobody is there who says it.
-            let probability = self.vad.predict(chunk.iter().copied()) * self.presence;
+            let probability = self.vad.predict(&chunk).unwrap_or_else(|error| {
+                warn!(%error, "voice detection skipped a chunk");
+                0.0
+            }) * self.presence;
             events.extend(self.segmenter.push(chunk, probability));
         }
         events
@@ -670,12 +669,8 @@ mod tests {
 
     #[test]
     fn silence_is_not_speech() {
-        let mut vad = VoiceActivityDetector::builder()
-            .sample_rate(MIC_SAMPLE_RATE)
-            .chunk_size(VAD_CHUNK)
-            .build()
-            .unwrap();
-        let silent = (0..10).map(|_| vad.predict([0_i16; VAD_CHUNK])).fold(0.0, f32::max);
+        let mut vad = Silero::new().unwrap();
+        let silent = (0..10).map(|_| vad.predict(&[0; VAD_CHUNK]).unwrap()).fold(0.0, f32::max);
         assert!(silent < 0.2, "silence scored {silent}");
     }
 }

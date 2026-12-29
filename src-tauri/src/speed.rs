@@ -1,6 +1,6 @@
 //! Measures how long Dex takes for everyday tasks, on this computer and with the chosen model.
 //!
-//! `open -a Dex --args --speed-test` works on a dozen of them, one after the other. It is Dex as
+//! `open -a Dex --args --speed-test` works on all of them, one after the other. It is Dex as
 //! always, with the same settings and the same safety gate, so whoever starts it sees it work. Only
 //! the microphone is off.
 //! With `--speed-test=3` it only does the first three.
@@ -25,13 +25,14 @@ use crate::Dex;
 const FLAG: &str = "--speed-test";
 const FILE: &str = "speed-test.txt";
 
-const TASKS: [&str; 12] = [
+const TASKS: [&str; 13] = [
     "Open Safari",
     "Open Safari, Clock and Calculator",
     "Work out 47 times 19 with the Calculator",
     "What does the Calculator show now?",
     "Open TextEdit and make a new document",
     "Write into it: Dex was here",
+    "Summarise this document and tell me who was here",
     "Open Wikipedia's page about Mount Everest",
     "Scroll down a little",
     "Search YouTube for lofi music",

@@ -173,5 +173,5 @@ says how to draw the pictures again after a change.
 pinned in `.claude/skills.lock`, and `scripts/setup-skills.sh` installs them.
 
 To see how fast Dex is on your Mac and with your model, quit it and run
-`open -a Dex --args --speed-test`. It works on twelve harmless tasks while you watch, which takes a
+`open -a Dex --args --speed-test`. It works on thirteen harmless tasks while you watch, which takes a
 few minutes, and then opens a table with the times and the tokens. `--speed-test=3` stops after three. Moving the mouse stops the task it is working on.

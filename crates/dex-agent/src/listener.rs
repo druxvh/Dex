@@ -801,7 +801,9 @@ async fn look<H: Hear>(
         return found(Some(rest), true);
     }
     let plain = ears.transcribe(samples, None).await?.text;
-    if attention::confirms(rest, &plain) {
+    // Once they have said the name, it need not be heard again in what follows.
+    let is_certain = call == Call::Named && attention::agrees(rest, &plain);
+    if is_certain || attention::confirms(rest, &plain) {
         return found(Some(rest), true);
     }
     match call {
@@ -836,6 +838,8 @@ mod tests {
     struct FakeEars {
         is_remote: bool,
         is_deaf: bool,
+        /// Without a hint, hears this in place of the name.
+        mishears: Option<&'static str>,
         /// Says how sure it is, which is not very if it makes something up.
         tells: bool,
         /// With a hint, puts this in front of whatever does not have the name, and is sure of it.
@@ -880,6 +884,10 @@ mod tests {
             let said = words.collect::<Vec<_>>().join(" ");
             let is_made_up = hint.is_some() && !said.contains("dex");
             let start = if is_made_up { self.imagines } else { "" };
+            let said = match self.mishears.filter(|_| hint.is_none()) {
+                Some(name) => said.replace("dex", name),
+                None => said,
+            };
             Ok(transcript(&format!("{start}{said}"), 0.97))
         }
     }
@@ -1310,6 +1318,21 @@ mod tests {
             room.say(Attention::Name, "dex stop", false).await;
             room.say(Attention::Name, "hey dex open mail", false).await;
             assert_eq!(room.orders(), ["stop", "do open mail"]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_that_was_heard_need_not_be_heard_again() {
+        // The first look finds the name, and in the second one it sounds like something else.
+        for name in ["text,", "then"] {
+            let ears = FakeEars { mishears: Some(name), ..FakeEars::default() };
+            let samples: Vec<i16> = [2, 5].iter().flat_map(|word| vec![*word; WORD]).collect();
+            let hint = hint(&COMMON);
+            let look = |call| look(&ears, &hint, &samples, call, true, Meanwhile::default());
+            let after = look(Call::Named).await.unwrap();
+            assert_eq!((after.said.as_deref(), after.named), (Some("stop"), true), "{name}");
+            let first = look(Call::No).await.unwrap();
+            assert_eq!(first.named, name == "text,", "nobody has said it before");
         }
     }
 

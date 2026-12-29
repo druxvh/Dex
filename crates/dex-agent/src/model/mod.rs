@@ -50,7 +50,8 @@ Every reply costs time and money, so take the shortest way. open_website goes st
 and most searches have an address. Use shortcuts you are sure of. Call all actions you already know \
 in one reply, in order. If the last one is sure to work, such as opening or typing something, end \
 that reply with finish, and with that the request. Otherwise you get a new screenshot. Numbers and positions refer to the latest list and screenshot. \
-Earlier ones may be gone, so note what you need from them later. Do not \
+Earlier ones may be gone, so note what you need from them later. To \
+know what a page or document says, call read_page: it gives you all of it, so never scroll to read. Do not \
 guess what something you have just opened looks like: end the reply there and look. Before you say \
 that something is done, check that the screen shows it. If an action changed nothing, do not repeat \
 it: try another way, and after two that failed say what is in the way. A video starts by itself. Once \
@@ -152,6 +153,9 @@ pub struct Observation {
     pub listens: bool,
     /// What the model is there for.
     pub purpose: Purpose,
+    /// What is written on the page or in the document in front, for a request that needs it. Every line
+    /// of it is marked as content.
+    pub written: Option<String>,
 }
 
 /// What a model measures positions on a screenshot in.
@@ -185,7 +189,8 @@ impl Observation {
     /// Returns the text of the page, if the model is there to read it.
     fn page(&self) -> Option<String> {
         let (Purpose::Read(Some(text)) | Purpose::Retell(text)) = &self.purpose else {
-            return None;
+            let intro = "Dex has already read what is in front, so there is no need to scroll:";
+            return self.written.as_ref().map(|written| format!("{intro} {written}"));
         };
         let Text { title, site, text, is_cut } = text;
         let site = site.as_ref().map_or_default(|site| format!(" on {site}"));
@@ -511,6 +516,10 @@ mod tests {
         assert_eq!(told.matches("\n=====").count(), 2, "the page can't end itself: {told}");
         assert!(told.ends_with("cut off.)"), "{told}");
         assert_eq!(Observation::default().page(), None);
+        // Whoever acts can need it too.
+        let written = Some("\u{201c}News\u{201d}\n| Hi".to_owned());
+        let told = Observation { written, ..Observation::default() }.page().unwrap();
+        assert!(told.contains("no need to scroll") && told.ends_with("\n| Hi"), "{told}");
     }
 
     #[test]
@@ -542,6 +551,7 @@ mod tests {
             held_back: false,
             listens: false,
             purpose: Purpose::Act,
+            written: None,
         };
         let text = seen.describe(Units::Pixels);
         assert!(text.contains("101x51") && text.contains("Application: Notes"), "{text}");
