@@ -96,6 +96,11 @@ rests until someone says its name, and nothing before that reaches the model.
   that don't tell how sure they are, there is a second look without the hint. In that one, something has
   to sound like the name ("Dax", "Dicks", "Vex"), with the request behind it. That the request is
   the same proves nothing.
+- **Once the name was heard, only the request has to be right.** Speech is looked at several times while
+  somebody speaks. If one look has found the name for certain, the next ones need not find it again.
+- **The voice model gets sound without gaps** (`dex-perception/src/silero.rs`). Silero wants the last 4 ms
+  of each chunk in front of the next one. Without them it missed "Dex" or "stop" in 9 of 420 short calls,
+  and none with them. The usual crate leaves them out, so Dex runs the model itself.
 - **A pause and the end are two things.** The voice detector (`dex-perception/src/gate.rs`) reports a
   pause after 130 ms and the end after 600. It also goes by how loud the user is, because its model
   takes up to half a second to forget a voice. In the pause, the listener looks at everything that was

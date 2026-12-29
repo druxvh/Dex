@@ -16,11 +16,11 @@ cxx.workspace = true
 dex-core.workspace = true
 image.workspace = true
 libwebrtc.workspace = true
+ort.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-voice_activity_detector.workspace = true
 webrtc-sys.workspace = true
 
 [dev-dependencies]

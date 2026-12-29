@@ -32,6 +32,8 @@ keyring = "4.1"
 libwebrtc = "0.5"
 livekit = { version = "0.13", features = ["rustls-tls-native-roots"] }
 livekit-api = { version = "0.12", default-features = false, features = ["access-token"] }
+# The runtime for the voice model. There is no stable version yet.
+ort = "=2.0.0-rc.10"
 proptest = "1"
 reqwest = { version = "0.13", features = ["json", "stream", "multipart"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -52,7 +54,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ts-rs = { version = "12", features = ["no-serde-warnings"] }
 url = "2"
-voice_activity_detector = "0.2"
 webrtc-sys = "0.4"
 wiremock = "0.6"
 

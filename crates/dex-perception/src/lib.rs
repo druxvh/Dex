@@ -6,4 +6,5 @@ pub mod gate;
 pub mod loopback;
 pub mod playback;
 pub mod screen;
+mod silero;
 mod spectrum;

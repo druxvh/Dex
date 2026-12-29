@@ -22,11 +22,13 @@ pub enum Order {
 }
 
 /// Words that, right before the name, make it a call wherever they are.
-const GREETINGS: [&str; 8] = ["hey", "hay", "hi", "hello", "ok", "okay", "yo", "ay"];
+/// A quiet "Hey" becomes "K".
+const GREETINGS: [&str; 9] = ["hey", "hay", "hi", "hello", "ok", "okay", "yo", "ay", "k"];
 /// How speech recognition spells the name.
 const NAME: &str = "dex";
 /// What else it makes of the name. Real words, so they only count after a greeting.
-const MISHEARD: [&str; 7] = ["dax", "decks", "deck", "dix", "dexx", "dexs", "desk"];
+const MISHEARD: [&str; 10] =
+    ["dax", "decks", "deck", "dix", "dexx", "dexs", "desk", "dicks", "digs", "diggs"];
 /// The greeting and the name in one.
 const JOINED: [&str; 5] = ["heydex", "haydex", "hidex", "heydax", "okdex"];
 /// After the bare name, these talk about Dex and not to it.
@@ -418,7 +420,10 @@ pub fn confirms(rest: &str, plain: &str) -> bool {
         let word = plain[at].text.as_str();
         // "Index the table" has that word in both, so the name before it was made up.
         let is_said = rest.iter().any(|other| other.text == word);
-        !is_said && (sounds_like_name(word) || (is_greeted && MISHEARD.contains(&word)))
+        // "Text, mute" is a name called out. "Text me later" is what somebody says.
+        let is_called_out = word == "text" && plain[at].ends;
+        let is_heard = sounds_like_name(word) || is_called_out;
+        !is_said && (is_heard || (is_greeted && MISHEARD.contains(&word)))
     };
     (0..plain.len()).filter(|at| is_name(*at)).any(|at| {
         let after = &plain[at + 1..];
@@ -426,6 +431,16 @@ pub fn confirms(rest: &str, plain: &str) -> bool {
         let is_short = rest.len() <= FEW && (1..=FEW + 1).contains(&after.len());
         found.count() * 2 >= rest.len() || is_short
     })
+}
+
+/// Returns whether two transcripts of the same sound agree on what follows Dex's name, once it is
+/// certain that somebody has said that. See [`confirms`].
+#[must_use]
+pub fn agrees(rest: &str, plain: &str) -> bool {
+    let plain = words(plain);
+    let rest = words(rest);
+    let found = rest.iter().filter(|word| plain.iter().any(|other| other.text == word.text));
+    !plain.is_empty() && found.count() * 2 >= rest.len()
 }
 
 /// Returns whether `word` can be what speech recognition makes of Dex's name if it does not know it.
@@ -596,6 +611,7 @@ mod tests {
             ("Hey Dex.", ""),
             ("Heydex, Open YouTube", "Open YouTube"),
             ("Hey Dax! Close this window.", "Close this window."),
+            ("K-Digs, stop.", "stop."),
             ("Okay, so Hey Dex, search for the weather", "search for the weather"),
             ("I think so too. Dex, what is on my screen?", "what is on my screen?"),
             ("[Music] Dex, scroll down please.", "scroll down please."),
@@ -774,9 +790,17 @@ mod tests {
             ("stop.", "Diggs, stop."),
             ("open Notes.", "Hey deck, open notes."),
             ("scroll down.", "Payback's, scroll down."),
+            ("mute.", "text, mute"),
+            ("stop.", "K-digs, stop."),
         ] {
             assert!(confirms(rest, plain), "{plain}");
         }
+    }
+
+    #[test]
+    fn after_the_name_only_the_request_has_to_be_the_same() {
+        assert!(agrees("mute.", "text, mute") && agrees("stop.", "Then stop."));
+        assert!(!agrees("stop.", "") && !agrees("stop.", "[Music]") && !agrees("stop.", "Back."));
     }
 
     #[test]
@@ -796,6 +820,8 @@ mod tests {
             ("open.", "of the meeting."),
             ("index the table first.", "Index the table first."),
             ("the tags are all wrong.", "The tags are all wrong."),
+            ("text Anna that I'm late.", "Text Anna that I'm late."),
+            ("me when you get home.", "Text me when you get home."),
             // "Main dekh leta hoon."
             ("mute.", "The main deck letter."),
         ] {
