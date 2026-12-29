@@ -124,6 +124,7 @@ it("points the arrows where the page goes", () => {
   const lasts = (speed: number) =>
     Number.parseFloat(arrows(speed).style.getPropertyValue("--lasts"));
   expect(lasts(120)).toBeLessThan(lasts(30));
+  expect(lasts(960)).toBe(350); // anything shorter flickers
 });
 
 it("puts a question before everything else", () => {

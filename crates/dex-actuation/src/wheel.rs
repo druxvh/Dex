@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn every_point_comes_and_all_at_the_same_distance() {
-        for speed in [10, 15, 20, 30, 40, 60, 120, 240, -30, -240] {
+        for speed in [15, 30, 60, 120, 240, 480, 960, -30, -960] {
             let mut carry = 0;
             let steps: Vec<i32> = (0..TICKS * 3).map(|_| due(&mut carry, speed)).collect();
             assert_eq!(steps.iter().sum::<i32>(), speed * 3, "{speed}");

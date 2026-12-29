@@ -208,6 +208,11 @@ impl Scroller {
         interrupted.filter(|(at, _)| at.elapsed() < AGAIN).map(|(_, motion)| motion)
     }
 
+    /// Takes the pace that the user likes for posts, or the one for something to read.
+    fn browse(&self, has_posts: bool) {
+        self.glide.lock().unwrap_or_else(PoisonError::into_inner).browse(has_posts);
+    }
+
     /// Changes the pace, after it has gone on at `speed` if that is what it did a moment ago. Returns
     /// the new one if this means anything for a page.
     fn change(&self, to: Scrolling, speed: Option<i16>) -> Option<i16> {
@@ -283,6 +288,7 @@ fn begin_page(
         }
         _ => None,
     };
+    desktop.scroller.browse(place.has_posts);
     let speed = desktop.scroller.change(to, before).ok_or(ActuationError::NoFeed)?;
     let controls = Controls {
         aim: place.aim,
@@ -873,6 +879,7 @@ mod tests {
         aim: crate::wheel::Aim { process: 0, window: 0, at: (0.0, 0.0), corner: (0.0, 0.0) },
         area: [0, 0, 800, 600],
         feed: None,
+        has_posts: false,
     };
 
     #[tokio::test]
@@ -1025,11 +1032,11 @@ mod tests {
     #[test]
     fn a_page_goes_on_the_way_it_went() {
         let scroller = Scroller::new(lookout());
-        assert_eq!(scroller.change(Scrolling::Slower, Some(-30)), Some(-20));
+        assert_eq!(scroller.change(Scrolling::Slower, Some(-30)), Some(-15));
         assert_eq!(scroller.change(Scrolling::Stop, None), Some(0));
         // That means nothing for a page, so it leaves no trace.
         assert_eq!(scroller.change(Scrolling::Next, Some(-30)), None);
-        assert_eq!(scroller.change(Scrolling::Go, None), Some(20));
+        assert_eq!(scroller.change(Scrolling::Go, None), Some(15));
     }
 
     #[test]
@@ -1068,10 +1075,10 @@ mod tests {
         scroller.end(first, Why::Gone);
         assert_eq!(*told.lock().unwrap(), shown, "another one goes on in its place");
         assert!(scroller.running().is_some());
-        assert_eq!(scroller.change(Scrolling::Fast, None), Some(60));
+        assert_eq!(scroller.change(Scrolling::Fast, None), Some(240));
         scroller.end(second, Why::End);
         assert_eq!(told.lock().unwrap()[2..], [(None, Why::End.note())]);
         assert!(scroller.running().is_none());
-        assert_eq!(scroller.change(Scrolling::Go, None), Some(60), "it remembers the pace");
+        assert_eq!(scroller.change(Scrolling::Go, None), Some(240), "it remembers the pace");
     }
 }

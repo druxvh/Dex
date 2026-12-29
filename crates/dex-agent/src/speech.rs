@@ -22,9 +22,9 @@ pub const SPEECH_SAMPLE_RATE: u32 = 24_000;
 
 /// From here on a server is sure of a word.
 ///
-/// Whisper gave Dex's name 0.81 or more wherever somebody said it, with noise, music and echo
-/// around it, and 0.44 or less where it only made it up.
-const SURE: f64 = 0.7;
+/// Whisper gave "Hey Dex" 0.93 or more where somebody said it. It is no less sure of a bare "Dex,"
+/// that it puts in front of what people say to each other: that got up to 0.97.
+const SURE: f64 = 0.9;
 
 /// What somebody said.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -62,13 +62,16 @@ impl Transcript {
         Some(Self { text, words })
     }
 
-    /// Returns whether Dex's name was said beyond doubt, and `with_rest` also what follows it.
+    /// Returns whether Dex was greeted by name beyond doubt, and `with_rest` also what follows.
+    ///
+    /// The name alone is never beyond doubt: it is what the hint makes a server imagine.
     pub(crate) fn is_sure(&self, with_rest: bool) -> bool {
-        let Some(name) = self.words.iter().position(|(word, _)| attention::is_name(word)) else {
-            return false;
+        let is_call = |pair: &[(String, f64)]| {
+            attention::is_greeting(&pair[0].0) && attention::is_name(&pair[1].0)
         };
-        let count = if with_rest { usize::MAX } else { 1 };
-        self.words.iter().skip(name).take(count).all(|(_, sure)| *sure >= SURE)
+        let Some(call) = self.words.windows(2).position(is_call) else { return false };
+        let count = if with_rest { usize::MAX } else { 2 };
+        self.words.iter().skip(call).take(count).all(|(_, sure)| *sure >= SURE)
     }
 
     /// A transcript in which the server is as sure as this of every word.
@@ -344,10 +347,13 @@ mod tests {
         };
         let said = read(&[(" Hey", 0.9), (" De", 0.95), ("x", 1.0), (",", 0.3), (" open", 0.4)]);
         assert!(said.is_sure(false) && !said.is_sure(true));
-        assert!(read(&[(" Dex", 0.9), (",", 0.2), (" mute", 0.8), (".", 0.1)]).is_sure(true));
-        assert!(!read(&[(" De", 0.44), ("x", 0.9), (" mute", 0.9)]).is_sure(false));
-        assert!(!read(&[(" in", 0.9), ("-", 0.9), ("dex", 0.9)]).is_sure(false), "another word");
-        assert!(!read(&[(" De", 0.9), ("x", 0.9), ("ter", 0.9)]).is_sure(false), "another name");
+        let hey = (" Hey", 0.95);
+        assert!(read(&[hey, (" Dex", 0.9), (",", 0.2), (" mute", 0.9), (".", 0.1)]).is_sure(true));
+        assert!(!read(&[hey, (" De", 0.76), ("x", 0.9), (" mute", 0.9)]).is_sure(false));
+        assert!(!read(&[(" Hey", 0.5), (" Dex", 0.9)]).is_sure(false), "somebody else was greeted");
+        assert!(!read(&[(" Dex", 0.97), (" it", 0.9)]).is_sure(false), "servers imagine that");
+        assert!(!read(&[hey, (" in", 0.9), ("-", 0.9), ("dex", 0.9)]).is_sure(false), "a word");
+        assert!(!read(&[hey, (" De", 0.9), ("x", 0.9), ("ter", 0.9)]).is_sure(false), "a name");
     }
 
     #[test]

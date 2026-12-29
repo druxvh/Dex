@@ -1134,8 +1134,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_voice_only_stops_dex_if_all_of_them_are_meant_for_it() {
+        // Whoever runs this may be listening to music.
+        let by_name = if others_are_heard().await { Attention::OnlyName } else { Attention::Name };
         for (choice, expected) in
-            [(Listening::ByName, Attention::Name), (Listening::Always, Attention::Everything)]
+            [(Listening::ByName, by_name), (Listening::Always, Attention::Everything)]
         {
             let (shared, heard, _state, mut agent) = listening(choice);
             let (before, hushes) = (shared.kill.generation(), shared.hushes());

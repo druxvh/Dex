@@ -781,19 +781,21 @@ async fn look<H: Hear>(
         let is_opening = attention::may_become_call(text, has_just_begun);
         Ok(Look { said: said.map(str::to_owned), named, is_opening })
     };
+    // A few words need no name, such as "faster" while a page scrolls.
+    let needs_no_name = |text: &str| {
+        attention::continues(text) || attention::is_kind(text) || meanwhile.is_meant(text)
+    };
     let Some(rest) = attention::addressed(text, from_start) else {
         let is_meant = match call {
-            Call::No => {
-                attention::continues(text) || attention::is_kind(text) || meanwhile.is_meant(text)
-            }
+            Call::No => needs_no_name(text),
             // Before it was over, "Hey Dexter" sounded like a call.
             Call::Named => !attention::has_longer_name(text),
             Call::More | Call::Expected => true,
         };
         return found(is_meant.then_some(text), false);
     };
-    // With a hint, silence and music sound like the hint. Then only a second opinion counts,
-    // unless the server is sure of itself.
+    // With a hint, silence and music sound like the hint, and what people say to each other begins
+    // with the name. Then only a second opinion counts, unless "Hey Dex" is beyond doubt.
     let is_from_hint = attention::is_part_of(rest, hint);
     if heard.is_sure(is_from_hint) || (call == Call::Named && !is_from_hint) {
         return found(Some(rest), true);
@@ -803,7 +805,8 @@ async fn look<H: Hear>(
         return found(Some(rest), true);
     }
     match call {
-        Call::No => found(None, false),
+        // Only the name was made up. What was said can still be for Dex.
+        Call::No => found(Some(plain.as_str()).filter(|plain| needs_no_name(plain)), false),
         // It said something, but not what the hint suggests.
         Call::More | Call::Expected | Call::Named => {
             found(Some(attention::addressed(&plain, from_start).unwrap_or(&plain)), false)
@@ -835,6 +838,8 @@ mod tests {
         is_deaf: bool,
         /// Says how sure it is, which is not very if it makes something up.
         tells: bool,
+        /// With a hint, puts this in front of whatever does not have the name, and is sure of it.
+        imagines: &'static str,
         /// How long it takes for a look.
         takes: Duration,
         /// Makes no sense of anything shorter, as with someone who speaks over music.
@@ -872,7 +877,10 @@ mod tests {
                 return Ok(transcript("Dex, stop.", 0.44));
             }
             let words = heard.iter().map(|word| WORDS[usize::try_from(*word).unwrap()]);
-            Ok(transcript(&words.collect::<Vec<_>>().join(" "), 0.9))
+            let said = words.collect::<Vec<_>>().join(" ");
+            let is_made_up = hint.is_some() && !said.contains("dex");
+            let start = if is_made_up { self.imagines } else { "" };
+            Ok(transcript(&format!("{start}{said}"), 0.97))
         }
     }
 
@@ -1274,17 +1282,48 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_server_that_is_sure_is_not_asked_again() {
         let mut room = Room::with_apps(FakeEars { tells: true, ..FakeEars::default() });
-        room.say(Attention::Name, "dex stop", false).await;
+        room.say(Attention::Name, "hey dex stop", false).await;
         assert_eq!(room.orders(), ["stop"]);
         let sure = room.listener.ears.looks.swap(0, Ordering::Relaxed);
         room.listener.ears.tells = false;
-        room.say(Attention::Name, "dex stop", false).await;
+        room.say(Attention::Name, "hey dex stop", false).await;
         assert_eq!(room.orders(), ["stop"]);
         assert!(room.listener.ears.looks.load(Ordering::Relaxed) > sure);
         // It is not sure of what it makes up, and has to say it twice.
         room.listener.ears.tells = true;
         room.say(Attention::Name, "(music) (music) (music)", false).await;
         assert_eq!(room.orders(), [""; 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn talk_is_no_request_because_the_server_imagines_the_name() {
+        for tells in [true, false] {
+            let ears = FakeEars { tells, imagines: "Dex, ", ..FakeEars::default() };
+            let mut room = Room::with_apps(ears);
+            for talk in ["open the mail", "what is that", "close it and then stop"] {
+                room.say(Attention::Name, talk, false).await;
+                room.wait(COMPANY).await;
+                assert_eq!(room.orders(), [""; 0], "{talk}");
+            }
+            assert!(!room.listener.is_engaged());
+            // Whoever does say it is still heard, with a greeting and without one.
+            room.say(Attention::Name, "dex stop", false).await;
+            room.say(Attention::Name, "hey dex open mail", false).await;
+            assert_eq!(room.orders(), ["stop", "do open mail"]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_word_that_needs_no_name_survives_an_imagined_one() {
+        let ears = FakeEars { tells: true, imagines: "Dex, ", ..FakeEars::default() };
+        let mut room = Room::with_apps(ears);
+        room.listener.follow(Some(Motion::Page { speed: 30 }));
+        for (word, order) in [("faster", "do faster"), ("stop", "stop")] {
+            room.say(Attention::Name, word, false).await;
+            assert_eq!(room.orders(), [order]);
+        }
+        room.say(Attention::Name, "open the mail", false).await;
+        assert_eq!(room.orders(), [""; 0], "that needs one");
     }
 
     #[tokio::test(start_paused = true)]
