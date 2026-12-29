@@ -90,10 +90,12 @@ rests until someone says its name, and nothing before that reaches the model.
   per utterance. It gets a hint, because without one it hears "decks" for the name and "nodes" for
   Notes. On this computer the hint has the applications that the user is likely to name. A server
   elsewhere gets a fixed list, so that it does not learn what is installed.
-- **A hint also makes it hear the name in noise.** `whisper.cpp` says how sure it is of each word: 0.81 or
-  more wherever somebody said the name, in noise, music and echo, and 0.44 or less where it made it
-  up. From 0.7 on Dex believes it. Below that, and with servers that don't tell, a second look
-  without the hint has to agree.
+- **A hint also makes it hear the name where nobody said it.** In front of ordinary talk that is quiet or
+  cut off at the beginning, `whisper.cpp` puts a "Dex," in a third of all cases, and can be 0.97 sure of
+  it. So Dex only believes a "Hey Dex" of 0.9 or more right away. For anything else, and with servers
+  that don't tell how sure they are, there is a second look without the hint. In that one, something has
+  to sound like the name ("Dax", "Dicks", "Vex"), with the request behind it. That the request is
+  the same proves nothing.
 - **A pause and the end are two things.** The voice detector (`dex-perception/src/gate.rs`) reports a
   pause after 130 ms and the end after 600. It also goes by how loud the user is, because its model
   takes up to half a second to forget a voice. In the pause, the listener looks at everything that was

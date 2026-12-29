@@ -332,6 +332,12 @@ pub fn has_longer_name(text: &str) -> bool {
     words(text).iter().any(|word| word.text.len() > NAME.len() && word.text.starts_with(NAME))
 }
 
+/// Returns whether `word` makes a call of the name after it, as in "Hey Dex".
+#[must_use]
+pub fn is_greeting(word: &str) -> bool {
+    matches!(&words(word)[..], [only] if GREETINGS.contains(&only.text.as_str()))
+}
+
 /// Returns whether `word` is Dex's name.
 #[must_use]
 pub fn is_name(word: &str) -> bool {
@@ -396,14 +402,42 @@ pub fn is_part_of(text: &str, whole: &str) -> bool {
 /// Returns whether two transcripts of the same sound agree that Dex was called.
 ///
 /// `rest` is what follows the name in the first, which was made with a hint. Speech recognition
-/// likes to repeat its hint when there is nothing to hear. `plain` was made without one, so it
-/// may spell the name in any way or leave it out, but the words around it have to be there.
+/// likes to repeat its hint, and puts the name in front of what people say to each other. `plain`
+/// was made without one. It may spell the name in any way, but something that sounds like it has to
+/// be there, with the request behind it. The request alone proves nothing: talk is always the same as
+/// itself.
 #[must_use]
 pub fn confirms(rest: &str, plain: &str) -> bool {
+    /// So few words can all be misheard: "Dex, stop" becomes "Vex, stock".
+    const FEW: usize = 2;
     let plain = words(plain);
     let rest = words(rest);
-    let found = rest.iter().filter(|word| plain.iter().any(|other| other.text == word.text));
-    !plain.is_empty() && found.count() * 2 >= rest.len()
+    // "Deck" is a real word, and what is written down for the Hindi "dekh".
+    let is_name = |at: usize| {
+        let is_greeted = at > 0 && GREETINGS.contains(&plain[at - 1].text.as_str());
+        let word = plain[at].text.as_str();
+        sounds_like_name(word) || (is_greeted && MISHEARD.contains(&word))
+    };
+    (0..plain.len()).filter(|at| is_name(*at)).any(|at| {
+        let after = &plain[at + 1..];
+        let found = rest.iter().filter(|word| after.iter().any(|other| other.text == word.text));
+        let is_short = rest.len() <= FEW && (1..=FEW + 1).contains(&after.len());
+        found.count() * 2 >= rest.len() || is_short
+    })
+}
+
+/// Returns whether `word` can be what speech recognition makes of Dex's name if it does not know it.
+///
+/// It wrote "Dax", "Dix", "Dicks", "Diggs", "Vex", "Bex", "Jicks", "Kdex", "Hedax", "pay tax",
+/// "attacks" and "index". What those have in common is how they end.
+fn sounds_like_name(word: &str) -> bool {
+    const ENDS: [&str; 6] = ["x", "xx", "cks", "ks", "ggs", "gs"];
+    let has_sound = |rest: &str| {
+        let mut before = rest.chars().rev();
+        before.next().is_some_and(|vowel| "aei".contains(vowel))
+            && before.next().is_some_and(|start| "dtbvj".contains(start))
+    };
+    ENDS.iter().filter_map(|end| word.strip_suffix(end)).any(has_sound)
 }
 
 #[derive(Debug)]
@@ -726,7 +760,46 @@ mod tests {
         assert!(!confirms("are you there?", "Oh, what a beauty."));
         assert!(confirms("stop.", "Dicks. Stop."));
         assert!(confirms("", "Hey Dax!"));
-        assert!(confirms("what is on my screen?", "What is on my screen?"));
+        // What was made of real calls without the hint.
+        for (rest, plain) in [
+            ("what is on my screen?", "Hey dicks, what is on my screen?"),
+            ("what is on my screen?", "Paydex, what is on my screen?"),
+            ("open Notes.", "HEDAX, open notes."),
+            ("open Notes.", "Kdex, open nodes."),
+            ("so just make it louder.", "pay tax, so just make it louder."),
+            ("mute.", "attacks, mute."),
+            ("stop.", "Vex, stock."),
+            ("stop.", "Diggs, stop."),
+            ("open Notes.", "Hey deck, open notes."),
+            ("scroll down.", "Payback's, scroll down."),
+        ] {
+            assert!(confirms(rest, plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn talk_does_not_confirm_a_name_that_nobody_said() {
+        // All of these happened. The first transcript began with "Dex," each time.
+        for (rest, plain) in [
+            ("it is hot in here.", "It is hot in here."),
+            ("a man, a pizza, a concert and dish.", "a man, a pizza, a concert and dish."),
+            ("to be bigger on the first page.", "to be bigger on the first page."),
+            ("come at 5 and then we go home.", "She will come at 5 and then we go home."),
+            (
+                "mute. Dex, stop. So, just make it into the server, and then",
+                "So, just make it into the server, and then",
+            ),
+            ("mute.", "[BLANK_AUDIO]"),
+            ("mute.", "on the first page."),
+            ("open.", "of the meeting."),
+            // "Main dekh leta hoon."
+            ("mute.", "The main deck letter."),
+        ] {
+            assert!(!confirms(rest, plain), "{plain}");
+        }
+        for word in ["books", "six", "fix", "weeks", "clicks", "thanks", "next", "box", "dexter"] {
+            assert!(!sounds_like_name(word), "{word}");
+        }
     }
 
     #[test]
