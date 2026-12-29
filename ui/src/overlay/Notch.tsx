@@ -285,13 +285,15 @@ const BARS = ["a", "b", "c", "d", "e"];
 
 /** How long an arrow takes, at 30 points a second. */
 const ARROW_MS = 1500;
+/** Anything shorter flickers. */
+const SHORTEST_ARROW_MS = 350;
 
 /** Arrows that move the way the page does, and as fast. */
 function Scrolls({ motion }: { motion: Motion }) {
   const isFeed = motion.type === "feed";
   const speed = isFeed ? 20 : motion.speed;
   // Ten times the speed is not worth ten times the hurry.
-  const lasts = ARROW_MS * (30 / Math.abs(speed)) ** 0.6;
+  const lasts = Math.max(ARROW_MS * (30 / Math.abs(speed)) ** 0.6, SHORTEST_ARROW_MS);
   return (
     <span
       className="scrolls"

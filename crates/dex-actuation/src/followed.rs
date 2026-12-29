@@ -18,6 +18,8 @@ pub(crate) struct Place {
     /// What can be seen of it: the left, top, right and bottom edge on the desktop.
     pub(crate) area: [i32; 4],
     pub(crate) feed: Option<Feed>,
+    /// It shows posts, one after the other.
+    pub(crate) has_posts: bool,
 }
 
 /// How it is at some moment.
@@ -150,7 +152,7 @@ mod macos {
     use dex_core::action::Key;
     use dex_core::kill::Generation;
     use dex_core::safety::Owner;
-    use dex_core::scroll::Feed;
+    use dex_core::scroll::{Feed, has_posts};
     use objc2_app_kit::NSWorkspace;
     use objc2_application_services::{AXError, AXUIElement, AXValueType};
     use objc2_core_foundation::{
@@ -259,7 +261,12 @@ mod macos {
         });
         #[expect(clippy::cast_possible_truncation, reason = "a desktop is far smaller than that")]
         let edges = area.map(|edge| edge.round() as i32);
-        Some(Place { aim, area: edges, feed: address.and_then(|address| Feed::at(&address)) })
+        Some(Place {
+            aim,
+            area: edges,
+            feed: address.as_deref().and_then(Feed::at),
+            has_posts: address.as_deref().is_some_and(has_posts),
+        })
     }
 
     fn address(page: &AXUIElement) -> Option<String> {
@@ -534,13 +541,13 @@ mod tests {
 
     /// Paragraphs of a long page that has come so far.
     fn page(way: u32) -> Vec<(u32, f64)> {
-        (0..200).map(|part| (part, f64::from(part) * 40.0 - f64::from(way))).collect()
+        (0..500).map(|part| (part, f64::from(part) * 40.0 - f64::from(way))).collect()
     }
 
     #[test]
     fn a_page_moves_if_anything_in_it_does() {
         use Way::{Moves, SeemsToStand, Stands, Unclear};
-        for pace in [1, 21, 170, 700] {
+        for pace in [1, 21, 170, 700, 1_500] {
             let ways = looks(12, |look| page(look * pace));
             assert_eq!((ways[0], &ways[1..]), (Stands, &[Moves; 11][..]), "{pace} at once");
         }

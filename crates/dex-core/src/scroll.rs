@@ -24,9 +24,9 @@ pub enum Scrolling {
     Slow,
     /// Go on at a fast pace.
     Fast,
-    /// Go on a little faster.
+    /// Go on much faster, so that nobody has to ask twice to see it.
     Faster,
-    /// Go on a little slower.
+    /// Go on at half the pace.
     Slower,
     /// Turn back. In a feed, the video before comes again.
     Back,
@@ -70,39 +70,59 @@ pub enum Motion {
 }
 
 /// Paces, in points per second. A screen has 60 or 120 pictures a second, and with these every one or
-/// every few of them moves by the same, so nothing stutters.
-const PACES: [i16; 8] = [10, 15, 20, 30, 40, 60, 120, 240];
-/// Where to begin: a line of text in about a second.
-const CALM: usize = 3;
-const SLOW: usize = 1;
-const FAST: usize = 5;
+/// every few of them moves by the same, so nothing stutters. Each is twice the one before: less than
+/// that is hard to see.
+const PACES: [i16; 7] = [15, 30, 60, 120, 240, 480, 960];
+/// Where to begin with something to read: a line of text in about a second.
+const CALM: usize = 1;
+/// Where to begin with posts, which are looked at more than read: one of them in about five seconds.
+/// "Faster" leads here at least, because everything below is for reading.
+const BRISK: usize = 3;
+const FAST: usize = 4;
 
-/// How a page glides. The pace that somebody likes is remembered while Dex runs.
+/// How a page glides. The pace that somebody likes is remembered while Dex runs, one for what they read
+/// and one for posts: who rushes through those does not want to read like that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glide {
-    pace: usize,
+    reading: usize,
+    browsing: usize,
+    browses: bool,
     is_back: bool,
     is_on: bool,
 }
 
 impl Default for Glide {
     fn default() -> Self {
-        Self { pace: CALM, is_back: false, is_on: false }
+        Self { reading: CALM, browsing: BRISK, browses: false, is_back: false, is_on: false }
     }
 }
 
 impl Glide {
+    /// Takes the pace for posts from now on, or the one for something to read.
+    pub const fn browse(&mut self, browses: bool) {
+        self.browses = browses;
+    }
+
+    const fn pace(&self) -> usize {
+        if self.browses { self.browsing } else { self.reading }
+    }
+
+    const fn set_pace(&mut self, pace: usize) {
+        *(if self.browses { &mut self.browsing } else { &mut self.reading }) = pace;
+    }
+
     /// Changes it. Returns `false` if that means nothing for a page.
     pub fn change(&mut self, to: Scrolling) -> bool {
         let was_on = std::mem::replace(&mut self.is_on, true);
         // Whoever begins again wants to go on from there.
         self.is_back &= was_on;
+        let pace = self.pace();
         match to {
             Scrolling::Go | Scrolling::Keep => {}
-            Scrolling::Slow => self.pace = SLOW,
-            Scrolling::Fast => self.pace = FAST.max(self.pace),
-            Scrolling::Faster => self.pace = (self.pace + 1).min(PACES.len() - 1),
-            Scrolling::Slower => self.pace = self.pace.saturating_sub(1),
+            Scrolling::Slow => self.set_pace(if self.browses { BRISK - 1 } else { CALM - 1 }),
+            Scrolling::Fast => self.set_pace(FAST.max(pace)),
+            Scrolling::Faster => self.set_pace((pace + 1).clamp(BRISK, PACES.len() - 1)),
+            Scrolling::Slower => self.set_pace(pace.saturating_sub(1)),
             Scrolling::Back => self.is_back = true,
             Scrolling::Forward => self.is_back = false,
             Scrolling::Stop => self.is_on = false,
@@ -124,8 +144,8 @@ impl Glide {
     pub const fn speed(&self) -> i16 {
         match (self.is_on, self.is_back) {
             (false, _) => 0,
-            (true, false) => PACES[self.pace],
-            (true, true) => -PACES[self.pace],
+            (true, false) => PACES[self.pace()],
+            (true, true) => -PACES[self.pace()],
         }
     }
 }
@@ -222,6 +242,9 @@ const ALWAYS: &[(Scrolling, &[&str])] = &[
             "scroll faster",
             "scroll quicker",
             "scroll more quickly",
+            "scroll more faster",
+            "scroll way faster",
+            "scroll lot faster",
             "faster scroll",
             "faster scrolling",
             "speed up scrolling",
@@ -290,6 +313,12 @@ const MEANWHILE: &[(Scrolling, &[&str])] = &[
         &[
             "faster",
             "go faster",
+            "more faster",
+            "way faster",
+            "lot faster",
+            "make faster",
+            "faster faster",
+            "faster faster faster",
             "quicker",
             "speed up",
             "more speed",
@@ -297,6 +326,8 @@ const MEANWHILE: &[(Scrolling, &[&str])] = &[
             "increase pace",
             "too slow",
             "thats too slow",
+            "its too slow",
+            "its slow",
             "hurry up",
             // What speech recognition makes of it now and then.
             "fasten",
@@ -313,6 +344,7 @@ const MEANWHILE: &[(Scrolling, &[&str])] = &[
             "decrease speed",
             "too fast",
             "thats too fast",
+            "its too fast",
             "not so fast",
         ],
     ),
@@ -409,6 +441,38 @@ fn in_a_feed(said: &[&str], meanwhile: Option<Motion>) -> Option<Scrolling> {
         _ => false,
     };
     is_clear.then_some(to)
+}
+
+/// Returns whether there are posts at an address, one after the other, and not something to read.
+#[must_use]
+pub fn has_posts(address: &str) -> bool {
+    const SITES: [&str; 15] = [
+        "linkedin.com",
+        "x.com",
+        "twitter.com",
+        "instagram.com",
+        "facebook.com",
+        "threads.com",
+        "threads.net",
+        "reddit.com",
+        "pinterest.com",
+        "bsky.app",
+        "tumblr.com",
+        "youtube.com",
+        "tiktok.com",
+        "snapchat.com",
+        "9gag.com",
+    ];
+    /// Articles and long threads on the same sites.
+    const TO_READ: [&str; 3] = ["pulse", "comments", "article"];
+    let Some(url) = Url::parse(address).ok().filter(|url| url.scheme() == "https") else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    let is_at = |site: &&str| {
+        host.strip_suffix(*site).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+    };
+    SITES.iter().any(is_at) && !url.path().split('/').any(|part| TO_READ.contains(&part))
 }
 
 /// A website that shows one short video after the other.
@@ -521,6 +585,12 @@ mod tests {
         for (text, to) in [
             ("Faster.", Scrolling::Faster),
             ("a little faster", Scrolling::Faster),
+            ("much faster", Scrolling::Faster),
+            ("Way faster!", Scrolling::Faster),
+            ("a lot faster", Scrolling::Faster),
+            ("make it faster", Scrolling::Faster),
+            ("it's still too slow", Scrolling::Faster),
+            ("Faster, faster!", Scrolling::Faster),
             ("That's too fast!", Scrolling::Slower),
             ("slow down", Scrolling::Slower),
             ("Slowly", Scrolling::Slow),
@@ -587,17 +657,76 @@ mod tests {
             glide.speed()
         };
         assert_eq!(after(Scrolling::Go), 30);
-        assert_eq!(after(Scrolling::Faster), 40);
-        assert_eq!(after(Scrolling::Back), -40);
+        assert_eq!(after(Scrolling::Faster), 120, "nobody has to look twice to see that");
+        assert_eq!(after(Scrolling::Back), -120);
+        assert_eq!(after(Scrolling::Slower), -60);
         assert_eq!(after(Scrolling::Slower), -30);
-        assert_eq!(after(Scrolling::Slower), -20);
         assert_eq!(after(Scrolling::Stop), 0);
-        assert_eq!(after(Scrolling::Keep), 20, "forward again, and as slow as they wanted it");
-        assert_eq!(after(Scrolling::Fast), 60);
-        assert_eq!(after(Scrolling::Forward), 60);
+        assert_eq!(after(Scrolling::Keep), 30, "forward again, and as slow as they wanted it");
+        assert_eq!(after(Scrolling::Fast), 240);
+        assert_eq!(after(Scrolling::Forward), 240);
+        assert_eq!(after(Scrolling::Faster), 480);
+        assert_eq!(after(Scrolling::Fast), 480, "that is no reason to slow down");
+        assert_eq!(after(Scrolling::Faster), 960);
+        assert_eq!(after(Scrolling::Faster), 960, "nobody sees anything beyond that");
         assert_eq!(after(Scrolling::Slow), 15);
         assert!(!glide.change(Scrolling::Next));
         assert_eq!(glide.speed(), 15, "that means nothing for a page");
+    }
+
+    #[test]
+    fn faster_is_always_twice_as_fast_at_least() {
+        for browses in [false, true] {
+            let mut glide = Glide::default();
+            glide.browse(browses);
+            assert!(glide.change(Scrolling::Slow));
+            while glide.speed() < PACES[PACES.len() - 1] {
+                let before = glide.speed();
+                assert!(glide.change(Scrolling::Faster));
+                assert!(glide.speed() >= 2 * before && glide.speed() >= 120, "{before}");
+            }
+        }
+    }
+
+    #[test]
+    fn posts_begin_faster_and_have_a_pace_of_their_own() {
+        let mut glide = Glide::default();
+        let mut after = |browses, to| {
+            glide.browse(browses);
+            assert!(glide.change(to));
+            glide.speed()
+        };
+        assert_eq!(after(true, Scrolling::Go), 120);
+        assert_eq!(after(true, Scrolling::Faster), 240);
+        assert_eq!(after(true, Scrolling::Faster), 480);
+        assert_eq!(after(false, Scrolling::Go), 30, "nobody can read at the other one");
+        assert_eq!(after(true, Scrolling::Go), 480, "it remembers that");
+        assert_eq!(after(true, Scrolling::Slow), 60);
+    }
+
+    #[test]
+    fn knows_where_there_are_posts() {
+        for address in [
+            "https://www.linkedin.com/feed/",
+            "https://x.com/home",
+            "https://old.reddit.com/r/rust/",
+            "https://www.instagram.com/",
+            "https://www.youtube.com/",
+        ] {
+            assert!(has_posts(address), "{address}");
+        }
+        for address in [
+            "https://www.linkedin.com/pulse/how-to-write",
+            "https://www.reddit.com/r/rust/comments/1abc/a_long_story/",
+            "https://en.wikipedia.org/wiki/LinkedIn",
+            "https://netflix.com/",
+            "https://notlinkedin.com/feed",
+            "https://linkedin.com.example.org/feed",
+            "http://x.com/home",
+            "",
+        ] {
+            assert!(!has_posts(address), "{address}");
+        }
     }
 
     #[test]
@@ -605,7 +734,7 @@ mod tests {
         for speed in PACES {
             assert!(60 % speed == 0 || speed % 60 == 0 || 120 % speed == 0, "{speed}");
         }
-        assert!(PACES.is_sorted() && SLOW < CALM && CALM < FAST);
+        assert!(PACES.is_sorted() && CALM < BRISK && BRISK < FAST);
     }
 
     #[test]

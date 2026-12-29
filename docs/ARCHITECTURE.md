@@ -212,9 +212,11 @@ lean back (`dex_core::scroll`, `dex-actuation/src/scroll.rs`). It is an action l
 through the safety gate once, and has a stamp. The stamp is checked right before each step, so a stop,
 Esc Esc or a new session ends it at once.
 
-- **Even steps.** `wheel.rs` turns the wheel in whole points from a strict timer, at 10 to 240 points a second.
-  Each pace fits evenly into the pictures of a screen, so nothing stutters. It begins with 30, and remembers
-  the pace that the user likes.
+- **Even steps.** `wheel.rs` turns the wheel in whole points from a strict timer, at 15 to 960 points a second.
+  Each pace fits evenly into the pictures of a screen, so nothing stutters. Something to read begins with 30.
+  Posts on LinkedIn, X and the like begin with 120. Dex remembers the pace that the user likes, one for each
+  of the two.
+- **"Faster" can be seen.** It leads to 120 at least, and doubles the pace from there. "Slower" halves it.
 - **Straight to the window.** The steps go to that window and not to the pointer, so the mouse stays free,
   and the page goes on behind other windows. That takes one undocumented function, which other tools for
   scrolling use as well. If a page does not move, Dex brings the pointer there and scrolls it like

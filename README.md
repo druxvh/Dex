@@ -89,7 +89,7 @@ you want the summary, or let it play to the end. Dex never listens to what your 
 ### Lean back
 
 "Endless scroll", and the page glides on by itself. Say "faster", "slower", "back" or "stop", without its
-name. In reels and shorts, Dex waits until each video is over and then goes to the next. "Next" skips one.
+name. Each "faster" at least doubles the speed, and posts begin faster than articles. In reels and shorts, Dex waits until each video is over and then goes to the next. "Next" skips one.
 
 ### Simple things happen at once
 
