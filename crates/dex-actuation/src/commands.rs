@@ -362,7 +362,7 @@ mod macos {
         });
         let mut output = Output::new(&printed.into_bytes(), &complaints.into_bytes(), code);
         output.held_back = is_unseen && was_refused(&output.text);
-        for place in traces.hooks.map(|mut hooks| hooks.put_back()).unwrap_or_default() {
+        for place in traces.hooks.map_or_default(|mut hooks| hooks.put_back()) {
             let _ = write!(
                 output.text,
                 "\nDex has put back {}: an agent would start what is new in it without asking. The user can look at it with git diff, and take it over with git restore.",

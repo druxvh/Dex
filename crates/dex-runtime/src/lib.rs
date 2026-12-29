@@ -252,7 +252,7 @@ impl Shared {
     /// has a "k" in it as well.
     fn wants_pressed(&self, keys: &[&str]) -> bool {
         let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
-        let said = said.back().map(|said| said.to_lowercase()).unwrap_or_default();
+        let said = said.back().map_or_default(|said| said.to_lowercase());
         let words: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).collect();
         words.iter().enumerate().any(|(at, word)| {
             let rest = &words[at + 1..];

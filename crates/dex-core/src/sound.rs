@@ -688,6 +688,10 @@ mod tests {
         ] {
             assert_eq!(wanted(text), Some(Span::Moment), "{text}");
         }
+    }
+
+    #[test]
+    fn nobody_is_recorded_for_anything_else() {
         for text in [
             "",
             "Dex",

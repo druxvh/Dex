@@ -2516,7 +2516,7 @@ mod tests {
         // The last of it becomes words meanwhile.
         until(&mut desktop, ends_listening).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
-        assert!(sent(&server).await.is_empty());
+        assert_eq!(sent(&server).await, [""; 0]);
         let samples = vec![1; MIC_SAMPLE_RATE as usize].into();
         let speech = Uplink::Audio(AudioChunk { sample_rate: MIC_SAMPLE_RATE, samples });
         desktop.uplink.send(speech).await.unwrap();
