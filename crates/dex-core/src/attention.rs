@@ -23,12 +23,21 @@ pub enum Order {
 
 /// Words that, right before the name, make it a call wherever they are.
 /// A quiet "Hey" becomes "K".
-const GREETINGS: [&str; 9] = ["hey", "hay", "hi", "hello", "ok", "okay", "yo", "ay", "k"];
+const GREETINGS: [&str; 18] = [
+    "hey", "hay", "hi", "hello", "ok", "okay", "yo", "ay", "k", "ehi", "ciao", "hola", "oye", "oi",
+    "olá", "salut", "hallo", "hei",
+];
 /// How speech recognition spells the name.
 const NAME: &str = "dex";
+/// What it makes of the name before some words: "Dext stop". It is no word, so it is the name as well.
+const SLURRED: &str = "dext";
 /// What else it makes of the name. Real words, so they only count after a greeting.
-const MISHEARD: [&str; 10] =
-    ["dax", "decks", "deck", "dix", "dexx", "dexs", "desk", "dicks", "digs", "diggs"];
+const MISHEARD: [&str; 12] = [
+    "dax", "decks", "deck", "dix", "dexx", "dexs", "desk", "dicks", "digs", "diggs", "dags", "vex",
+];
+/// The same without a greeting. They are no words that somebody says for anything else, and only count if
+/// they are called out: "Vex, stop".
+const CALLED_OUT: [&str; 7] = ["vex", "vax", "bex", "dax", "dix", "diggs", "dags"];
 /// The greeting and the name in one.
 const JOINED: [&str; 5] = ["heydex", "haydex", "hidex", "heydax", "okdex"];
 /// After the bare name, these talk about Dex and not to it.
@@ -214,10 +223,11 @@ pub fn addressed(text: &str, from_start: bool) -> Option<&str> {
     };
     words.iter().enumerate().find_map(|(index, word)| {
         let greeted = index > 0 && is(index - 1, &GREETINGS);
-        let named = word.text == NAME || (greeted && is(index, &MISHEARD));
+        let named = is_spelled(&word.text) || (greeted && is(index, &MISHEARD));
         let begins = if index == 0 { from_start } else { word.begins };
         let called = named && (greeted || (begins && !is(index + 1, &ABOUT)));
-        (called || is(index, &JOINED)).then(|| after(index))
+        let called_out = begins && word.ends && is(index, &CALLED_OUT);
+        (called || called_out || is(index, &JOINED)).then(|| after(index))
     })
 }
 
@@ -331,7 +341,12 @@ pub fn may_become_call(text: &str, from_start: bool) -> bool {
 /// The first half of that sounds like a call.
 #[must_use]
 pub fn has_longer_name(text: &str) -> bool {
-    words(text).iter().any(|word| word.text.len() > NAME.len() && word.text.starts_with(NAME))
+    let is_longer = |word: &str| word.starts_with(NAME) && !is_spelled(word);
+    words(text).iter().any(|word| is_longer(&word.text))
+}
+
+fn is_spelled(word: &str) -> bool {
+    [NAME, SLURRED].contains(&word)
 }
 
 /// Returns whether `word` makes a call of the name after it, as in "Hey Dex".
@@ -343,7 +358,7 @@ pub fn is_greeting(word: &str) -> bool {
 /// Returns whether `word` is Dex's name.
 #[must_use]
 pub fn is_name(word: &str) -> bool {
-    matches!(&words(word)[..], [only] if only.text == NAME)
+    matches!(&words(word)[..], [only] if is_spelled(&only.text))
 }
 
 /// Returns whether `text` is about a window or what is open in it, so that its title matters.
@@ -422,7 +437,7 @@ pub fn confirms(rest: &str, plain: &str) -> bool {
         let is_said = rest.iter().any(|other| other.text == word);
         // "Text, mute" is a name called out. "Text me later" is what somebody says.
         let is_called_out = word == "text" && plain[at].ends;
-        let is_heard = sounds_like_name(word) || is_called_out;
+        let is_heard = is_spelled(word) || sounds_like_name(word) || is_called_out;
         !is_said && (is_heard || (is_greeted && MISHEARD.contains(&word)))
     };
     (0..plain.len()).filter(|at| is_name(*at)).any(|at| {
@@ -612,6 +627,10 @@ mod tests {
             ("Heydex, Open YouTube", "Open YouTube"),
             ("Hey Dax! Close this window.", "Close this window."),
             ("K-Digs, stop.", "stop."),
+            ("Dext stop.", "stop."),
+            ("Ehi dex, apri il calendario.", "apri il calendario."),
+            ("Vax, wait.", "wait."),
+            ("Hey Dex मौसम दिखाओ.", "मौसम दिखाओ."),
             ("Okay, so Hey Dex, search for the weather", "search for the weather"),
             ("I think so too. Dex, what is on my screen?", "what is on my screen?"),
             ("[Music] Dex, scroll down please.", "scroll down please."),
@@ -631,6 +650,8 @@ mod tests {
             "All hands on deck.",
             "Dex is a nice name.",
             "The decks are full.",
+            "Vex and Dax are in the game.",
+            "He works with Diggs, I think.",
             "[Dex]",
             "",
         ] {
