@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 use dex_actuation::{Desktop, Lookout, Manner, watch_overrides};
 use dex_agent::ServiceError;
 use dex_agent::agent::Agent;
+use dex_agent::built_in::BuiltIn;
 use dex_agent::model::Model;
+use dex_agent::packs::Packs;
 use dex_agent::speech::{Ears, Mouth};
 use dex_core::action::ActionId;
 use dex_core::bus::EventBus;
@@ -38,6 +40,7 @@ use dex_core::scroll::Motion;
 use dex_core::settings::{
     Connection, InvalidSettings, KeySlot, Listening, Settings, Transcriber, Voice as VoiceSetting,
 };
+use dex_perception::VOICE_MODEL;
 use dex_perception::audio::{self, Audio, Heard, Speaker};
 use dex_perception::gate::Start;
 use dex_perception::playback;
@@ -106,6 +109,9 @@ pub enum StartError {
     /// The connection needs a key that is not there.
     #[error("add your LiveKit API key and secret in Settings")]
     MissingLivekitKey,
+    /// The language that the user speaks was not fetched yet.
+    #[error("Dex does not have {0} yet. Choose it again under Voice in Settings to fetch it")]
+    MissingLanguage(&'static str),
     /// The room could not be joined.
     #[error(transparent)]
     Join(#[from] JoinError),
@@ -318,9 +324,17 @@ pub struct Engine {
     /// Held while a session starts, so that two of them cannot start at once. Holds the clean-up
     /// of the previous one, which has to be done first.
     cleanup: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+    /// The languages that Dex can hear without a server.
+    packs: Option<Arc<Packs>>,
 }
 
 impl Engine {
+    /// Prepares Dex, with these languages.
+    #[must_use]
+    pub fn new(packs: Arc<Packs>) -> Self {
+        Self { packs: Some(packs), ..Self::default() }
+    }
+
     /// Returns the bus that carries everything worth showing.
     #[must_use]
     pub fn bus(&self) -> &EventBus {
@@ -399,7 +413,7 @@ impl Engine {
         let mut loops = JoinSet::new();
         let end = match &settings.connection {
             Connection::Local => {
-                let agent = agent(settings, keys)?;
+                let agent = agent(settings, keys, self.packs.as_deref())?;
                 let (desktop_end, agent_end) = dex_transport::local();
                 loops.spawn(agent.run(agent_end));
                 desktop_end
@@ -770,15 +784,21 @@ async fn open_audio(
 }
 
 /// Builds the agent that runs inside the app.
-fn agent(settings: &Settings, keys: &Keys) -> Result<Agent, StartError> {
+fn agent(settings: &Settings, keys: &Keys, packs: Option<&Packs>) -> Result<Agent, StartError> {
     Ok(Agent {
         model: match &settings.model {
             Some(choice) => Model::new(choice, keys.get(&choice.key_slot()?))?,
             None => Model::Demo,
         },
         ears: match &settings.transcriber {
-            Some(Transcriber { base_url, model }) => {
+            Some(Transcriber::Server { base_url, model }) => {
                 Some(Ears::new(base_url, model, key_for(keys, base_url)?))
+            }
+            Some(hears @ Transcriber::BuiltIn { .. }) => {
+                let tongue = hears.tongue().ok_or(InvalidSettings::UnknownLanguage)?;
+                let packs = packs.filter(|packs| packs.has(tongue));
+                let packs = packs.ok_or(StartError::MissingLanguage(tongue.name))?;
+                Some(BuiltIn::new(packs.file(tongue), VOICE_MODEL, tongue.code).into())
             }
             None => None,
         },
@@ -1050,11 +1070,32 @@ async fn describe(
 mod tests {
     use dex_core::event::AgentMessage;
     use dex_core::settings::{ModelChoice, Pace, Provider};
+    use dex_core::tongue::Tongue;
 
     use super::*;
 
     fn silent() -> Settings {
         Settings { voice: VoiceSetting::Silent, ..Settings::default() }
+    }
+
+    #[tokio::test]
+    async fn nobody_talks_to_a_dex_that_has_not_got_their_language() {
+        let folder = tempfile::tempdir().unwrap();
+        let packs = Arc::new(Packs::new(folder.path().to_owned()));
+        let hears = |language: &str| {
+            let transcriber = Some(Transcriber::BuiltIn { language: language.into() });
+            Settings { transcriber, ..silent() }
+        };
+        let agent = |language: &str| agent(&hears(language), &Keys::default(), Some(&*packs));
+        assert!(matches!(agent("hi"), Err(StartError::MissingLanguage("Hindi"))));
+        assert!(matches!(agent("xx"), Err(StartError::Settings(InvalidSettings::UnknownLanguage))));
+        std::fs::write(packs.file(Tongue::find("hi").unwrap()), "").unwrap();
+        assert!(agent("hi").unwrap().ears.is_some());
+
+        let engine = Engine::new(Arc::clone(&packs));
+        let error = engine.start(&hears("en"), &Keys::default()).await.unwrap_err();
+        assert!(error.to_string().contains("English"), "{error}");
+        assert!(!engine.is_active());
     }
 
     #[tokio::test(start_paused = true)]

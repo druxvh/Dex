@@ -188,6 +188,9 @@ impl Agent {
         let AgentEnd { mut uplink, screen, messages, speech } = end;
         let (context_tx, context) = watch::channel(DesktopContext::default());
         let (replies_tx, replies) = mpsc::channel(16);
+        if let Some(ears) = self.ears.clone() {
+            tokio::spawn(async move { ears.prepare().await });
+        }
         let mut listener = self.ears.clone().map(Listener::new);
         let mut desk = Desk {
             agent: Arc::new(self),

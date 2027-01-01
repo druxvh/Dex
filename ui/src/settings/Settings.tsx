@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Settings as Saved } from "../bindings/Settings";
 import { Icon, type IconName } from "../lib/Icon";
 import { type AccountView, ipc, onEvent, type Profile, type SettingsView } from "../lib/ipc";
@@ -57,6 +57,7 @@ export function Settings() {
     [],
   );
 
+  const saves = useRef(0);
   useEffect(() => {
     void refresh();
     // Permissions are granted in System Settings, so look again when the user comes back.
@@ -97,15 +98,19 @@ export function Settings() {
 
   const save = async (settings = draft) => {
     setProblem(null);
+    saves.current += 1;
+    const turn = saves.current;
     try {
       await ipc.saveSettings(settings);
+      // Something newer was saved while this one waited for a language.
+      if (turn !== saves.current) return true;
       // Saving can take a while, so keep what was changed meanwhile.
       setDraft((current) => current && { ...current, welcomed: settings.welcomed });
       // The session may have started or ended meanwhile.
       setView((current) => current && { ...current, settings });
       return true;
     } catch (reason) {
-      setProblem(String(reason));
+      if (turn === saves.current) setProblem(String(reason));
       return false;
     }
   };

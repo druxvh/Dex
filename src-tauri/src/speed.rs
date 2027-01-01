@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn only_the_ears_are_off_while_dex_is_measured() {
-        let transcriber = Transcriber { base_url: "http://localhost".into(), model: "a".into() };
+        let transcriber = Transcriber::BuiltIn { language: "en".into() };
         let deaf = Settings { control: ControlMode::FullControl, ..Settings::default() };
         let settings = Settings { transcriber: Some(transcriber), ..deaf.clone() };
         assert_eq!(without_ears(settings.clone()), deaf);

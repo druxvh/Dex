@@ -12,7 +12,7 @@ use crate::gate::VAD_CHUNK;
 
 /// Version 5 of the model, from <https://github.com/snakers4/silero-vad>. Its license is in
 /// `silero_vad.LICENSE`.
-const MODEL: &[u8] = include_bytes!("silero_vad.onnx");
+pub static MODEL: &[u8] = include_bytes!("silero_vad.onnx");
 /// Samples from the end of the last chunk, fixed at 16 kHz.
 const CONTEXT: usize = 64;
 /// What the model remembers.

@@ -19,6 +19,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dex_agent::packs::Packs;
 use dex_core::action::{Action, ActionId};
 use dex_core::event::{ActionRecord, ActionStatus, AgentState, Caption, Event, Speaker};
 use dex_core::safety::ControlMode;
@@ -61,8 +62,11 @@ const READING_TIME: Duration = Duration::from_millis(600);
 struct Dex {
     engine: Engine,
     store: Store,
+    saves: commands::Saves,
     history: History,
     account: Account,
+    /// The languages that Dex can hear without a server.
+    packs: Arc<Packs>,
     /// How the windows look right now.
     appearance: Mutex<Appearance>,
     /// Permissions that macOS was asked about anew since Dex started.
@@ -101,6 +105,8 @@ fn main() {
             commands::has_key,
             commands::set_key,
             commands::list_models,
+            commands::list_languages,
+            commands::fetch_language,
             commands::open_permission,
             commands::set_session,
             commands::load_history,
@@ -133,9 +139,12 @@ fn setup(app: &mut App) -> anyhow::Result<()> {
     let identifier = &app.config().identifier;
     let store = Store::new(&app.path().app_config_dir()?, identifier);
     let settings = store.settings();
+    let packs = Arc::new(Packs::new(app.path().app_data_dir()?.join("languages")));
     app.manage(Dex {
-        engine: Engine::default(),
+        engine: Engine::new(Arc::clone(&packs)),
+        packs,
         store,
+        saves: commands::Saves::default(),
         history: History::open(&app.path().app_data_dir()?.join("history.db"), settings.history)?,
         account: Account::open(),
         appearance: Mutex::new(settings.appearance),

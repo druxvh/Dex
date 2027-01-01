@@ -1,17 +1,21 @@
 //! What the windows may ask for. `capabilities/` decides which window may ask for what.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dex_account::{Profile, Way, Ways};
 use dex_core::action::ActionId;
 use dex_core::event::Event;
 use dex_core::geometry::Rect;
-use dex_core::settings::{Appearance, KeySlot, ModelChoice, Settings};
+use dex_core::settings::{
+    Appearance, Connection, InvalidSettings, KeySlot, ModelChoice, Settings, Transcriber,
+};
+use dex_core::tongue::{TONGUES, Tongue};
 use dex_runtime::permissions::Access;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::spawn_blocking;
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager as _, State, WebviewWindow};
 use tracing::warn;
 
@@ -222,15 +226,52 @@ pub(crate) async fn load_settings(dex: State<'_, Dex>) -> Result<SettingsView> {
     })
 }
 
+/// Counts how often settings were saved. Saving can wait for a language, and must not undo what was saved
+/// meanwhile.
+#[derive(Debug, Default)]
+pub(crate) struct Saves(Mutex<u64>);
+
+impl Saves {
+    fn begin(&self) -> u64 {
+        let mut latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *latest += 1;
+        *latest
+    }
+
+    /// Does `write`, unless another one has begun after `turn`. None can begin meanwhile.
+    fn finish<T>(&self, turn: u64, write: impl FnOnce() -> T) -> Option<T> {
+        let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (*latest == turn).then(write)
+    }
+}
+
+/// Returns the language to fetch before `new` is saved. Anything else can be changed without one, also
+/// offline: if it is missing, starting a session says so.
+fn language_to_fetch(old: &Settings, new: &Settings) -> Option<&'static Tongue> {
+    let is_here = new.connection == Connection::Local;
+    let is_new = old.transcriber != new.transcriber || old.connection != new.connection;
+    new.transcriber.as_ref().filter(|_| is_here && is_new).and_then(Transcriber::tongue)
+}
+
+/// Saves the settings. Does nothing if others are saved before these are ready.
 #[tauri::command]
 pub(crate) async fn save_settings(
     app: AppHandle,
     dex: State<'_, Dex>,
     settings: Settings,
 ) -> Result<()> {
+    let turn = dex.saves.begin();
     settings.validate()?;
-    let old = dex.store.settings();
-    dex.store.save(&settings)?;
+    if let Some(tongue) = language_to_fetch(&dex.store.settings(), &settings) {
+        dex.packs.fetch(tongue, |_| ()).await?; // it may still be on its way
+    }
+    let write = || {
+        let old = dex.store.settings();
+        dex.store.save(&settings).map(|()| old)
+    };
+    let Some(old) = dex.saves.finish(turn, write).transpose()? else {
+        return Ok(());
+    };
     let history = dex.history.clone();
     let keep = settings.history;
     spawn_blocking(move || history.keep(keep)).await??;
@@ -302,6 +343,46 @@ pub(crate) async fn list_models(dex: State<'_, Dex>, choice: ModelChoice) -> Res
     let mut models = dex_agent::model::Model::new(&choice, key.as_ref())?.list().await?;
     models.sort_unstable();
     Ok(models)
+}
+
+/// A language that Dex can hear by itself.
+#[derive(Debug, Serialize)]
+pub(crate) struct Language {
+    code: &'static str,
+    name: &'static str,
+    own_name: &'static str,
+    knows_name: bool,
+    /// Bytes to fetch for it, or nothing if it is there.
+    missing: Option<u64>,
+}
+
+#[tauri::command]
+pub(crate) async fn list_languages(dex: State<'_, Dex>) -> Result<Vec<Language>> {
+    let packs = Arc::clone(&dex.packs);
+    let list = move || {
+        let describe = |tongue: &'static Tongue| Language {
+            code: tongue.code,
+            name: tongue.name,
+            own_name: tongue.own_name,
+            knows_name: tongue.knows_name,
+            missing: (!packs.has(tongue)).then_some(tongue.pack.bytes),
+        };
+        TONGUES.iter().map(describe).collect()
+    };
+    Ok(spawn_blocking(list).await?)
+}
+
+/// Fetches a language, and tells `progress` how much of it has arrived, in percent.
+#[tauri::command]
+pub(crate) async fn fetch_language(
+    dex: State<'_, Dex>,
+    code: String,
+    progress: Channel<u8>,
+) -> Result<()> {
+    let tongue = Tongue::find(&code).ok_or(InvalidSettings::UnknownLanguage)?;
+    // If nobody looks any more, it still arrives.
+    let tell = |share| drop(progress.send(share));
+    Ok(dex.packs.fetch(tongue, tell).await?)
 }
 
 /// What settings shows about the account. Never the sign-in itself.
@@ -453,10 +534,40 @@ pub(crate) async fn set_session(app: AppHandle, active: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    /// Keys and the account are for settings alone. The other windows show text from outside.
+    use super::*;
+
+    #[test]
+    fn a_slow_save_does_not_undo_a_newer_one() {
+        let saves = Saves::default();
+        let (slow, newer) = (saves.begin(), saves.begin());
+        assert_eq!(saves.finish(newer, || "newer"), Some("newer"));
+        assert_eq!(saves.finish(slow, || "older"), None);
+    }
+
+    #[test]
+    fn only_a_new_language_has_to_be_there_to_save() {
+        let hears = |language: &str| Settings {
+            transcriber: Some(Transcriber::BuiltIn { language: language.into() }),
+            ..Settings::default()
+        };
+        let fetched =
+            |old: &Settings, new: &Settings| language_to_fetch(old, new).map(|tongue| tongue.code);
+        let (english, hindi) = (hears("en"), hears("hi"));
+        assert_eq!(fetched(&english, &hindi), Some("hi"));
+        assert_eq!(fetched(&Settings::default(), &hindi), Some("hi"));
+        let careful = Settings { welcomed: !hindi.welcomed, ..hindi.clone() };
+        assert_eq!(fetched(&hindi, &careful), None, "this works offline");
+        let connection = Connection::Livekit { url: "wss://a.example".into(), room: "dex".into() };
+        let elsewhere = Settings { connection, ..hindi.clone() };
+        assert_eq!(fetched(&english, &elsewhere), None, "another machine listens");
+        assert_eq!(fetched(&elsewhere, &hindi), Some("hi"));
+    }
+
+    /// Keys and the account are for settings alone, and so is fetching something. The other windows show
+    /// text from outside.
     #[test]
     fn only_settings_can_reach_keys_and_the_account() {
-        let sensitive = ["key", "account", "sign", "settings", "session", "permission"];
+        let sensitive = ["key", "account", "sign", "settings", "session", "permission", "language"];
         for (window, file) in [
             ("overlay", include_str!("../capabilities/overlay.json")),
             ("composer", include_str!("../capabilities/composer.json")),
