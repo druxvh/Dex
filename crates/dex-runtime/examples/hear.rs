@@ -5,6 +5,9 @@
 //! cargo run --release -p dex-runtime --example hear -- http://127.0.0.1:8910/v1 small *.wav
 //! ```
 //!
+//! With the file of a language and its code in place of the address and the model, it hears without a
+//! server: `hear -- en-ru-uk.tzf en *.wav`.
+//!
 //! It takes the way that speech takes in the app: noise reduction, voice detection, the listener, the
 //! speech server and the instant commands. Nothing is opened or clicked. The model is one that never
 //! answers, so that it only counts how often it is asked. The recordings have to be mono, 16 bit
@@ -19,6 +22,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use dex_agent::agent::Agent;
+use dex_agent::built_in::BuiltIn;
 use dex_agent::model::Model;
 use dex_agent::speech::Ears;
 use dex_core::action::Action;
@@ -28,6 +32,8 @@ use dex_core::event::{
 use dex_core::kill::Generation;
 use dex_core::media::MIC_SAMPLE_RATE;
 use dex_core::settings::{ModelChoice, Pace, Provider};
+use dex_core::tongue::Tongue;
+use dex_perception::VOICE_MODEL;
 use dex_perception::audio::{Detector, Heard};
 use dex_perception::gate::Start;
 use dex_transport::{DesktopEnd, Uplink};
@@ -63,12 +69,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1).peekable();
     let (Some(url), Some(model)) = (args.next(), args.next()) else {
         return Err(
-            "usage: hear <address of the speech server> <model> [--fast] <recording>…".into()
+            "usage: hear <address of a speech server or file of a language> <model or code> [--fast] <recording>…".into()
         );
     };
     let is_fast = args.next_if_eq("--fast").is_some();
     let (mut desktop, agent) = dex_transport::local();
-    let ears = Some(Ears::new(&url, &model, None));
+    let ears = Some(match Tongue::find(&model).filter(|_| !url.contains("://")) {
+        Some(tongue) => BuiltIn::new(url.into(), VOICE_MODEL, tongue.code).into(),
+        None => Ears::new(&url, &model, None),
+    });
     let silent = TcpListener::bind("127.0.0.1:0").await?;
     let choice = ModelChoice {
         provider: Provider::Compatible,

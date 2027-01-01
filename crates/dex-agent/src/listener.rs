@@ -22,7 +22,8 @@ use futures_util::future::BoxFuture;
 use tokio::time::{Instant, sleep_until};
 
 use crate::ServiceError;
-use crate::speech::Transcript;
+use crate::built_in::CALLS;
+use crate::speech::{Hint, Transcript};
 
 const SECOND: usize = MIC_SAMPLE_RATE as usize;
 
@@ -73,7 +74,7 @@ pub(crate) trait Hear: Clone + Send + Sync + 'static {
     fn transcribe(
         &self,
         samples: &[i16],
-        hint: Option<&str>,
+        hint: Option<&Hint>,
     ) -> impl Future<Output = Result<Transcript, ServiceError>> + Send;
 }
 
@@ -87,13 +88,16 @@ const COMMON: [&str; 10] = [
 ];
 
 /// Teaches speech recognition the name, in both ways of saying it, and what is asked for most.
-fn hint(names: &[&str]) -> Arc<str> {
-    let names = match names {
+fn hint(names: &[&str]) -> Hint {
+    let all = match names {
         [] => "Safari".to_owned(),
         [name] => (*name).to_owned(),
         [others @ .., last] => format!("{} and {last}", others.join(", ")),
     };
-    format!("Hey Dex, open {names}. Dex, mute. Dex, stop.").into()
+    Hint {
+        text: format!("Hey Dex, open {all}. Dex, mute. Dex, stop.").into(),
+        names: CALLS.iter().chain(names).map(|name| (*name).to_owned()).collect(),
+    }
 }
 
 /// Something worth knowing.
@@ -282,7 +286,7 @@ struct Last {
 /// Decides what is meant for Dex.
 pub(crate) struct Listener<H> {
     ears: H,
-    hint: Arc<str>,
+    hint: Hint,
     /// What is installed, to know which commands are clear.
     apps: Arc<[String]>,
     /// In the order they were said. Only the first is looked at, and only the last can grow.
@@ -511,7 +515,7 @@ impl<H: Hear> Listener<H> {
         if !first.is_due(self.ears.is_local()) {
             return None;
         }
-        let (ears, hint) = (self.ears.clone(), Arc::clone(&self.hint));
+        let (ears, hint) = (self.ears.clone(), self.hint.clone());
         let samples = first.samples.clone();
         let (upto, call, from_start) = (first.length(), first.call, first.dropped == 0);
         let meanwhile = first.meanwhile;
@@ -768,7 +772,7 @@ impl Last {
 /// Transcribes `samples`, and returns what was said to Dex and whether by name.
 async fn look<H: Hear>(
     ears: &H,
-    hint: &str,
+    hint: &Hint,
     samples: &[i16],
     call: Call,
     from_start: bool,
@@ -796,7 +800,7 @@ async fn look<H: Hear>(
     };
     // With a hint, silence and music sound like the hint, and what people say to each other begins
     // with the name. Then only a second opinion counts, unless "Hey Dex" is beyond doubt.
-    let is_from_hint = attention::is_part_of(rest, hint);
+    let is_from_hint = attention::is_part_of(rest, &hint.text);
     if heard.is_sure(is_from_hint) || (call == Call::Named && !is_from_hint) {
         return found(Some(rest), true);
     }
@@ -859,7 +863,7 @@ mod tests {
         async fn transcribe(
             &self,
             samples: &[i16],
-            hint: Option<&str>,
+            hint: Option<&Hint>,
         ) -> Result<Transcript, ServiceError> {
             self.looks.fetch_add(1, Ordering::Relaxed);
             tokio::time::sleep(self.takes).await;
@@ -1376,11 +1380,20 @@ mod tests {
             [words[0].clone(), vec![0; 200], words[1].clone()].concat()
         };
         let half =
-            look(&ears, "", &samples([1, 2]), Call::No, true, Meanwhile::default()).await.unwrap();
+            look(&ears, &Hint::default(), &samples([1, 2]), Call::No, true, Meanwhile::default())
+                .await
+                .unwrap();
         assert!(half.named);
-        let whole = look(&ears, "", &samples([1, 22]), Call::Named, true, Meanwhile::default())
-            .await
-            .unwrap();
+        let whole = look(
+            &ears,
+            &Hint::default(),
+            &samples([1, 22]),
+            Call::Named,
+            true,
+            Meanwhile::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!((whole.said, whole.named), (None, false));
     }
 
@@ -1392,10 +1405,13 @@ mod tests {
             listener.know(&["Slack".to_owned()], &installed.into());
             listener.hint
         };
+        let hint_here = known(false);
         assert_eq!(
-            *known(false),
+            *hint_here.text,
             *"Hey Dex, open Mail, Slack and Secret Project. Dex, mute. Dex, stop."
         );
+        assert_eq!(hint_here.names[..3], CALLS);
+        assert_eq!(hint_here.names[3..], ["Mail", "Slack", "Secret Project"]);
         assert_eq!(known(true), hint(&COMMON));
     }
 

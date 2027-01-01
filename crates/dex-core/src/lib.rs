@@ -24,5 +24,6 @@ pub mod sound;
 pub mod sums;
 mod taboo;
 pub mod terminal;
+pub mod tongue;
 pub mod video;
 pub mod web;

@@ -17,6 +17,8 @@ fn main() {
         "has_key",
         "set_key",
         "list_models",
+        "list_languages",
+        "fetch_language",
         "open_permission",
         "set_session",
         "load_history",

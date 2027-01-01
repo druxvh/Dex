@@ -111,8 +111,11 @@ Choose Anthropic, OpenAI, Google, or any server that speaks OpenAI's Chat Comple
 such as OpenRouter, Groq, Ollama or LM Studio. The model has to accept images and tool calls.
 Keys are stored in your keychain, each for one server, and never sent anywhere else.
 
-Speech is separate: macOS's own voice works offline, and any server with OpenAI's audio API can
-transcribe and speak.
+Speech is separate. Dex hears by itself, with [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram: it
+is fast, works offline and knows over 70 languages. Pick yours in **Settings → Voice**, and Dex fetches it
+once, with 30 to 40 MB. "Hey Dex" works best in English, Hindi, French, German, Russian, Korean, Bengali and a
+few more; Settings tells you where Dex may miss it. Whisper, or any other server with OpenAI's audio API, is
+the second choice there. macOS's own voice speaks offline, and such a server can do that as well.
 
 ## Make it yours
 
@@ -139,8 +142,8 @@ own: see [docs/ACCOUNTS.md](docs/ACCOUNTS.md). Without an account everything wor
 - **Settings → History** lists what Dex did. It stays on your Mac, without the text Dex typed, for
   30 days, 7 days or not at all.
 - While Dex works on something with a real model, screenshots go to the provider you chose. When it
-  is idle it does not look at the screen. Speech is detected on your Mac, and only speech is sent to
-  the speech server you chose, which can be on your Mac too.
+  is idle it does not look at the screen. Your voice stays on your Mac, unless you choose a speech server
+  elsewhere or a LiveKit room. Then only speech is sent there.
 
 macOS asks for Screen Recording, Accessibility and Microphone access. Dex works without them, with
 less: it can always be typed to.

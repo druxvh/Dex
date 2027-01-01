@@ -8,6 +8,7 @@ use ts_rs::TS;
 use url::{Host, Url};
 
 use crate::safety::ControlMode;
+use crate::tongue::Tongue;
 
 /// A family of model APIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -120,13 +121,33 @@ impl ModelChoice {
     }
 }
 
-/// How Dex hears.
+/// How Dex hears. Settings from before there was a choice have the fields of a server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct Transcriber {
-    /// Server that implements `OpenAI`'s `/audio/transcriptions`.
-    pub base_url: String,
-    /// Model identifier.
-    pub model: String,
+#[serde(untagged)]
+pub enum Transcriber {
+    /// By itself, with `TinyASR`. Nothing that somebody says leaves the computer.
+    BuiltIn {
+        /// The code of a [`Tongue`].
+        language: String,
+    },
+    /// With a server, such as `whisper.cpp` on this computer or `OpenAI`.
+    Server {
+        /// Server that implements `OpenAI`'s `/audio/transcriptions`.
+        base_url: String,
+        /// Model identifier.
+        model: String,
+    },
+}
+
+impl Transcriber {
+    /// Returns the language that Dex has to know for this, or `None` with a server.
+    #[must_use]
+    pub fn tongue(&self) -> Option<&'static Tongue> {
+        match self {
+            Self::BuiltIn { language } => Tongue::find(language),
+            Self::Server { .. } => None,
+        }
+    }
 }
 
 /// When Dex takes what it hears for a request.
@@ -393,6 +414,9 @@ pub enum InvalidSettings {
     /// Speech recognition without a model.
     #[error("enter a transcription model, such as whisper-1")]
     MissingTranscriber,
+    /// Speech recognition in a language that Dex does not have.
+    #[error("choose the language that you speak")]
+    UnknownLanguage,
     /// A server voice without a model or a voice name.
     #[error("enter a speech model and a voice, such as tts-1 and alloy")]
     MissingVoice,
@@ -431,8 +455,14 @@ impl Settings {
         if self.model.as_ref().is_some_and(|choice| is_empty(&choice.model)) {
             return Err(InvalidSettings::MissingModel);
         }
-        if self.transcriber.as_ref().is_some_and(|transcriber| is_empty(&transcriber.model)) {
-            return Err(InvalidSettings::MissingTranscriber);
+        match &self.transcriber {
+            Some(Transcriber::Server { model, .. }) if is_empty(model) => {
+                return Err(InvalidSettings::MissingTranscriber);
+            }
+            Some(Transcriber::BuiltIn { language }) if Tongue::find(language).is_none() => {
+                return Err(InvalidSettings::UnknownLanguage);
+            }
+            _ => {}
         }
         if let Voice::Server { model, voice, .. } = &self.voice
             && (is_empty(model) || is_empty(voice))
@@ -458,8 +488,8 @@ impl Settings {
         if let Some(choice) = &self.model {
             slots.insert(choice.key_slot()?);
         }
-        if let Some(transcriber) = &self.transcriber {
-            slots.insert(KeySlot::for_url(&transcriber.base_url)?);
+        if let Some(Transcriber::Server { base_url, .. }) = &self.transcriber {
+            slots.insert(KeySlot::for_url(base_url)?);
         }
         if let Voice::Server { base_url, .. } = &self.voice {
             slots.insert(KeySlot::for_url(base_url)?);
@@ -588,7 +618,7 @@ mod tests {
     #[test]
     fn a_session_only_gets_the_keys_it_needs() {
         let settings = Settings {
-            transcriber: Some(Transcriber {
+            transcriber: Some(Transcriber::Server {
                 base_url: "https://api.groq.com/openai/v1".into(),
                 model: "whisper-large-v3".into(),
             }),
@@ -613,7 +643,7 @@ mod tests {
     #[test]
     fn speech_settings_must_be_complete() {
         let base_url = String::from("https://api.openai.com/v1");
-        let transcriber = Transcriber { base_url: base_url.clone(), model: " ".into() };
+        let transcriber = Transcriber::Server { base_url: base_url.clone(), model: " ".into() };
         let deaf = Settings { transcriber: Some(transcriber), ..Settings::default() };
         assert_eq!(deaf.validate(), Err(InvalidSettings::MissingTranscriber));
         let voice = Voice::Server { base_url, model: "tts-1".into(), voice: String::new() };
@@ -632,6 +662,32 @@ mod tests {
         let settings: Settings = serde_json::from_str(part).unwrap();
         let expected = Appearance { accent: Accent::Rose, ..Appearance::default() };
         assert_eq!(settings.appearance, expected);
+    }
+
+    #[test]
+    fn whoever_had_a_speech_server_keeps_it() {
+        let server = r#"{"transcriber":{"base_url":"http://127.0.0.1:8910/v1","model":"small"}}"#;
+        let settings: Settings = serde_json::from_str(server).unwrap();
+        let (base_url, model) = ("http://127.0.0.1:8910/v1".to_owned(), "small".to_owned());
+        assert_eq!(settings.transcriber, Some(Transcriber::Server { base_url, model }));
+        let written = serde_json::to_value(&settings).unwrap();
+        assert_eq!(written["transcriber"]["model"], "small", "an older Dex can read it as well");
+    }
+
+    #[test]
+    fn hearing_without_a_server_needs_a_language_and_no_key() {
+        let hears = |language: &str| {
+            let text = format!(r#"{{"transcriber":{{"language":"{language}"}}}}"#);
+            serde_json::from_str::<Settings>(&text).unwrap()
+        };
+        let hindi = hears("hi");
+        assert_eq!(hindi.validate(), Ok(()));
+        assert_eq!(hindi.keys_needed(), Ok(HashSet::new()));
+        assert_eq!(hindi.transcriber.as_ref().unwrap().tongue().unwrap().name, "Hindi");
+        for unknown in ["", "xx", "../../etc/passwd", "EN"] {
+            assert_eq!(hears(unknown).validate(), Err(InvalidSettings::UnknownLanguage));
+        }
+        assert!(hindi.needs_restart(&hears("en")));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { Event } from "../bindings/Event";
 import type { KeySlot } from "../bindings/KeySlot";
@@ -48,6 +48,17 @@ export type HistoryEntry = {
   asked: boolean;
 };
 
+/** A language that Dex can hear without a server. */
+export type Language = {
+  code: string;
+  name: string;
+  own_name: string;
+  /** "Hey Dex" was heard in it, in a test. Otherwise Dex may miss its name. */
+  knows_name: boolean;
+  /** Bytes to fetch for it, or null if it is there. */
+  missing: number | null;
+};
+
 /** Who is signed in. The sign-in itself is never sent here. */
 export type Profile = { name: string | null; email: string | null };
 
@@ -90,6 +101,13 @@ export const ipc = {
   hasKey: (slot: KeySlot) => invoke<boolean>("has_key", { slot }),
   setKey: (slot: KeySlot, key: string | null) => invoke<void>("set_key", { slot, key }),
   listModels: (choice: ModelChoice) => invoke<string[]>("list_models", { choice }),
+  listLanguages: () => invoke<Language[]>("list_languages"),
+  /** Resolves once the language is there. Until then, `onProgress` gets how much of it is, in percent. */
+  fetchLanguage: (code: string, onProgress: (share: number) => void) => {
+    const progress = new Channel<number>();
+    progress.onmessage = onProgress;
+    return invoke<void>("fetch_language", { code, progress });
+  },
   openPermission: (permission: "screen" | "control" | "sound") =>
     invoke<void>("open_permission", { permission }),
   setSession: (active: boolean) => invoke<void>("set_session", { active }),

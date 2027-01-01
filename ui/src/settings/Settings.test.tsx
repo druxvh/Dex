@@ -1,8 +1,9 @@
+import type { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AccountView, HistoryEntry, SettingsView } from "../lib/ipc";
+import type { AccountView, HistoryEntry, Language, SettingsView } from "../lib/ipc";
 import { PLAIN_LOOK } from "../lib/look";
 import { Settings } from "./Settings";
 
@@ -42,6 +43,9 @@ let welcomed = true;
 let refused: string | null = null;
 let saving: Promise<void> | null = null;
 let account: AccountView = { available: false, profile: null };
+let languages: Language[] = [];
+/** Ends the language that is on its way, with a reason if that did not work. */
+let arrives: (reason?: string) => void = () => {};
 
 vi.stubGlobal(
   "ResizeObserver",
@@ -63,6 +67,12 @@ beforeEach(() => {
   refused = null;
   saving = null;
   account = { available: false, profile: null };
+  const known = { knows_name: true, missing: null };
+  languages = [
+    { code: "en", name: "English", own_name: "English", ...known },
+    { code: "hi", name: "Hindi", own_name: "हिन्दी", knows_name: true, missing: 31_845_582 },
+    { code: "ja", name: "Japanese", own_name: "日本語", knows_name: false, missing: null },
+  ];
   mockWindows("settings");
   mockIPC(
     (command, args) => {
@@ -86,6 +96,20 @@ beforeEach(() => {
       if (command === "load_history") return history;
       if (command === "clear_history") history = [];
       if (command === "list_models") return ["model-a", "model-b"];
+      if (command === "list_languages") return languages;
+      if (command === "fetch_language") {
+        const { code, progress } = args as { code: string; progress: Channel<number> };
+        progress.onmessage(40);
+        return new Promise<void>((resolve, reject) => {
+          arrives = (reason) => {
+            if (reason) return reject(reason);
+            languages = languages.map((one) =>
+              one.code === code ? { ...one, missing: null } : one,
+            );
+            resolve();
+          };
+        });
+      }
     },
     { shouldMockEvents: true },
   );
@@ -211,9 +235,12 @@ it("asks for one key per server, and never carries a typed one over", async () =
   fireEvent.change(address, { target: { value: "https://api.groq.com/openai/v1" } });
   await open("Voice");
   fireEvent.click(screen.getByRole("radio", { name: /Hey Dex/ }));
+  expect(screen.getAllByText("Save key")).toHaveLength(1); // the model's: TinyASR needs none
   fireEvent.click(screen.getByRole("radio", { name: /^Server voice/ }));
-  expect(screen.getAllByText("Save key")).toHaveLength(2); // the model's, and OpenAI's for both
+  fireEvent.click(screen.getByRole("radio", { name: "Whisper" }));
   const server = screen.getByLabelText("Transcription server");
+  fireEvent.change(server, { target: { value: "https://api.openai.com/v1" } });
+  expect(screen.getAllByText("Save key")).toHaveLength(2); // OpenAI's for both
   fireEvent.change(server, { target: { value: "https://api.groq.com/openai/v1" } });
   expect(screen.getAllByText("Save key")).toHaveLength(2);
   fireEvent.change(server, { target: { value: "https://other.example/v1" } });
@@ -228,6 +255,8 @@ it("listens for the name first, and for everything only if asked to", async () =
   pick(/Hey Dex/);
   screen.getByText(/rests until it hears its name/);
   const server = () => screen.queryByLabelText<HTMLInputElement>("Transcription server");
+  expect(server()).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Whisper" }));
   fireEvent.change(server() as HTMLInputElement, { target: { value: "http://localhost:1/v1" } });
   pick(/^Always/);
   expect(server()?.value).toBe("http://localhost:1/v1");
@@ -235,6 +264,135 @@ it("listens for the name first, and for everything only if asked to", async () =
   expect(server()).toBeNull();
   pick(/^Always/);
   expect(server()?.value).toBe("http://localhost:1/v1");
+});
+
+const language = () => screen.getByLabelText<HTMLSelectElement>("Language you speak");
+const saved = () => calls.filter(([name]) => name === "save_settings").map(([, args]) => args);
+
+it("hears by itself unless somebody picks a server", async () => {
+  render(<Settings />);
+  await open("Voice");
+  fireEvent.click(screen.getByRole("radio", { name: /Hey Dex/ }));
+  expect(screen.getByRole<HTMLInputElement>("radio", { name: "TinyASR" }).checked).toBe(true);
+  screen.getByText(/Your voice never leaves this computer/);
+  await screen.findByText("It is on this computer.");
+  expect(language().value).toBe("en");
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(saved()).toHaveLength(1));
+  expect(saved()[0]).toMatchObject({ settings: { transcriber: { language: "en" } } });
+
+  fireEvent.click(screen.getByRole("radio", { name: "Whisper" }));
+  const whisper = { base_url: "http://127.0.0.1:8910/v1", model: "small" };
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(saved()).toHaveLength(2));
+  expect(saved()[1]).toMatchObject({ settings: { transcriber: whisper } });
+});
+
+it("does not show what a slow save had once a newer one is done", async () => {
+  render(<Settings />);
+  await open("Voice");
+  fireEvent.click(screen.getByRole("radio", { name: /Hey Dex/ }));
+  let finish = () => {};
+  saving = new Promise<void>((done) => {
+    finish = done;
+  });
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(saved()).toHaveLength(1));
+  saving = null;
+  fireEvent.click(screen.getByRole("radio", { name: "Whisper" }));
+  fireEvent.click(screen.getByText("Save"));
+  await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
+  finish();
+  await new Promise((done) => setTimeout(done));
+  expect(screen.queryByText("Unsaved changes")).toBeNull();
+});
+
+it("does not promise that the voice stays here if another machine listens", async () => {
+  render(<Settings />);
+  await open("General");
+  fireEvent.click(screen.getByRole("radio", { name: /LiveKit room/ }));
+  await open("Voice");
+  fireEvent.click(screen.getByRole("radio", { name: /Hey Dex/ }));
+  screen.getByText(/what you say goes to dex-worker/);
+  expect(screen.queryByText(/never leaves this computer/)).toBeNull();
+});
+
+it("fetches a language once it is picked, and says so if that fails", async () => {
+  render(<Settings />);
+  await open("Voice");
+  fireEvent.click(screen.getByRole("radio", { name: /Hey Dex/ }));
+  await screen.findByText("It is on this computer.");
+  expect(calls.some(([name]) => name === "fetch_language")).toBe(false);
+
+  fireEvent.change(language(), { target: { value: "hi" } });
+  const bar = await screen.findByRole("progressbar", { name: "Fetching Hindi" });
+  await waitFor(() => expect(bar.getAttribute("aria-valuenow")).toBe("40"));
+  screen.getByText(/Fetching 32 MB, once/);
+  arrives("there is no internet");
+  await screen.findByText("there is no internet");
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  const fetched = () => calls.filter(([name]) => name === "fetch_language").length;
+  expect(fetched()).toBe(1); // it does not try again and again
+
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("progressbar");
+  arrives();
+  await screen.findByText("It is on this computer.");
+  expect(screen.queryByText("there is no internet")).toBeNull();
+  expect(fetched()).toBe(2);
+});
+
+it("forgets a language that arrived while another one was picked", async () => {
+  render(<Settings />);
+  await open("Voice");
+  fireEvent.click(screen.getByRole("radio", { name: /Hey Dex/ }));
+  await screen.findByText("It is on this computer.");
+  for (const outcome of ["there is no internet", undefined]) {
+    fireEvent.change(language(), { target: { value: "hi" } });
+    await screen.findByRole("progressbar");
+    fireEvent.change(language(), { target: { value: "en" } });
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    arrives(outcome);
+    await new Promise((done) => setTimeout(done));
+    expect(screen.queryByText("there is no internet")).toBeNull();
+  }
+  fireEvent.change(language(), { target: { value: "hi" } });
+  await screen.findByText("It is on this computer.");
+  expect(screen.queryByRole("progressbar")).toBeNull();
+});
+
+it("says where Dex may miss its name", async () => {
+  render(<Settings />);
+  await open("Voice");
+  fireEvent.click(screen.getByRole("radio", { name: /Hey Dex/ }));
+  await screen.findByText("It is on this computer.");
+  const warning = () => screen.queryByText(/may miss “Hey Dex” in Japanese/);
+  expect(warning()).toBeNull();
+  fireEvent.change(language(), { target: { value: "ja" } });
+  expect(warning()).not.toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: /^Always/ }));
+  expect(warning()).toBeNull();
+});
+
+it("begins with the language of the computer, and with English if it does not know that", async () => {
+  const chinese = { code: "zh-Hans", name: "Chinese", own_name: "中文" };
+  languages.push({ ...chinese, knows_name: true, missing: null });
+  languages.push({ ...chinese, code: "zh-Hant", knows_name: true, missing: null });
+  languages.push({ ...chinese, code: "no-Bokmål", knows_name: true, missing: null });
+  for (const [spoken, expected] of [
+    ["zh-CN", "zh-Hans"],
+    ["zh-TW", "zh-Hant"],
+    ["nb-NO", "no-Bokmål"],
+    ["hi-IN", "hi"],
+    ["tlh", "en"],
+  ] as const) {
+    vi.spyOn(navigator, "language", "get").mockReturnValue(spoken);
+    render(<Settings />);
+    await open("Voice");
+    fireEvent.click(screen.getByRole("radio", { name: /Hey Dex/ }));
+    await waitFor(() => expect(language().value).toBe(expected));
+    cleanup();
+  }
 });
 
 it("keeps what was entered while looking at another option", async () => {

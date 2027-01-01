@@ -1,8 +1,10 @@
 //! The agent worker: bring-your-own-key model providers, speech and the turn loop.
 
 pub mod agent;
+pub mod built_in;
 mod listener;
 pub mod model;
+pub mod packs;
 mod recorder;
 pub mod speech;
 mod tools;
@@ -62,6 +64,9 @@ pub enum ServiceError {
         /// What went wrong.
         detail: String,
     },
+    /// Speech recognition inside Dex does not work.
+    #[error("Dex can't hear you: {0}. Choose your language again under Voice in Settings")]
+    Deaf(String),
     /// The model declined or ran out of room.
     #[error("the model stopped early: {0}")]
     Stopped(String),

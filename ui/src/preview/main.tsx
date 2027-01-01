@@ -5,13 +5,14 @@
  */
 import "../style.css";
 import "../settings/settings.css";
+import type { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { type ReactNode, useEffect } from "react";
 import type { Event } from "../bindings/Event";
 import type { Feeling } from "../bindings/Feeling";
 import { Composer } from "../composer/Composer";
-import type { SettingsView } from "../lib/ipc";
+import type { Language, SettingsView } from "../lib/ipc";
 import { PLAIN_LOOK } from "../lib/look";
 import { mount } from "../lib/mount";
 import { Overlay } from "../overlay/Overlay";
@@ -23,7 +24,7 @@ const page = location.hash.slice(1);
 const settings: SettingsView = {
   settings: {
     model: { provider: "anthropic", model: "", base_url: null, pace: "quick" },
-    transcriber: { base_url: "http://127.0.0.1:8910/v1", model: "small" },
+    transcriber: { language: "en" },
     listening: "by_name",
     voice: { type: "system" },
     control: "guarded",
@@ -46,6 +47,12 @@ const history = [
   { id: 2, kind: "done", summary: "Type 12 characters into “Search”", detail: "", asked: false },
   { id: 1, kind: "started", summary: "", detail: "", asked: false },
 ].map((entry) => ({ ...entry, at: Date.now() - (5 - entry.id) * 60_000 }));
+
+const LANGUAGES: Language[] = [
+  { code: "en", name: "English", own_name: "English", knows_name: true, missing: null },
+  { code: "hi", name: "Hindi", own_name: "हिन्दी", knows_name: true, missing: 31_845_582 },
+  { code: "ja", name: "Japanese", own_name: "日本語", knows_name: false, missing: 38_764_152 },
+];
 
 mockWindows("overlay");
 mockIPC(
@@ -73,9 +80,20 @@ mockIPC(
       return wait(2_000).then(() => ({ name: "Ada Lovelace", email: "ada@example.com" }));
     }
     if (command === "list_models") return ["model-a", "model-b"];
+    if (command === "list_languages") return LANGUAGES;
+    if (command === "fetch_language") return arrive(args as Parameters<typeof arrive>[0]);
   },
   { shouldMockEvents: true },
 );
+
+/** A language that takes five seconds to arrive. */
+async function arrive({ code, progress }: { code: string; progress: Channel<number> }) {
+  for (let share = 0; share <= 100; share += 2) {
+    await wait(100);
+    progress.onmessage(share);
+  }
+  for (const language of LANGUAGES) if (language.code === code) language.missing = null;
+}
 
 const send = (event: Event) => void emit("dex", event);
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));

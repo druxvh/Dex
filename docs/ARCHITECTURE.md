@@ -85,12 +85,21 @@ rests until someone says its name, and nothing before that reaches the model.
 - **A word about what Dex does needs no name**, if it can't be about anything else: "faster" and "stop" while
   a page scrolls, "that's enough" while Dex listens along. Only that word counts. What follows can be for
   somebody else, so it needs the name again.
+- **Dex hears by itself** (`dex-agent/src/built_in.rs`), with TinyASR in `vendor/tinyasr`, unless the user
+  prefers a server. One look takes 30 to 80 ms, and a short call is understood 0.2 s after it is over. It is
+  told to expect the name and those of applications. In 450 cuts of English and Hindi talk it never imagined a
+  "Hey Dex", so that is believed right away. A bare "Dex" came up five times, mostly in place of "text", so
+  that needs a second look, which expects the name less. A word on its own can be too short for the model. Dex
+  plays it twice then, and only believes what comes out twice.
+- **Languages are fetched once somebody picks one** (`packs.rs`), never before. Where from and the SHA-256 of
+  each are in `dex_core::tongue`, so nobody can slip in another file: what is in it decides what Dex takes for a
+  request. Settings are saved once the language is there.
 - **The listener** (`dex-agent/src/listener.rs`) looks for the name while the user is still
-  speaking. A speech server on the same computer is asked again and again, a paid one only once
+  speaking. Dex itself or a speech server on the same computer is asked again and again, a paid one only once
   per utterance. It gets a hint, because without one it hears "decks" for the name and "nodes" for
   Notes. On this computer the hint has the applications that the user is likely to name. A server
   elsewhere gets a fixed list, so that it does not learn what is installed.
-- **A hint also makes it hear the name where nobody said it.** In front of ordinary talk that is quiet or
+- **A hint also makes a server hear the name where nobody said it.** In front of ordinary talk that is quiet or
   cut off at the beginning, `whisper.cpp` puts a "Dex," in a third of all cases, and can be 0.97 sure of
   it. So Dex only believes a "Hey Dex" of 0.9 or more right away. For anything else, and with servers
   that don't tell how sure they are, there is a second look without the hint. In that one, something has
@@ -194,7 +203,7 @@ has to fit: "my meeting from this morning" is not what plays. The agent asks the
 the other applications (`Query::Sound`), and the notch shows three moving bars for as long as it gets it.
 
 - **Other things go on.** The recorder (`dex-agent/src/recorder.rs`) works next to the tasks. It has the sound
-  put into words in pieces of about 25 seconds, by the speech server that the user has chosen. The
+  put into words in pieces of about 25 seconds, by Dex or the speech server that the user has chosen. The
   sound is gone after that, and the words are gone after the answer.
 - **It ends** with "that's enough" or "stop listening to the meeting", which need no name, when it has been
   silent for six seconds, or after an hour. In a meeting people may think, so there it takes 90 seconds.

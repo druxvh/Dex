@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::ServiceError;
 use crate::listener::{Hear, SHORTEST};
-use crate::speech::Transcript;
+use crate::speech::{Hint, Transcript};
 
 const SECOND: usize = MIC_SAMPLE_RATE as usize;
 
@@ -271,7 +271,7 @@ impl<H: Hear> Recorder<H> {
         let (ears, hint) = (self.ears.clone(), self.hint());
         let work = async move {
             sleep(after).await;
-            let heard = ears.transcribe(&piece, hint.as_deref()).await;
+            let heard = ears.transcribe(&piece, hint.as_ref()).await;
             (piece, heard)
         };
         self.work = Some(work.boxed());
@@ -317,10 +317,12 @@ impl<H: Hear> Recorder<H> {
         Some(piece)
     }
 
-    /// Returns the end of the text, so that the next piece goes on in the same way.
-    fn hint(&self) -> Option<String> {
+    /// Returns the end of the text, so that the next piece goes on in the same way. There are no names in
+    /// it: nobody calls Dex in a video.
+    fn hint(&self) -> Option<Hint> {
         let from = self.text.ceil_char_boundary(self.text.len().saturating_sub(HINT));
-        (!self.text.is_empty()).then(|| self.text[from..].to_owned())
+        let text = || Hint { text: self.text[from..].into(), ..Hint::default() };
+        (!self.text.is_empty()).then(text)
     }
 
     fn add(&mut self, heard: &str) {
@@ -379,7 +381,7 @@ mod tests {
         async fn transcribe(
             &self,
             samples: &[i16],
-            hint: Option<&str>,
+            hint: Option<&Hint>,
         ) -> Result<Transcript, ServiceError> {
             tokio::task::yield_now().await;
             let mut fails = self.fails.lock().unwrap();
@@ -388,7 +390,7 @@ mod tests {
             }
             let mut lengths = self.lengths.lock().unwrap();
             lengths.push(samples.len());
-            self.hints.lock().unwrap().push(hint.map(str::to_owned));
+            self.hints.lock().unwrap().push(hint.map(|hint| hint.text.to_string()));
             Ok(format!("piece {}", lengths.len()).as_str().into())
         }
     }

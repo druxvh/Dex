@@ -1,4 +1,4 @@
-//! Speech recognition and synthesis over the OpenAI audio protocol.
+//! Speech recognition inside Dex, or over the OpenAI audio protocol, and synthesis over that.
 //!
 //! OpenAI, Groq and local servers such as `whisper.cpp` and Kokoro all speak it.
 
@@ -12,6 +12,7 @@ use reqwest::multipart::{Form, Part};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 
+use crate::built_in::BuiltIn;
 use crate::listener::Hear;
 use crate::{ServiceError, check, http};
 
@@ -25,6 +26,16 @@ pub const SPEECH_SAMPLE_RATE: u32 = 24_000;
 /// Whisper gave "Hey Dex" 0.93 or more where somebody said it. It is no less sure of a bare "Dex,"
 /// that it puts in front of what people say to each other: that got up to 0.97.
 const SURE: f64 = 0.9;
+
+/// What somebody is likely to say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hint {
+    /// A text in the same style, for a server. Whatever is in it may turn up in the transcript of a
+    /// silence.
+    pub(crate) text: Arc<str>,
+    /// Names that would be misheard otherwise, for speech recognition inside Dex.
+    pub(crate) names: Arc<[String]>,
+}
 
 /// What somebody said.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -62,6 +73,13 @@ impl Transcript {
         Some(Self { text, words })
     }
 
+    /// Takes what Dex has heard without a server. That does not tell how sure it is, but it has never
+    /// imagined a "Hey Dex" that nobody had said.
+    pub(crate) fn from_within(text: String) -> Self {
+        let words = text.split_whitespace().map(|word| (word.to_owned(), 1.0)).collect();
+        Self { text, words }
+    }
+
     /// Returns whether Dex was greeted by name beyond doubt, and `with_rest` also what follows.
     ///
     /// The name alone is never beyond doubt: it is what the hint makes a server imagine.
@@ -90,7 +108,54 @@ impl From<&str> for Transcript {
 
 /// Turns recordings into text.
 #[derive(Debug, Clone)]
-pub struct Ears {
+pub struct Ears(Kind);
+
+#[derive(Debug, Clone)]
+enum Kind {
+    BuiltIn(BuiltIn),
+    Server(Server),
+}
+
+impl Ears {
+    /// Prepares a transcriber that is a server.
+    #[must_use]
+    pub fn new(base_url: &str, model: &str, key: Option<SecretString>) -> Self {
+        Self(Kind::Server(Server::new(base_url, model, key)))
+    }
+
+    /// Gets ready, so that nobody has to wait later. If that fails, the first words say so.
+    pub(crate) async fn prepare(&self) {
+        if let Kind::BuiltIn(ears) = &self.0 {
+            let _ = ears.load().await;
+        }
+    }
+
+    /// Transcribes one utterance recorded at [`MIC_SAMPLE_RATE`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server cannot be reached or rejects the request, or if Dex does not have the language.
+    pub async fn transcribe(
+        &self,
+        samples: &[i16],
+        hint: Option<&Hint>,
+    ) -> Result<Transcript, ServiceError> {
+        match &self.0 {
+            Kind::BuiltIn(ears) => ears.transcribe(samples, hint).await,
+            Kind::Server(server) => server.transcribe(samples, hint.map(|hint| &*hint.text)).await,
+        }
+    }
+}
+
+impl From<BuiltIn> for Ears {
+    fn from(ears: BuiltIn) -> Self {
+        Self(Kind::BuiltIn(ears))
+    }
+}
+
+/// A server that turns recordings into text.
+#[derive(Debug, Clone)]
+struct Server {
     http: reqwest::Client,
     base_url: String,
     /// The server runs on this computer.
@@ -101,10 +166,8 @@ pub struct Ears {
     is_curt: Arc<AtomicBool>,
 }
 
-impl Ears {
-    /// Prepares a transcriber.
-    #[must_use]
-    pub fn new(base_url: &str, model: &str, key: Option<SecretString>) -> Self {
+impl Server {
+    fn new(base_url: &str, model: &str, key: Option<SecretString>) -> Self {
         Self {
             http: http(),
             base_url: base_url.trim_end_matches('/').to_owned(),
@@ -115,15 +178,8 @@ impl Ears {
         }
     }
 
-    /// Transcribes one utterance recorded at [`MIC_SAMPLE_RATE`].
-    ///
-    /// `hint` is a text in the same style, with words that would otherwise be misheard. Whatever
-    /// is in it may turn up in the transcript of a silence.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the server cannot be reached or rejects the request.
-    pub async fn transcribe(
+    /// `hint` is a text in the same style, with words that would otherwise be misheard.
+    async fn transcribe(
         &self,
         samples: &[i16],
         hint: Option<&str>,
@@ -181,13 +237,16 @@ impl Ears {
 
 impl Hear for Ears {
     fn is_local(&self) -> bool {
-        self.is_local
+        match &self.0 {
+            Kind::BuiltIn(_) => true,
+            Kind::Server(server) => server.is_local,
+        }
     }
 
     fn transcribe(
         &self,
         samples: &[i16],
-        hint: Option<&str>,
+        hint: Option<&Hint>,
     ) -> impl Future<Output = Result<Transcript, ServiceError>> + Send {
         Self::transcribe(self, samples, hint)
     }
@@ -299,7 +358,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text": " Hey Dex. "})))
             .mount(&server)
             .await;
-        let mut ears = Ears::new(&server.uri(), "small", None);
+        let mut ears = Server::new(&server.uri(), "small", None);
         let silence = vec![0; 16_000];
         assert_eq!(ears.transcribe(&silence, Some("Hey Dex.")).await.unwrap().text, "Hey Dex.");
         ears.is_local = false;
