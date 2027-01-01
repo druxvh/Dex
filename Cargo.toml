@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "src-tauri"]
+# Code of others, with their own style and lints.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,6 +27,7 @@ cpal = "0.18"
 cxx = "1"
 device_query = "4"
 enigo = "0.6"
+flate2 = "1"
 futures-util = "0.3"
 getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
@@ -47,6 +50,8 @@ tauri-build = "2.8"
 tauri-plugin-global-shortcut = "2.4"
 tauri-plugin-single-instance = "2"
 tempfile = "3"
+# See vendor/tinyasr/DEX.md.
+tinyasr = { path = "vendor/tinyasr" }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -85,4 +90,8 @@ opt-level = 1
 
 # The echo canceller calculates all the time while something plays.
 [profile.dev.package.dex-perception]
+opt-level = 3
+
+# Speech recognition.
+[profile.dev.package.tinyasr]
 opt-level = 3
